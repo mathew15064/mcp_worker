@@ -88,15 +88,13 @@ export function normalizeResponseBody(
     return { content_type: String(contentType || ''), _audit_truncated: true };
   }
   if (!raw) return null;
-  {
-    if (String(contentType).includes('text/event-stream')) {
-      const sse = parseSseBody(raw);
-      if (sse !== null) return sse;
-    }
-    try {
-      return JSON.parse(raw);
-    } catch {}
+  if (String(contentType).includes('text/event-stream')) {
+    const sse = parseSseBody(raw);
+    if (sse !== null) return sse;
   }
+  try {
+    return JSON.parse(raw);
+  } catch {}
   return { content_type: String(contentType || ''), body: redactString(raw) };
 }
 
