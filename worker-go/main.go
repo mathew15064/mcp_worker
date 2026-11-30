@@ -1499,8 +1499,14 @@ func (a *Agent) executeOperationContext(ctx context.Context, operation string, p
 	case "shell.interrupt":
 		return a.shellInterruptContext(ctx, p)
 	case "tmux.inspect":
+		if err := a.requireShell(); err != nil {
+			return nil, err
+		}
 		return inspectTmuxContext(ctx, payloadString(p, "tmux_session"))
 	case "tmux.send":
+		if err := a.requireShell(); err != nil {
+			return nil, err
+		}
 		info, err := inspectTmuxContext(ctx, payloadString(p, "tmux_session"))
 		if err != nil {
 			return nil, err
@@ -1533,6 +1539,9 @@ func (a *Agent) executeOperationContext(ctx context.Context, operation string, p
 		}
 		return map[string]any{"code": "INPUT_SENT", "target_pane": target, "pane_current_command": info["pane_current_command"]}, nil
 	case "tmux.read":
+		if err := a.requireShell(); err != nil {
+			return nil, err
+		}
 		info, err := inspectTmuxContext(ctx, payloadString(p, "tmux_session"))
 		if err != nil {
 			return nil, err
@@ -1558,6 +1567,9 @@ func (a *Agent) executeOperationContext(ctx context.Context, operation string, p
 		}
 		return map[string]any{"text": strings.Join(rows[start:], "\n"), "lines": minInt(count, lines), "truncated": count > lines, "target_pane": target, "pane_current_command": info["pane_current_command"]}, nil
 	case "tmux.interrupt":
+		if err := a.requireShell(); err != nil {
+			return nil, err
+		}
 		info, err := inspectTmuxContext(ctx, payloadString(p, "tmux_session"))
 		if err != nil {
 			return nil, err

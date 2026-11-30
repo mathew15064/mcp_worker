@@ -143,6 +143,11 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
               <p className="mt-1 text-xs text-muted-foreground">Authenticated outbound WSS</p>
             </Section>
           </div>
+          <SecurityNote>
+            Connection and isolation status do not show effective command permissions.
+            Shell commands run as the Worker OS account; allowed roots alone are not a sandbox.
+            Use a dedicated unprivileged account and verify host isolation before granting execution access.
+          </SecurityNote>
           <Section
             title={'Workers (' + workers.length + ')'}
             description="Live connection status is verified with the Worker broker."
