@@ -743,6 +743,27 @@ void test('worker execution service maps the existing execution interface to typ
   assert.equal(calls[1].payload.cwd, '/work');
 });
 
+void test('worker execution rejects run_as before dispatch for every supported operation', () => {
+  const service = new WorkerExecutionService({
+    broker: {
+      dispatch<T>(): Promise<T> {
+        throw new Error('Unexpected dispatch');
+      },
+    },
+  });
+  const profile = { id: 'profile-1', worker_id: 'worker-1' };
+  const options = { runAs: 'other-user' };
+  const calls = [
+    () => service.execWorkspaceCommand(profile, null, 'printf ok', options),
+    () => service.collectArtifact(profile, null, '/work/example.txt', options),
+    () => service.writeTextFile(profile, null, '/work/example.txt', 'example', options),
+    () => service.startManagedProcess(profile, null, 'printf ok', options),
+  ];
+  for (const call of calls) {
+    assert.throws(call, { code: 'WORKER_RUN_AS_UNSUPPORTED' });
+  }
+});
+
 void test('MCP execution profile routes worker profiles without decrypting an SSH password', async () => {
   const profile = {
     id: crypto.randomUUID(),
