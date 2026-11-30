@@ -70,3 +70,23 @@ void test('audit response normalizer decodes JSON and MCP SSE data', () => {
     },
   );
 });
+
+void test('audit payload limit includes JSON wrapper and escape overhead', () => {
+  const result = serializePayload({ value: '\\"'.repeat(1000) }, 256);
+  assert.equal(result.truncated, true);
+  assert.ok(Buffer.byteLength(result.payload, 'utf8') <= 256);
+  assert.equal(JSON.parse(result.payload)._audit_truncated, true);
+});
+
+void test('truncated response fragments are never persisted as raw body previews', () => {
+  const normalized = normalizeResponseBody(
+    '{"client_secret":"incomplete-sensitive-value',
+    'application/json',
+    true,
+  );
+  assert.deepEqual(normalized, {
+    content_type: 'application/json',
+    _audit_truncated: true,
+  });
+  assert.doesNotMatch(JSON.stringify(normalized), /incomplete-sensitive-value/);
+});
