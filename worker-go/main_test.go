@@ -678,3 +678,15 @@ func TestPlatformMemorySnapshotIsSane(t *testing.T) {
 		t.Fatalf("invalid used percent: %f", used)
 	}
 }
+
+func TestLegacyTmuxOperationsRespectShellDisable(t *testing.T) {
+	a := &Agent{cfg: Config{AllowShell: false}}
+	for _, operation := range []string{"tmux.inspect", "tmux.send", "tmux.read", "tmux.interrupt"} {
+		t.Run(operation, func(t *testing.T) {
+			_, err := a.executeOperation(operation, map[string]any{})
+			if errorCode(err) != "WORKER_SHELL_DISABLED" {
+				t.Fatalf("expected disabled shell policy error, got %v", err)
+			}
+		})
+	}
+}
