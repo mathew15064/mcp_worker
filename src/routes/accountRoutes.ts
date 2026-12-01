@@ -1,7 +1,7 @@
 import { stringifyUnknown } from '../utils/stringifyUnknown';
 import crypto from 'node:crypto';
 import express, { type Request, type Response, type NextFunction } from 'express';
-import { rateLimit } from 'express-rate-limit';
+import { personalEnrollmentLimiter } from '../services/personalEnrollmentRateLimit';
 import { routeError } from '../http/domainErrors';
 import { formString, formFlag, formList } from '../http/requestContracts';
 import pages from '../http/pages';
@@ -34,14 +34,6 @@ import mcpConfig from '../config/mcpConfig';
 const { accountClientsPage, accountTelegramPage, workersPage, errorPage } = pages;
 
 const router = express.Router();
-const personalEnrollmentLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000,
-  limit: 5,
-  // Account-scoped, not IP-scoped: separate users can share a network.
-  keyGenerator: (req) => req.currentUser.id,
-  standardHeaders: true,
-  legacyHeaders: false,
-});
 
 function csrf(req: Request) {
   return req.session?.csrfToken || '';

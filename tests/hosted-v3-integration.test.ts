@@ -142,6 +142,68 @@ void test('hosted v3: registration, admin approval, public OAuth PKCE, two-user 
   );
   const bobCookie = cookieFrom(await login('bob', 'BobSecret2026!'));
 
+  // A scoped administrative reset restores only Alice's issuance quota.
+  const aliceEnrollmentPage = await page('/account/workers', aliceCookie);
+  const bobEnrollmentPage = await page('/account/workers', bobCookie);
+  const resetPath = '/admin/users/' + alice.id + '/reset-enrollment-rate-limit';
+  assert.match((await page('/admin/users', adminCookie)).html, /Reset enrollment rate limit/);
+  const issueEnrollment = (cookie: string, csrf: string) =>
+    post('/account/workers/enrollment', { _csrf: csrf }, cookie);
+  for (const [cookie, csrf] of [
+    [aliceCookie, aliceEnrollmentPage.csrf],
+    [bobCookie, bobEnrollmentPage.csrf],
+  ]) {
+    for (let i = 0; i < 5; i++) assert.equal((await issueEnrollment(cookie, csrf)).status, 302);
+    assert.equal((await issueEnrollment(cookie, csrf)).status, 429);
+  }
+  assert.equal(
+    (await post(resetPath, { _csrf: aliceEnrollmentPage.csrf }, aliceCookie)).status,
+    302,
+  );
+  assert.equal((await post(resetPath, {}, adminCookie)).status, 403);
+  assert.equal((await issueEnrollment(aliceCookie, aliceEnrollmentPage.csrf)).status, 429);
+  assert.equal(
+    (
+      await post(
+        '/admin/users/nonexistent/reset-enrollment-rate-limit',
+        { _csrf: adminUsers.csrf },
+        adminCookie,
+      )
+    ).status,
+    404,
+  );
+  const activeTokens = () =>
+    (
+      getDb()
+        .prepare(
+          'SELECT COUNT(*) AS count FROM worker_enrollment_tokens WHERE owner_user_id = ? AND used_at IS NULL AND expires_at > ?',
+        )
+        .get(alice.id, new Date().toISOString()) as { count: number }
+    ).count;
+  assert.equal(activeTokens(), 3);
+  assert.equal((await post(resetPath, { _csrf: adminUsers.csrf }, adminCookie)).status, 303);
+  assert.equal((await issueEnrollment(bobCookie, bobEnrollmentPage.csrf)).status, 429);
+  // The request reaches the enrollment handler, but the outstanding-token cap still applies.
+  assert.equal((await issueEnrollment(aliceCookie, aliceEnrollmentPage.csrf)).status, 302);
+  assert.match(
+    (await page('/account/workers', aliceCookie)).html,
+    /At most three unexpired enrollment tokens/,
+  );
+  assert.equal(activeTokens(), 3);
+  getDb()
+    .prepare('UPDATE worker_enrollment_tokens SET expires_at = ? WHERE owner_user_id = ?')
+    .run('2000-01-01T00:00:00.000Z', alice.id);
+  assert.equal((await issueEnrollment(aliceCookie, aliceEnrollmentPage.csrf)).status, 302);
+  assert.equal(activeTokens(), 1);
+  const resetAudit = getDb()
+    .prepare(
+      "SELECT principal_id, actor_id, result FROM mcp_request_audit WHERE mcp_method = 'worker/enrollment-rate-limit-reset'",
+    )
+    .all();
+  assert.deepEqual(resetAudit, [
+    { principal_id: alice.principal_id, actor_id: 'admin:admin', result: 'SUCCESS' },
+  ]);
+
   const discovery = await fetch(base + '/.well-known/oauth-authorization-server');
   assert.equal(discovery.status, 200);
   const metadata = (await discovery.json()) as Record<string, unknown>;
@@ -188,7 +250,10 @@ void test('hosted v3: registration, admin approval, public OAuth PKCE, two-user 
       scope: 'mcp_worker.read offline_access',
       state: 'csrf-test-state',
     };
-    const consent = await page('/oauth/authorize?' + new URLSearchParams(params).toString(), cookie);
+    const consent = await page(
+      '/oauth/authorize?' + new URLSearchParams(params).toString(),
+      cookie,
+    );
     assert.equal(consent.response.status, 200);
     assert.match(consent.html, /Authorize access/);
     const authorized = await post(

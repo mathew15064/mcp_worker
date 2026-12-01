@@ -30,7 +30,11 @@ arguments, URLs, shared screenshots or support logs.
 `workers.personal_enrollment.enabled` (Admin → Users → Personal Worker enrollment)
 controls **future issuance only**; it defaults to on for approved accounts.
 Creation is rate limited to five requests per account per hour, with at most
-three unexpired tokens and ten Personal Workers per owner. The owner identity
+three unexpired tokens and ten Personal Workers per owner.
+An administrator can reset the five-per-hour counter for an individual account
+via Admin → Users → Actions → Reset enrollment rate limit. The action is audited
+and does not revoke tokens, remove Workers, or change the enrollment policy.
+The three-token and ten-Worker limits still apply. The owner identity
 is taken from the authenticated session, and each token is stored as a hash.
 Enrollment class is persisted server-side; clients cannot designate a Worker
 as Hosted/attested, and pre-existing Workers retain `legacy` mode. Different

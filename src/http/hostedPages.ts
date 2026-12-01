@@ -84,6 +84,7 @@ function adminUsersPage({
     ${u.status !== 'active' ? actionForm(u.id, 'approve', 'Approve', csrfToken) : ''}
     ${u.status !== 'disabled' ? actionForm(u.id, 'disable', 'Disable', csrfToken) : actionForm(u.id, 'enable', 'Enable', csrfToken)}
     ${u.status === 'pending' ? actionForm(u.id, 'reject', 'Reject', csrfToken) : ''}
+    ${actionForm(u.id, 'reset-enrollment-rate-limit', 'Reset enrollment rate limit', csrfToken)}
    </div>
    <form method="post" action="/admin/users/${encodeURIComponent(u.id)}/reset-password" class="inline-actions">
      <input type="hidden" name="_csrf" value="${esc(csrfToken)}">
