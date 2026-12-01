@@ -1,5 +1,7 @@
 import { stringifyUnknown } from '../utils/stringifyUnknown';
 import { createRequire } from 'node:module';
+import crypto from 'node:crypto';
+import { resetPersonalEnrollmentRateLimit } from '../services/personalEnrollmentRateLimit';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { routeError } from '../http/domainErrors';
 import { formString, formFlag, formList } from '../http/requestContracts';
@@ -221,6 +223,24 @@ router.post('/admin/users/:id/:action', requireDataStore, async (req, res) => {
   try {
     const action = String(req.params.action || '');
     const userId = String(req.params.id || '');
+    if (action === 'reset-enrollment-rate-limit') {
+      const user = await userRepository.findById(userId);
+      if (!user || user.role !== 'user')
+        return res.status(404).type('html').send(errorPage(404, 'User not found.'));
+      // Persist the audit before changing the in-memory counter; fail closed if unavailable.
+      await oauthRepo.recordAudit({
+        requestId: crypto.randomUUID(),
+        principalId: user.principal_id,
+        actorId: `admin:${req.session?.username || 'admin'}`,
+        mcpMethod: 'worker/enrollment-rate-limit-reset',
+        result: 'SUCCESS',
+        httpStatus: 303,
+        durationMs: 0,
+      });
+      resetPersonalEnrollmentRateLimit(user.id);
+      setFlash(req, 'success', 'Personal Worker enrollment rate limit reset.');
+      return res.redirect(303, '/admin/users');
+    }
     if (action === 'reset-password') {
       await userService.resetPassword(userId, formString(req.body, 'password'));
       await oauthRepo.revokeAllTokensByOwner(userId);

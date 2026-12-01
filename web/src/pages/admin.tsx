@@ -11,6 +11,7 @@ import {
   EyeOff,
   KeyRound,
   Plus,
+  RotateCcw,
   Server,
   ShieldCheck,
   UserCheck,
@@ -348,6 +349,17 @@ export function AdminUsers() {
                                 },
                               ]
                             : []),
+                          {
+                            kind: 'confirm',
+                            label: 'Reset enrollment rate limit',
+                            icon: RotateCcw,
+                            action:
+                              '/admin/users/' +
+                              encodeURIComponent(user.id) +
+                              '/reset-enrollment-rate-limit',
+                            description:
+                              'Reset the five-per-hour Personal Worker enrollment counter for this user only. Existing Workers, tokens and enrollment policy are unchanged.',
+                          },
                           {
                             kind: 'form',
                             label: 'Reset password',
