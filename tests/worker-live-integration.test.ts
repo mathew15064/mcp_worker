@@ -412,7 +412,7 @@ void test(
     assert.equal(runtime.tool_count, 15);
     assert.equal(
       runtime.tool_schema_hash,
-      'aedace47f553524f528b8f9e0330e911e37003308fe5c7dcb674c563009b86c1',
+      '0634e2ee3d505a55955ec9034f7bcd883b7c0180c278a5077f30b91dc4b3069c',
     );
     const targets = await call('terminal_list');
     assert.ok(Array.isArray(targets.terminals));

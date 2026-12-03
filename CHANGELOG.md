@@ -7,6 +7,7 @@
 - Reconcile standalone CLI and signed update support with Linux service lifecycle commands.
 - Initial security hardening: accurate check command side-effect metadata, unsupported run_as rejection, legacy tmux shell opt-in, bounded audit serialization and UI permission guidance. This is not completion of the W01–W08 program.
 - Track standalone Worker release version independently in `worker/VERSION`; keep signed release approval, native acceptance and public server distribution gates unchanged.
+- Tool count and input schemas are unchanged. The corrected `check_run` description and side-effect annotations change the runtime tool metadata fingerprint to `0634e2ee3d505a55955ec9034f7bcd883b7c0180c278a5077f30b91dc4b3069c`; smoke tests pin the updated catalog.
 - Candidate only: no publication or deployment implied.
 
 ## v2.0.0-rc.2 — 2026-11-15 (public Docker image candidate)

@@ -156,7 +156,7 @@ async function main() {
   assert.equal(runtime.structuredContent?.tool_count, 15);
   assert.equal(
     runtime.structuredContent?.tool_schema_hash,
-    'aedace47f553524f528b8f9e0330e911e37003308fe5c7dcb674c563009b86c1',
+    '0634e2ee3d505a55955ec9034f7bcd883b7c0180c278a5077f30b91dc4b3069c',
   );
   await request(fixture.token, 'tools/call', { name: 'terminal_list', arguments: {} });
   if (mode === 'verify') fs.unlinkSync(file);
