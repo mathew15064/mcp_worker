@@ -711,6 +711,7 @@ Usage:
   worker_mcp run
   worker_mcp service <status|start|stop|restart|logs>
   worker_mcp uninstall
+  worker_mcp update --version X.Y.Z --commit FULL_SHA --manifest-sha256 FULL_SHA256
   worker_mcp version
 
 Login options:
@@ -2377,6 +2378,8 @@ func main() {
 		return
 	case "run", "__agent":
 		err = runForeground(command == "__agent")
+	case "update":
+		err = updateSignedRelease(options)
 	case "uninstall":
 		err = uninstallLocal()
 	default:
