@@ -416,9 +416,15 @@ void test(
     );
     const targets = await call('terminal_list');
     assert.ok(Array.isArray(targets.terminals));
-    assert.ok(targets.terminals.some((target: unknown) =>
-      typeof target === 'object' && target !== null && 'worker_id' in target &&
-      target.worker_id === worker.id));
+    assert.ok(
+      targets.terminals.some(
+        (target: unknown) =>
+          typeof target === 'object' &&
+          target !== null &&
+          'worker_id' in target &&
+          target.worker_id === worker.id,
+      ),
+    );
     assert.equal(
       (
         await call('workspace_exec', {

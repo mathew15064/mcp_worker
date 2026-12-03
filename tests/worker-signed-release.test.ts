@@ -1121,9 +1121,15 @@ void test(
         });
         const filename = path.join(root, 'install.sh');
         fs.writeFileSync(filename, script);
-        return execute('sh', [filename], {
-          ...env, MCP_WORKER_WORKER_SYSTEMD: managed ? '1' : '0',
-        }, root);
+        return execute(
+          'sh',
+          [filename],
+          {
+            ...env,
+            MCP_WORKER_WORKER_SYSTEMD: managed ? '1' : '0',
+          },
+          root,
+        );
       }
       function signedState(expected: Package, version: string, commit: string, isActive: boolean) {
         assert.deepEqual(fs.readFileSync(target), expected.binary, 'local verified runtime');

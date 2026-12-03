@@ -53,14 +53,25 @@ void test('legacy Worker databases migrate additively to owner-scoped names and 
       VALUES ('legacy-1', 'Worker', 'key', '[]', '2026-01-01', '2026-01-01');`);
     runMigrations(legacy);
     runMigrations(legacy); // restarting an upgraded gateway must remain safe
-    const stored = legacy.prepare('SELECT name, owner_user_id, execution_mode FROM workers WHERE id = ?')
+    const stored = legacy
+      .prepare('SELECT name, owner_user_id, execution_mode FROM workers WHERE id = ?')
       .get('legacy-1') as { name: string; owner_user_id: string | null; execution_mode: string };
     assert.deepEqual(stored, { name: 'Worker', owner_user_id: null, execution_mode: 'legacy' });
-    const names = legacy.prepare('SELECT name FROM sqlite_master WHERE type = ? AND name LIKE ?')
+    const names = legacy
+      .prepare('SELECT name FROM sqlite_master WHERE type = ? AND name LIKE ?')
       .all('index', 'idx_workers_%') as { name: string }[];
-    assert.equal(names.some((item) => item.name === 'idx_workers_name_nocase'), false);
-    assert.equal(names.some((item) => item.name === 'idx_workers_owner_name_nocase'), true);
-    assert.equal(names.some((item) => item.name === 'idx_workers_admin_name_nocase'), true);
+    assert.equal(
+      names.some((item) => item.name === 'idx_workers_name_nocase'),
+      false,
+    );
+    assert.equal(
+      names.some((item) => item.name === 'idx_workers_owner_name_nocase'),
+      true,
+    );
+    assert.equal(
+      names.some((item) => item.name === 'idx_workers_admin_name_nocase'),
+      true,
+    );
   } finally {
     legacy.close();
   }

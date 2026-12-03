@@ -8,7 +8,10 @@ import runtimeSettings from './runtimeSettingsService';
 import terminalAuditRepository from '../repositories/terminalAuditRepository';
 import workerExecutionService from './workerExecutionService';
 type ProfileRepository = Pick<typeof executionProfileRepository, 'findAll'>;
-type WorkerRepository = Pick<typeof workerRepository, 'listWorkersByOwner' | 'listAdminWorkers' | 'findAdminWorkerById' | 'findWorkerByIdForOwner'>;
+type WorkerRepository = Pick<
+  typeof workerRepository,
+  'listWorkersByOwner' | 'listAdminWorkers' | 'findAdminWorkerById' | 'findWorkerByIdForOwner'
+>;
 type AuditRepository = Pick<typeof terminalAuditRepository, 'log'>;
 interface ActorOptions {
   actorId?: string | null;
@@ -288,13 +291,15 @@ class TerminalMcpService {
     const workers = ownerUserId
       ? await this.workers.listWorkersByOwner(ownerUserId)
       : await this.workers.listAdminWorkers();
-    return workers.filter((worker) => worker !== null).map((worker) => ({
-      id: worker.id,
-      worker_id: worker.id,
-      name: worker.name,
-      enabled: Boolean(worker.enabled),
-      status: worker.status,
-    }));
+    return workers
+      .filter((worker) => worker !== null)
+      .map((worker) => ({
+        id: worker.id,
+        worker_id: worker.id,
+        name: worker.name,
+        enabled: Boolean(worker.enabled),
+        status: worker.status,
+      }));
   }
 
   async findProfile(
@@ -308,16 +313,26 @@ class TerminalMcpService {
     const target = name.trim();
 
     // Resolve immutable Worker IDs directly before considering historical aliases.
-    const worker = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(target)
-      ? ownerUserId
-        ? await this.workers.findWorkerByIdForOwner(target, ownerUserId)
-        : await this.workers.findAdminWorkerById(target)
-      : null;
+    const worker =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(target)
+        ? ownerUserId
+          ? await this.workers.findWorkerByIdForOwner(target, ownerUserId)
+          : await this.workers.findAdminWorkerById(target)
+        : null;
     if (worker) {
       if (!worker.enabled)
         throw terminalServiceError('WORKER_DISABLED', 'This Worker is disabled.');
-      if (ownerUserId && !(worker.execution_mode === 'personal' || (runtimeSettings.bool('hosted.execution.enabled', false) && worker.hosted_isolated)))
-        throw terminalServiceError('HOSTED_EXECUTION_DISABLED', 'Per-user isolated execution is not enabled or verified.');
+      if (
+        ownerUserId &&
+        !(
+          worker.execution_mode === 'personal' ||
+          (runtimeSettings.bool('hosted.execution.enabled', false) && worker.hosted_isolated)
+        )
+      )
+        throw terminalServiceError(
+          'HOSTED_EXECUTION_DISABLED',
+          'Per-user isolated execution is not enabled or verified.',
+        );
       return {
         id: 'worker:' + worker.id,
         name: worker.name,
@@ -334,14 +349,29 @@ class TerminalMcpService {
       (item) => item.name.toLowerCase() === target.toLowerCase(),
     );
     if (matches.length !== 1)
-      throw terminalServiceError('PROFILE_NOT_FOUND', 'Worker or legacy profile not found or ambiguous.');
+      throw terminalServiceError(
+        'PROFILE_NOT_FOUND',
+        'Worker or legacy profile not found or ambiguous.',
+      );
     const profile = matches[0];
     if (!profile.enabled)
       throw terminalServiceError('PROFILE_DISABLED', 'This Execution Profile is disabled.');
     if (profile.transport !== 'worker' || !profile.worker_id)
-      throw terminalServiceError('WORKER_ONLY', 'Only enrolled Worker execution targets are supported.');
-    if (ownerUserId && !(profile.execution_mode === 'personal' || (runtimeSettings.bool('hosted.execution.enabled', false) && profile.hosted_isolated)))
-      throw terminalServiceError('HOSTED_EXECUTION_DISABLED', 'Per-user isolated execution is not enabled or verified.');
+      throw terminalServiceError(
+        'WORKER_ONLY',
+        'Only enrolled Worker execution targets are supported.',
+      );
+    if (
+      ownerUserId &&
+      !(
+        profile.execution_mode === 'personal' ||
+        (runtimeSettings.bool('hosted.execution.enabled', false) && profile.hosted_isolated)
+      )
+    )
+      throw terminalServiceError(
+        'HOSTED_EXECUTION_DISABLED',
+        'Per-user isolated execution is not enabled or verified.',
+      );
     return profile;
   }
 

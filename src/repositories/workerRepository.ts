@@ -130,28 +130,45 @@ class WorkerRepository {
     const id = crypto.randomUUID();
     const expiresAt = new Date(now.getTime() + ttl * 1000).toISOString();
     if (enrollmentType !== 'legacy' && !ownerUserId)
-      throw workerError('WORKER_OWNER_REQUIRED', 'An owner is required for personal or hosted enrollment.', 400);
+      throw workerError(
+        'WORKER_OWNER_REQUIRED',
+        'An owner is required for personal or hosted enrollment.',
+        400,
+      );
     await this.db.transaction(async (tx) => {
       if (enrollmentType === 'personal') {
         if (!ownerUserId)
           throw workerError('WORKER_OWNER_REQUIRED', 'A user owner is required.', 400);
         const owner = await tx.queryOne<{ role: string; status: string }>(
-          'SELECT role, status FROM users WHERE id = ?', [ownerUserId],
+          'SELECT role, status FROM users WHERE id = ?',
+          [ownerUserId],
         );
         if (owner?.role !== 'user' || owner.status !== 'active')
-          throw workerError('WORKER_OWNER_DISABLED', 'An active user is required for personal enrollment.', 403);
+          throw workerError(
+            'WORKER_OWNER_DISABLED',
+            'An active user is required for personal enrollment.',
+            403,
+          );
         const active = await tx.queryOne<{ count: number }>(
           'SELECT COUNT(*) AS count FROM worker_enrollment_tokens WHERE owner_user_id = ? AND enrollment_type = ? AND used_at IS NULL AND expires_at > ?',
           [ownerUserId, 'personal', now.toISOString()],
         );
         if ((active?.count || 0) >= 3)
-          throw workerError('WORKER_ENROLLMENT_LIMIT', 'At most three unexpired enrollment tokens are allowed.', 429);
+          throw workerError(
+            'WORKER_ENROLLMENT_LIMIT',
+            'At most three unexpired enrollment tokens are allowed.',
+            429,
+          );
         const workers = await tx.queryOne<{ count: number }>(
           'SELECT COUNT(*) AS count FROM workers WHERE owner_user_id = ? AND execution_mode = ?',
           [ownerUserId, 'personal'],
         );
         if ((workers?.count || 0) >= 10)
-          throw workerError('WORKER_PERSONAL_LIMIT', 'At most ten personal Workers are allowed.', 409);
+          throw workerError(
+            'WORKER_PERSONAL_LIMIT',
+            'At most ten personal Workers are allowed.',
+            409,
+          );
       }
       await tx.execute(
         `INSERT INTO worker_enrollment_tokens
@@ -198,7 +215,12 @@ class WorkerRepository {
           'Worker enrollment token was already consumed.',
           401,
         );
-      return { id: row.id, owner_user_id: row.owner_user_id || null, enrollment_type: row.enrollment_type, used_at: usedAt };
+      return {
+        id: row.id,
+        owner_user_id: row.owner_user_id || null,
+        enrollment_type: row.enrollment_type,
+        used_at: usedAt,
+      };
     });
   }
 
@@ -208,7 +230,12 @@ class WorkerRepository {
     capabilities = [],
     ownerUserId = null,
     executionMode = 'legacy',
-  }: OwnerOptions & { name: string; publicKey: string; capabilities?: unknown[]; executionMode?: EnrollmentType }) {
+  }: OwnerOptions & {
+    name: string;
+    publicKey: string;
+    capabilities?: unknown[];
+    executionMode?: EnrollmentType;
+  }) {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     try {
@@ -216,7 +243,16 @@ class WorkerRepository {
         `INSERT INTO workers
         (id, name, public_key, capabilities_json, owner_user_id, execution_mode, enabled, status, last_seen_at, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, 1, 'offline', NULL, ?, ?)`,
-        [id, name, publicKey, JSON.stringify(capabilities), ownerUserId || null, executionMode, now, now],
+        [
+          id,
+          name,
+          publicKey,
+          JSON.stringify(capabilities),
+          ownerUserId || null,
+          executionMode,
+          now,
+          now,
+        ],
       );
     } catch (error) {
       if (

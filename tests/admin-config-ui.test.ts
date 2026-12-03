@@ -102,17 +102,20 @@ void test('Hosted v3 Users management is available only to authenticated adminis
   assert.match(usersHtml, /Create user/);
   assert.match(usersHtml, /All users/);
   const unsafeGet = await fetch(baseUrl + '/admin/users/retired/disable', {
-    headers: { cookie }, redirect: 'manual',
+    headers: { cookie },
+    redirect: 'manual',
   });
   assert.equal(unsafeGet.status, 404);
   const failedPost = await fetch(baseUrl + '/admin/users/retired/disable', {
-    method: 'POST', headers: {'content-type':'application/x-www-form-urlencoded',cookie},
-    body: new URLSearchParams({_csrf:csrf}), redirect:'manual',
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams({ _csrf: csrf }),
+    redirect: 'manual',
   });
   assert.equal(failedPost.status, 303); // Non-existent users fail closed and flash an error.
-  for (const path of ['/admin','/admin/clients','/admin/workers']) {
-    const response=await fetch(baseUrl+path,{headers:{cookie}});
-    assert.equal(response.status,200,path);
+  for (const path of ['/admin', '/admin/clients', '/admin/workers']) {
+    const response = await fetch(baseUrl + path, { headers: { cookie } });
+    assert.equal(response.status, 200, path);
     assert.match(await response.text(), /href="\/admin\/users"/);
   }
 });

@@ -145,8 +145,11 @@ void test('User Worker page honors account enrollment policy independently of si
   assert.doesNotMatch(html, /action="\/account\/workers\/enrollment"/);
   assert.match(html, /Personal enrollment disabled by administrator/);
   const allowed = pages.workersPage({
-    workers: [], profiles: [], csrfToken: 'test',
-    accountUser: { id: 'user-1' }, personalEnrollmentEnabled: true,
+    workers: [],
+    profiles: [],
+    csrfToken: 'test',
+    accountUser: { id: 'user-1' },
+    personalEnrollmentEnabled: true,
     routeBase: '/account/workers',
   });
   assert.match(allowed, /action="\/account\/workers\/enrollment"/);

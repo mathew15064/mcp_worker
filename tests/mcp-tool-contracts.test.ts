@@ -36,7 +36,10 @@ void test('TS3 catalog preserves all 15 Worker-only tool schemas and order', () 
     idempotentHint: false,
     destructiveHint: true,
   });
-  assert.equal(check.description, 'Execute an authorized shell command for a finite check or build and return compact structured results. Commands may modify files or other resources using the Worker account permissions; this tool is not a sandbox.');
+  assert.equal(
+    check.description,
+    'Execute an authorized shell command for a finite check or build and return compact structured results. Commands may modify files or other resources using the Worker account permissions; this tool is not a sandbox.',
+  );
   // Keep the published schema compatibility guard for unchanged metadata.
   const legacyCatalog = TOOLS.map((tool) =>
     tool.name === 'check_run'
@@ -50,7 +53,10 @@ void test('TS3 catalog preserves all 15 Worker-only tool schemas and order', () 
   );
   const legacyHash = 'aedace47f553524f528b8f9e0330e911e37003308fe5c7dcb674c563009b86c1';
   assert.equal(runtimeInfo._test.schemaFingerprint(legacyCatalog), legacyHash);
-  assert.equal(runtimeInfo._test.schemaFingerprint(TOOLS), '0634e2ee3d505a55955ec9034f7bcd883b7c0180c278a5077f30b91dc4b3069c');
+  assert.equal(
+    runtimeInfo._test.schemaFingerprint(TOOLS),
+    '0634e2ee3d505a55955ec9034f7bcd883b7c0180c278a5077f30b91dc4b3069c',
+  );
   assert.ok(TOOLS.every((tool) => typeof tool.handler === 'function'));
 });
 

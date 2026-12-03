@@ -100,7 +100,11 @@ async function issueToken({
 
 function parseReply(text: string): {
   result?: {
-    tools?: Array<{ name: string; description?: string; annotations?: { destructiveHint?: boolean; readOnlyHint?: boolean } }>;
+    tools?: Array<{
+      name: string;
+      description?: string;
+      annotations?: { destructiveHint?: boolean; readOnlyHint?: boolean };
+    }>;
     structuredContent?: Record<string, unknown>;
     isError?: boolean;
   };
@@ -114,7 +118,11 @@ function parseReply(text: string): {
 
 async function parseMcpResponse(response: Response): Promise<{
   result?: {
-    tools?: Array<{ name: string; description?: string; annotations?: { destructiveHint?: boolean; readOnlyHint?: boolean } }>;
+    tools?: Array<{
+      name: string;
+      description?: string;
+      annotations?: { destructiveHint?: boolean; readOnlyHint?: boolean };
+    }>;
     structuredContent?: Record<string, unknown>;
     isError?: boolean;
   };

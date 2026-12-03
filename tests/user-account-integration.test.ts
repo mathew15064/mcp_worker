@@ -176,8 +176,10 @@ void test(
     const enrollmentPage = await pageWithCsrf(base, '/account/workers', aliceLogin.cookie);
     const enrollmentToken = enrollmentPage.html.match(/br_enroll_[A-Za-z0-9_-]+/)?.[0];
     assert.ok(enrollmentToken, 'One-time token is disclosed to its owner');
-    assert.doesNotMatch((await pageWithCsrf(base, '/account/workers', aliceLogin.cookie)).html,
-      /br_enroll_[A-Za-z0-9_-]+/);
+    assert.doesNotMatch(
+      (await pageWithCsrf(base, '/account/workers', aliceLogin.cookie)).html,
+      /br_enroll_[A-Za-z0-9_-]+/,
+    );
 
     const identity = crypto.generateKeyPairSync('ed25519');
     const publicKey = identity.publicKey.export({ type: 'spki', format: 'pem' }).toString();
@@ -214,7 +216,11 @@ void test(
     const replay = await fetch(`${base}/worker/v1/enroll`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ token: enrollmentToken, name: 'Replay Worker', public_key: publicKey }),
+      body: JSON.stringify({
+        token: enrollmentToken,
+        name: 'Replay Worker',
+        public_key: publicKey,
+      }),
     });
     assert.equal(replay.status, 401, 'Consumed token cannot be replayed');
 
@@ -270,21 +276,27 @@ void test(
     // Two accounts can enroll Workers with identical display names, but never share identities.
     const bobWorkersPage = await pageWithCsrf(base, '/account/workers', bobLogin.cookie);
     const bobIssue = await fetch(`${base}/account/workers/enrollment`, {
-      method: 'POST', redirect: 'manual',
+      method: 'POST',
+      redirect: 'manual',
       headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: bobLogin.cookie },
       body: new URLSearchParams({ _csrf: bobWorkersPage.csrf, ttl_seconds: '600' }).toString(),
     });
     assert.equal(bobIssue.status, 302);
-    const bobToken = (await pageWithCsrf(base, '/account/workers', bobLogin.cookie))
-      .html.match(/br_enroll_[A-Za-z0-9_-]+/)?.[0];
+    const bobToken = (await pageWithCsrf(base, '/account/workers', bobLogin.cookie)).html.match(
+      /br_enroll_[A-Za-z0-9_-]+/,
+    )?.[0];
     assert.ok(bobToken);
     const bobPair = crypto.generateKeyPairSync('ed25519');
     const bobEnroll = await fetch(`${base}/worker/v1/enroll`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        token: bobToken, name: 'Alice Worker',
+        token: bobToken,
+        name: 'Alice Worker',
         public_key: bobPair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
-        capabilities: ['workspace.exec'], create_profile: true, profile_name: 'Alice Worker',
+        capabilities: ['workspace.exec'],
+        create_profile: true,
+        profile_name: 'Alice Worker',
       }),
     });
     assert.equal(bobEnroll.status, 201, 'Worker names only need to be unique per owner');
@@ -293,53 +305,81 @@ void test(
     assert.equal(bobWorker.execution_mode, 'personal');
     assert.equal(bobWorker.name, 'Alice Worker');
     const issuanceLogs = await oauthRepo.listAuditLogsForOwner(bob.id);
-    assert.ok(issuanceLogs.some((row) => row.mcp_method === 'worker/enrollment' && row.result === 'SUCCESS'));
-    const privateTokens = await Promise.all(Array.from({ length: 3 }, () =>
-      workerRepo.createEnrollmentToken({ ownerUserId: bob.id, enrollmentType: 'personal' })));
+    assert.ok(
+      issuanceLogs.some(
+        (row) => row.mcp_method === 'worker/enrollment' && row.result === 'SUCCESS',
+      ),
+    );
+    const privateTokens = await Promise.all(
+      Array.from({ length: 3 }, () =>
+        workerRepo.createEnrollmentToken({ ownerUserId: bob.id, enrollmentType: 'personal' }),
+      ),
+    );
     await assert.rejects(
       () => workerRepo.createEnrollmentToken({ ownerUserId: bob.id, enrollmentType: 'personal' }),
-      (error: unknown) => error instanceof Error && 'code' in error && error.code === 'WORKER_ENROLLMENT_LIMIT',
+      (error: unknown) =>
+        error instanceof Error && 'code' in error && error.code === 'WORKER_ENROLLMENT_LIMIT',
     );
-    await workerRepo.db.execute('UPDATE worker_enrollment_tokens SET expires_at = ? WHERE id = ?',
-      ['2000-01-01T00:00:00.000Z', privateTokens[0].id]);
+    await workerRepo.db.execute('UPDATE worker_enrollment_tokens SET expires_at = ? WHERE id = ?', [
+      '2000-01-01T00:00:00.000Z',
+      privateTokens[0].id,
+    ]);
     const expiredToken = await fetch(`${base}/worker/v1/enroll`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ token: privateTokens[0].token, name: 'Expired Worker',
-        public_key: bobPair.publicKey.export({ type: 'spki', format: 'pem' }).toString() }),
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: privateTokens[0].token,
+        name: 'Expired Worker',
+        public_key: bobPair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      }),
     });
     assert.equal(expiredToken.status, 401);
 
     assert.equal((await workerRepo.listWorkersByOwner(alice.id))[0]?.owner_user_id, alice.id);
     assert.equal((await workerRepo.listWorkersByOwner(bob.id))[0]?.owner_user_id, bob.id);
-    assert.equal((await terminalMcpService.findProfile(bobWorker.id, { actorId: bob.principal_id })).worker_id, bobWorker.id);
+    assert.equal(
+      (await terminalMcpService.findProfile(bobWorker.id, { actorId: bob.principal_id })).worker_id,
+      bobWorker.id,
+    );
     const alicePersonalWorker = (await workerRepo.listWorkersByOwner(alice.id))[0];
     assert.ok(alicePersonalWorker);
-    assert.equal((await terminalMcpService.findProfile(alicePersonalWorker.id,
-      { actorId: alice.principal_id })).worker_id, alicePersonalWorker.id);
+    assert.equal(
+      (
+        await terminalMcpService.findProfile(alicePersonalWorker.id, {
+          actorId: alice.principal_id,
+        })
+      ).worker_id,
+      alicePersonalWorker.id,
+    );
     await assert.rejects(
       () => terminalMcpService.findProfile(bobWorker.id, { actorId: alice.principal_id }),
-      (error: unknown) => error instanceof Error && 'code' in error && error.code === 'PROFILE_NOT_FOUND',
+      (error: unknown) =>
+        error instanceof Error && 'code' in error && error.code === 'PROFILE_NOT_FOUND',
     );
     const aliceWorkerId = alicePersonalWorker.id;
     await assert.rejects(
       () => terminalMcpService.findProfile(aliceWorkerId, { actorId: bob.principal_id }),
-      (error: unknown) => error instanceof Error && 'code' in error && error.code === 'PROFILE_NOT_FOUND',
+      (error: unknown) =>
+        error instanceof Error && 'code' in error && error.code === 'PROFILE_NOT_FOUND',
     );
     const adminUsersForToggle = await pageWithCsrf(base, '/admin/users', adminLogin.cookie);
     const disableEnrollment = await fetch(`${base}/admin/personal-enrollment`, {
-      method: 'POST', redirect: 'manual',
+      method: 'POST',
+      redirect: 'manual',
       headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: adminLogin.cookie },
       body: new URLSearchParams({ _csrf: adminUsersForToggle.csrf }).toString(),
     });
     assert.equal(disableEnrollment.status, 303);
     const deniedIssue = await fetch(`${base}/account/workers/enrollment`, {
-      method: 'POST', redirect: 'manual',
+      method: 'POST',
+      redirect: 'manual',
       headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: bobLogin.cookie },
       body: new URLSearchParams({ _csrf: bobWorkersPage.csrf }).toString(),
     });
     assert.equal(deniedIssue.status, 403, 'Admin policy rejects self-issuance at the server');
     const enabledAgain = await fetch(`${base}/admin/personal-enrollment`, {
-      method: 'POST', redirect: 'manual',
+      method: 'POST',
+      redirect: 'manual',
       headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: adminLogin.cookie },
       body: new URLSearchParams({ _csrf: adminUsersForToggle.csrf, enabled: 'true' }).toString(),
     });
@@ -448,13 +488,20 @@ void test(
 
     // Enrollment issued before suspension cannot be redeemed after suspension.
     const staleToken = await workerRepo.createEnrollmentToken({
-      ownerUserId: alice.id, enrollmentType: 'personal', ttlSeconds: 600,
+      ownerUserId: alice.id,
+      enrollmentType: 'personal',
+      ttlSeconds: 600,
     });
     const disabledAlice = await userService.setStatus(alice.id, 'disabled');
     assert.equal(disabledAlice?.status, 'disabled');
     const deniedDisabledOwner = await fetch(`${base}/worker/v1/enroll`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({token: staleToken.token, name: 'Disabled Alice Worker', public_key: publicKey}),
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: staleToken.token,
+        name: 'Disabled Alice Worker',
+        public_key: publicKey,
+      }),
     });
     assert.equal(deniedDisabledOwner.status, 403);
 

@@ -129,38 +129,61 @@ router.use('/account', requireUser, (req, res, next) => {
 router.get('/account', async (req, res, next) => {
   try {
     const clients = await oauthRepo.listClientsByOwner(req.currentUser.id);
-    return res.type('html').send(hostedPages.userHomePage({
-      user: {...req.currentUser, username:req.currentUser.username || '', status:'active'},
-      clients:clients.length, endpoint:mcpConfig.resourceUrl, csrfToken:csrf(req),
-    }));
-  } catch (error) { next(error); }
+    return res.type('html').send(
+      hostedPages.userHomePage({
+        user: { ...req.currentUser, username: req.currentUser.username || '', status: 'active' },
+        clients: clients.length,
+        endpoint: mcpConfig.resourceUrl,
+        csrfToken: csrf(req),
+      }),
+    );
+  } catch (error) {
+    next(error);
+  }
 });
 
 router.get('/account/connect', (req, res) =>
-  res.type('html').send(hostedPages.connectPage({
-    user:{...req.currentUser,username:req.currentUser.username || '',status:'active'},
-    endpoint:mcpConfig.resourceUrl,csrfToken:csrf(req)
-  }))
+  res.type('html').send(
+    hostedPages.connectPage({
+      user: { ...req.currentUser, username: req.currentUser.username || '', status: 'active' },
+      endpoint: mcpConfig.resourceUrl,
+      csrfToken: csrf(req),
+    }),
+  ),
 );
 
 router.get('/account/tools', async (req, res, next) => {
   try {
     const profiles = await workerRepo.listProfilesByOwner(req.currentUser.id);
-    return res.type('html').send(hostedPages.userToolsPage({
-      user:{...req.currentUser,username:req.currentUser.username || '',status:'active'},
-      csrfToken:csrf(req),hasWorker: profiles.some(p => !!p?.enabled &&
-        (p.execution_mode === 'personal' || (runtimeSettings.bool('hosted.execution.enabled', false) && p.hosted_isolated))),
-    }));
-  } catch (error) { next(error); }
+    return res.type('html').send(
+      hostedPages.userToolsPage({
+        user: { ...req.currentUser, username: req.currentUser.username || '', status: 'active' },
+        csrfToken: csrf(req),
+        hasWorker: profiles.some(
+          (p) =>
+            !!p?.enabled &&
+            (p.execution_mode === 'personal' ||
+              (runtimeSettings.bool('hosted.execution.enabled', false) && p.hosted_isolated)),
+        ),
+      }),
+    );
+  } catch (error) {
+    next(error);
+  }
 });
 
 router.get('/account/activity', async (req, res, next) => {
   try {
-    return res.type('html').send(hostedPages.userActivityPage({
-      user:{...req.currentUser,username:req.currentUser.username || '',status:'active'},
-      csrfToken:csrf(req),activity:await oauthRepo.listAuditLogsForOwner(req.currentUser.id),
-    }));
-  } catch (error) { next(error); }
+    return res.type('html').send(
+      hostedPages.userActivityPage({
+        user: { ...req.currentUser, username: req.currentUser.username || '', status: 'active' },
+        csrfToken: csrf(req),
+        activity: await oauthRepo.listAuditLogsForOwner(req.currentUser.id),
+      }),
+    );
+  } catch (error) {
+    next(error);
+  }
 });
 
 router.get('/account/clients', async (req, res, next) => {
@@ -282,7 +305,10 @@ router.get('/account/workers', async (req, res, next) => {
           (profile): profile is NonNullable<typeof profile> => profile !== null,
         ),
         checkingWorkerId: stringifyUnknown(req.query.check || ''),
-        personalEnrollmentEnabled: runtimeSettings.bool('workers.personal_enrollment.enabled', true),
+        personalEnrollmentEnabled: runtimeSettings.bool(
+          'workers.personal_enrollment.enabled',
+          true,
+        ),
         enrollment: consumeWorkerEnrollment(req),
         workerInstallUrl: `${mcpConfig.publicBaseUrl}/worker/install.sh`,
         routeBase: '/account/workers',
@@ -298,7 +324,10 @@ router.get('/account/workers', async (req, res, next) => {
 
 router.post('/account/workers/enrollment', personalEnrollmentLimiter, async (req, res) => {
   if (!runtimeSettings.bool('workers.personal_enrollment.enabled', true)) {
-    return res.status(403).set('Cache-Control', 'no-store').type('html')
+    return res
+      .status(403)
+      .set('Cache-Control', 'no-store')
+      .type('html')
       .send(errorPage(403, 'Personal Worker enrollment is disabled by the administrator.'));
   }
   try {
@@ -319,7 +348,9 @@ router.post('/account/workers/enrollment', personalEnrollmentLimiter, async (req
         principalId: req.currentUser.principal_id,
         actorId: req.currentUser.principal_id,
         mcpMethod: 'worker/enrollment',
-        result: 'SUCCESS', httpStatus: 201, durationMs: 0,
+        result: 'SUCCESS',
+        httpStatus: 201,
+        durationMs: 0,
       });
     } catch {
       // Issuance already succeeded: do not lose the secret due to audit-store failure.

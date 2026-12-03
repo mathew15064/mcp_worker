@@ -42,7 +42,10 @@ void test('standalone release version is independent of the Server package versi
   try {
     fs.mkdirSync(path.join(dir, 'scripts'));
     fs.mkdirSync(path.join(dir, 'worker'));
-    fs.copyFileSync(path.join(root, 'scripts/build-worker-go.sh'), path.join(dir, 'scripts/build-worker-go.sh'));
+    fs.copyFileSync(
+      path.join(root, 'scripts/build-worker-go.sh'),
+      path.join(dir, 'scripts/build-worker-go.sh'),
+    );
     fs.writeFileSync(path.join(dir, 'worker/VERSION'), '2.1.0\n');
     fs.writeFileSync(path.join(dir, 'package.json'), '{"version":"3.0.1"}\n');
     const git = (...args: string[]) => {
@@ -52,11 +55,22 @@ void test('standalone release version is independent of the Server package versi
     };
     git('init', '-q');
     git('add', '.');
-    git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture');
+    git(
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.invalid',
+      'commit',
+      '-qm',
+      'fixture',
+    );
     const commit = git('rev-parse', 'HEAD');
-    const build = (version: string) => spawnSync('sh', ['scripts/build-worker-go.sh'], {
-      cwd: dir, encoding: 'utf8', env: { ...process.env, VERSION: version, COMMIT: commit },
-    });
+    const build = (version: string) =>
+      spawnSync('sh', ['scripts/build-worker-go.sh'], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: { ...process.env, VERSION: version, COMMIT: commit },
+      });
     const mismatch = build('3.0.1');
     assert.equal(mismatch.status, 2, mismatch.stderr);
     assert.match(mismatch.stderr, /differs from worker\/VERSION/);
@@ -83,12 +97,18 @@ void test('owner-only RSA-4096 key generator forbids source directory and key ov
     const fingerprint = fs.readFileSync(path.join(keyDir, 'public-spki-sha256.txt'), 'utf8').trim();
     assert.match(fingerprint, /^[a-f0-9]{64}$/);
     assert.equal(fs.statSync(privatePath).mode & 0o777, 0o600);
-    assert.equal(crypto.createPublicKey(fs.readFileSync(publicPath)).asymmetricKeyDetails?.modulusLength, 4096);
+    assert.equal(
+      crypto.createPublicKey(fs.readFileSync(publicPath)).asymmetricKeyDetails?.modulusLength,
+      4096,
+    );
     const hash = crypto.createHash('sha256').update(fs.readFileSync(privatePath)).digest('hex');
     const again = run('sh', ['scripts/create-worker-signing-key.sh', keyDir]);
     assert.equal(again.status, 2);
     assert.match(again.stderr, /never overwrite/);
-    assert.equal(crypto.createHash('sha256').update(fs.readFileSync(privatePath)).digest('hex'), hash);
+    assert.equal(
+      crypto.createHash('sha256').update(fs.readFileSync(privatePath)).digest('hex'),
+      hash,
+    );
     assert.doesNotMatch(first.stdout, /BEGIN .*PRIVATE KEY/);
   } finally {
     fs.rmSync(keyDir, { recursive: true, force: true });

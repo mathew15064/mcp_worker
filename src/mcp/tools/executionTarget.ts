@@ -3,9 +3,18 @@ import { z } from 'zod';
 // AI clients should target an enrolled Worker by immutable ID. Keep profile as a
 // deprecated alias so previously configured MCP clients do not break on upgrade.
 export const executionTargetFields = {
-  worker: z.string().trim().uuid().optional()
+  worker: z
+    .string()
+    .trim()
+    .uuid()
+    .optional()
     .describe('Worker ID from terminal_list (preferred execution target)'),
-  profile: z.string().trim().min(1).max(100).optional()
+  profile: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .optional()
     .describe('Deprecated: existing execution profile alias for older clients'),
 };
 

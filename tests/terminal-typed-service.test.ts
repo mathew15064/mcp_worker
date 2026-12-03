@@ -23,14 +23,26 @@ void test('Worker discovery forwards authenticated ownership and returns immutab
     workers: {
       listWorkersByOwner(ownerUserId: string) {
         ownerValues.push(ownerUserId);
-        return Promise.resolve([{
-          id, name: 'work', enabled: true, status: 'online',
-          owner_user_id: ownerUserId, hosted_isolated: true,
-        }] as never);
+        return Promise.resolve([
+          {
+            id,
+            name: 'work',
+            enabled: true,
+            status: 'online',
+            owner_user_id: ownerUserId,
+            hosted_isolated: true,
+          },
+        ] as never);
       },
-      listAdminWorkers() { return Promise.resolve([]); },
-      findAdminWorkerById() { return Promise.resolve(null); },
-      findWorkerByIdForOwner() { return Promise.resolve(null); },
+      listAdminWorkers() {
+        return Promise.resolve([]);
+      },
+      findAdminWorkerById() {
+        return Promise.resolve(null);
+      },
+      findWorkerByIdForOwner() {
+        return Promise.resolve(null);
+      },
     },
   });
   assert.deepEqual(await service.list({ actorId: 'principal:user:sample' }), [

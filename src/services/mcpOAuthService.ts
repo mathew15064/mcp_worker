@@ -110,20 +110,38 @@ class McpOAuthService {
   // Client Management
   // ==========================================================================
 
-  async registerPublicClient({ clientName, redirectUris, scope }: {
-    clientName: string; redirectUris: string[]; scope?: string;
+  async registerPublicClient({
+    clientName,
+    redirectUris,
+    scope,
+  }: {
+    clientName: string;
+    redirectUris: string[];
+    scope?: string;
   }) {
     if (typeof clientName !== 'string' || !clientName.trim() || clientName.length > 100) {
       throw new OAuthError('invalid_client_metadata', 'Client name must be 1-100 characters.');
     }
-    if (!Array.isArray(redirectUris) || !redirectUris.length || redirectUris.length > 5 ||
-      redirectUris.some(uri => typeof uri !== 'string' || uri.length > 2048 || !this.isSafeRedirectUri(uri))) {
-      throw new OAuthError('invalid_redirect_uri', 'Between 1 and 5 valid HTTPS redirect URIs are required.');
+    if (
+      !Array.isArray(redirectUris) ||
+      !redirectUris.length ||
+      redirectUris.length > 5 ||
+      redirectUris.some(
+        (uri) => typeof uri !== 'string' || uri.length > 2048 || !this.isSafeRedirectUri(uri),
+      )
+    ) {
+      throw new OAuthError(
+        'invalid_redirect_uri',
+        'Between 1 and 5 valid HTTPS redirect URIs are required.',
+      );
     }
     if (new Set(redirectUris).size !== redirectUris.length)
       throw new OAuthError('invalid_redirect_uri', 'Duplicate redirect URIs are not allowed.');
-    const scopes = typeof scope === 'string' && scope.trim() ? scope.trim().split(/\s+/) : ['mcp_worker.read', 'offline_access'];
-    if (scopes.some(s => !['mcp_worker.read', 'offline_access'].includes(s)))
+    const scopes =
+      typeof scope === 'string' && scope.trim()
+        ? scope.trim().split(/\s+/)
+        : ['mcp_worker.read', 'offline_access'];
+    if (scopes.some((s) => !['mcp_worker.read', 'offline_access'].includes(s)))
       throw new OAuthError('invalid_scope', 'Public clients support read and offline_access only.');
     if (!scopes.includes('mcp_worker.read')) scopes.unshift('mcp_worker.read');
     const id = 'br_public_' + crypto.randomBytes(16).toString('hex');
@@ -138,7 +156,7 @@ class McpOAuthService {
       redirectUris,
       allowedScopes: scopes,
     });
-    return {client, clientId:id, scopes};
+    return { client, clientId: id, scopes };
   }
 
   async registerClient({
@@ -274,7 +292,12 @@ class McpOAuthService {
     }
 
     if (client.is_public) {
-      if (clientSecret) throw new OAuthError('invalid_client', 'Public clients must not send a client secret.', 401);
+      if (clientSecret)
+        throw new OAuthError(
+          'invalid_client',
+          'Public clients must not send a client secret.',
+          401,
+        );
       return client;
     }
     if (!clientSecret) throw new OAuthError('invalid_client', 'Client secret required.', 401);
@@ -560,7 +583,10 @@ class McpOAuthService {
     if (refreshRecord.client_id !== clientId) {
       throw new OAuthError('invalid_grant', 'Refresh token was not issued to this client.');
     }
-    if (client.is_public && (!refreshRecord.owner_user_id || refreshRecord.owner_user_status !== 'active')) {
+    if (
+      client.is_public &&
+      (!refreshRecord.owner_user_id || refreshRecord.owner_user_status !== 'active')
+    ) {
       throw new OAuthError('invalid_grant', 'The authorizing user is no longer active.');
     }
 

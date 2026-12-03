@@ -4,10 +4,7 @@ import test from 'node:test';
 import workerRoutes from '../src/routes/workerRoutes';
 
 void test('GitHub-first RC installers remain offline-only and fail closed without approval', () => {
-  const unix = [
-    workerRoutes.githubLinuxInstallerScript(),
-    workerRoutes.githubMacInstallerScript(),
-  ];
+  const unix = [workerRoutes.githubLinuxInstallerScript(), workerRoutes.githubMacInstallerScript()];
   for (const installer of unix) {
     assert.match(installer, /https:\/\/github\.com/);
     assert.match(installer, /mathew15064\/mcp_worker\/releases\/download/);

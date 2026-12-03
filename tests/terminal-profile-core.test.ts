@@ -66,7 +66,10 @@ void test('Worker ID routes execution directly, persists after rename, and legac
       dispatch(workerId: string, operation: string, payload: Record<string, unknown>) {
         calls.push({ workerId, operation, sessionKey: payload.session_key });
         return Promise.resolve({
-          exit_code: 0, stdout: 'ok', stderr: '', duration_ms: 1,
+          exit_code: 0,
+          stdout: 'ok',
+          stderr: '',
+          duration_ms: 1,
         }) as never;
       },
     },
@@ -91,10 +94,9 @@ void test('Worker ID routes execution directly, persists after rename, and legac
   assert.match(fakeExec.shellKey(legacy), /^profile:/);
   assert.notEqual(fakeExec.shellKey(legacy), 'worker:' + id);
 
-  await assert.rejects(
-    () => service.findProfile(id, { actorId: 'principal:user:foreign' }),
-    { code: 'PROFILE_NOT_FOUND' },
-  );
+  await assert.rejects(() => service.findProfile(id, { actorId: 'principal:user:foreign' }), {
+    code: 'PROFILE_NOT_FOUND',
+  });
   await workerRepo.setWorkerEnabled(id, false);
   await assert.rejects(() => service.findProfile(id), { code: 'WORKER_DISABLED' });
   await workerRepo.setWorkerEnabled(id, true);

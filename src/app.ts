@@ -47,9 +47,12 @@ app.use(async (req, res, next) => {
   if (req.method !== 'GET' || !String(req.headers.accept || '').includes('text/html'))
     return next();
   const url = req.path;
-  const isUi = ['/login', '/register', '/registration-pending', '/oauth/authorize'].includes(url) ||
-    url === '/admin' || url.startsWith('/admin/') ||
-    url === '/account' || url.startsWith('/account/');
+  const isUi =
+    ['/login', '/register', '/registration-pending', '/oauth/authorize'].includes(url) ||
+    url === '/admin' ||
+    url.startsWith('/admin/') ||
+    url === '/account' ||
+    url.startsWith('/account/');
   if (!isUi || !fs.existsSync(unifiedUiFile)) return next();
   try {
     if (url.startsWith('/admin') || url.startsWith('/account')) {
@@ -62,7 +65,9 @@ app.use(async (req, res, next) => {
     }
     res.set('Cache-Control', 'no-store');
     return res.type('html').sendFile(unifiedUiFile);
-  } catch (error) { return next(error); }
+  } catch (error) {
+    return next(error);
+  }
 });
 
 app.use('/', workerRoutes);

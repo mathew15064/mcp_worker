@@ -478,8 +478,8 @@ class McpOAuthRepository {
   }
 
   async revokeAllTokensByOwner(ownerUserId: string) {
-    if (!ownerUserId) return {access_revoked:0,refresh_revoked:0};
-    return this.db.transaction(async tx => {
+    if (!ownerUserId) return { access_revoked: 0, refresh_revoked: 0 };
+    return this.db.transaction(async (tx) => {
       const now = new Date().toISOString();
       // Public OAuth clients are shared, so revoke by token ownership, not client id.
       // Include confidential clients created before the owner_user_id token column.
@@ -753,8 +753,11 @@ class McpOAuthRepository {
   async listAuditLogsForOwner(ownerUserId: string, limit = 50) {
     if (!ownerUserId) return [];
     return this.db.queryAll<{
-      created_at: string; mcp_method: string; tool_name: string | null;
-      result: string; http_status: number;
+      created_at: string;
+      mcp_method: string;
+      tool_name: string | null;
+      result: string;
+      http_status: number;
     }>(
       `SELECT a.created_at, a.mcp_method, a.tool_name, a.result, a.http_status
        FROM mcp_request_audit a
