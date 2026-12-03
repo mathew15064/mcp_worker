@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased candidates — Server 3.0.1 / standalone Worker 2.1.0
+
+- Integrate runtime fingerprint memoization and OAuth last-use write coalescing while retaining per-request authorization.
+- Retry temporary Worker authority storage failures via a fresh authenticated WSS handshake after stopping workloads; explicit revocation remains terminal.
+- Reconcile standalone CLI and signed update support with Linux service lifecycle commands.
+- Initial security hardening: accurate check command side-effect metadata, unsupported run_as rejection, legacy tmux shell opt-in, bounded audit serialization and UI permission guidance. This is not completion of the W01–W08 program.
+- Track standalone Worker release version independently in `worker/VERSION`; keep signed release approval, native acceptance and public server distribution gates unchanged.
+- Candidate only: no publication or deployment implied.
+
 ## v2.0.0-rc.2 — 2026-11-15 (public Docker image candidate)
 
 - Published Linux/amd64 Docker image `mathew15604/mcp-worker:2.0.0-rc.2` from

@@ -350,7 +350,7 @@ export const codeSearch = defineTool({
 export const checkRun = defineTool({
   name: 'check_run',
   description:
-    'Run a finite test, lint, typecheck, formatter-check, or build command and return compact structured results. Prefer this over workspace_exec for checks where pass/fail and bounded failure context matter.',
+    'Execute an authorized shell command for a finite check or build and return compact structured results. Commands may modify files or other resources using the Worker account permissions; this tool is not a sandbox.',
   schema: {
     ...executionTargetFields,
     command: z.string().min(1).max(32000),
@@ -365,7 +365,7 @@ export const checkRun = defineTool({
   },
   domain: 'Local Development',
   requiredScope: 'mcp_worker.terminal',
-  annotations: { readOnlyHint: false, idempotentHint: false, destructiveHint: false },
+  annotations: { readOnlyHint: false, idempotentHint: false, destructiveHint: true },
   async handler(args, service = checkedTerminalService) {
     const principal = terminalPrincipal();
     return textResult(

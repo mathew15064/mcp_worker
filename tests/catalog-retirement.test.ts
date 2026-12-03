@@ -5,6 +5,7 @@ import http, { type Server } from 'node:http';
 import helper from './helper';
 import app from '../src/app';
 import { TOOLS } from '../src/mcp/toolRegistry';
+import runtimeInfo from '../src/mcp/tools/runtimeInfo';
 const { setupEnv, cleanup, initDb, issueToken, parseMcpResponse } = helper;
 
 const env = setupEnv('catalog-retirement');
@@ -77,11 +78,25 @@ void test('exact 15 Worker-only tools remain advertised and runtime_info agrees'
     list.result?.tools?.map((t) => t.name),
     expected,
   );
+  const check = list.result?.tools?.find((t) => t.name === 'check_run');
+  assert.ok(check);
+  assert.equal(check.annotations?.destructiveHint, true);
+  assert.equal(check.annotations?.readOnlyHint, false);
+  assert.match(check.description ?? '', /this tool is not a sandbox/);
   const info = await rpc('tools/call', { name: 'runtime_info', arguments: {} });
+  const repeated = await rpc('tools/call', { name: 'runtime_info', arguments: {} });
+  assert.equal(
+    repeated.result?.structuredContent?.source_fingerprint,
+    info.result?.structuredContent?.source_fingerprint,
+  );
+  assert.equal(
+    repeated.result?.structuredContent?.tool_schema_hash,
+    info.result?.structuredContent?.tool_schema_hash,
+  );
   assert.equal(info.result?.structuredContent?.tool_count, 15);
   assert.equal(
     info.result?.structuredContent?.tool_schema_hash,
-    'aedace47f553524f528b8f9e0330e911e37003308fe5c7dcb674c563009b86c1',
+    runtimeInfo._test.schemaFingerprint(TOOLS),
   );
 });
 

@@ -181,6 +181,44 @@ void test('worker enrollment normalizes capabilities and signed handshake reject
   );
 });
 
+void test('Worker identity storage outage fails closed with a retryable 503, not an auth revocation', async () => {
+  let unavailable = true;
+  const service = new WorkerAuthService({
+    repository: {
+      findWorkerById: () =>
+        unavailable
+          ? Promise.reject(new Error('fixture database unavailable'))
+          : Promise.resolve(null),
+    } as never,
+    now: () => 1_800_000_000_000,
+  });
+  const headers = {
+    'x-br-worker-id': 'fixture-worker',
+    'x-br-worker-timestamp': '1800000000000',
+    'x-br-worker-nonce': 'nonce_storage_error_0123456',
+    'x-br-worker-signature': Buffer.alloc(64).toString('base64'),
+  };
+  await assert.rejects(
+    service.authenticateConnect(headers),
+    (error: unknown) =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'WORKER_STATUS_UNAVAILABLE' &&
+      'status' in error &&
+      error.status === 503,
+  );
+  unavailable = false;
+  await assert.rejects(
+    service.authenticateConnect(headers),
+    (error: unknown) =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'WORKER_AUTH_INVALID' &&
+      'status' in error &&
+      error.status === 401,
+  );
+});
+
 void test('signed Worker handshake rejects disabled or missing owner after signature validation', async () => {
   const pair = crypto.generateKeyPairSync('ed25519');
   const workerId = 'owned-worker-fixture';
@@ -741,6 +779,27 @@ void test('worker execution service maps the existing execution interface to typ
     ['shell.inspect', 'workspace.exec'],
   );
   assert.equal(calls[1].payload.cwd, '/work');
+});
+
+void test('worker execution rejects run_as before dispatch for every supported operation', () => {
+  const service = new WorkerExecutionService({
+    broker: {
+      dispatch<T>(): Promise<T> {
+        throw new Error('Unexpected dispatch');
+      },
+    },
+  });
+  const profile = { id: 'profile-1', worker_id: 'worker-1' };
+  const options = { runAs: 'other-user' };
+  const calls = [
+    () => service.execWorkspaceCommand(profile, null, 'printf ok', options),
+    () => service.collectArtifact(profile, null, '/work/example.txt', options),
+    () => service.writeTextFile(profile, null, '/work/example.txt', 'example', options),
+    () => service.startManagedProcess(profile, null, 'printf ok', options),
+  ];
+  for (const call of calls) {
+    assert.throws(call, { code: 'WORKER_RUN_AS_UNSUPPORTED' });
+  }
 });
 
 void test('MCP execution profile routes worker profiles without decrypting an SSH password', async () => {

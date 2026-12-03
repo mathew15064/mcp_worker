@@ -179,15 +179,20 @@ func parseArgs(args []string) (string, cliOptions, error) {
 		return "help", cliOptions{}, nil
 	}
 	command := args[0]
-	// The service subcommand is the only CLI command accepting a positional action.
-	// Keep every other command's strict argument validation unchanged.
+	if (command == "config" || command == "connection") && len(args) > 1 && !strings.HasPrefix(args[1], "--") {
+		if len(args) != 2 {
+			return "", nil, fail("CLI_ARGUMENT_INVALID", "Unexpected arguments after subcommand.")
+		}
+		return command, cliOptions{"subcommand": args[1]}, nil
+	}
+	// Preserve the service action parser alongside config and connection subcommands.
 	serviceAction := ""
 	if command == "service" && len(args) > 1 && !strings.HasPrefix(args[1], "--") {
 		serviceAction = args[1]
 		args = append([]string{args[0]}, args[2:]...)
 	}
 	if strings.HasPrefix(command, "-") {
-		return "", nil, fail("CLI_COMMAND_UNKNOWN", fmt.Sprintf("Unknown command '%s'. Run worker_mcp help.", command))
+		return "", nil, fail("CLI_COMMAND_UNKNOWN", fmt.Sprintf("Unknown command '%s'. Run mcp_worker help.", command))
 	}
 	if command == "service" && len(args) != 1 {
 		return "", nil, fail("CLI_ARGUMENT_INVALID", "Service requires one action: status, start, stop, restart or logs.")
@@ -196,7 +201,7 @@ func parseArgs(args []string) (string, cliOptions, error) {
 	if command == "service" {
 		options["action"] = serviceAction
 	}
-	flags := map[string]bool{"allow-shell": true, "no-start": true, "insecure-http": true}
+	flags := map[string]bool{"allow-shell": true, "no-start": true, "insecure-http": true, "confirm": true}
 	for i := 1; i < len(args); i++ {
 		arg := args[i]
 		if !strings.HasPrefix(arg, "--") {
@@ -218,11 +223,13 @@ func parseArgs(args []string) (string, cliOptions, error) {
 
 func validateServerURL(value string, allowInsecure bool) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(value))
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", fail("WORKER_SERVER_URL_INVALID", "Server URL must be a valid HTTP(S) URL.")
 	}
-	if u.Scheme != "https" && !allowInsecure {
-		return "", fail("WORKER_TLS_REQUIRED", "HTTPS is required. Use --insecure-http only for trusted local development.")
+	if u.Scheme != "https" {
+		if !allowInsecure || !(u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1") {
+			return "", fail("WORKER_TLS_REQUIRED", "HTTPS is required for remote servers; insecure HTTP is restricted to local loopback development.")
+		}
 	}
 	u.Path, u.RawQuery, u.Fragment = "", "", ""
 	return strings.TrimRight(u.String(), "/"), nil
@@ -698,23 +705,82 @@ func printStatus() error {
 	return nil
 }
 
+func showConfig() error {
+	var cfg Config
+	ok, err := readJSON(configPath(), &cfg)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		fmt.Println("configuration: NOT_CONFIGURED")
+		return nil
+	}
+	// Explicit allowlist: never print the enrollment token, signing key, private key, or state.json.
+	fmt.Println("server:", cfg.ServerURL)
+	fmt.Println("worker_name:", cfg.WorkerName)
+	fmt.Println("profile:", cfg.ProfileName)
+	fmt.Println("roots:", strings.Join(cfg.AllowedRoots, ","))
+	fmt.Println("shell:", cfg.AllowShell)
+	fmt.Println("insecure_http:", cfg.AllowInsecureHTTP)
+	fmt.Println("updated_at:", cfg.UpdatedAt)
+	return nil
+}
+
+func testConnection() error {
+	var cfg Config
+	ok, err := readJSON(configPath(), &cfg)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fail("WORKER_NOT_CONFIGURED", "Run mcp_worker setup first.")
+	}
+	serverURL, err := validateServerURL(cfg.ServerURL, cfg.AllowInsecureHTTP)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{
+		Timeout: 8 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return fail("WORKER_CONNECTION_REDIRECT", "Health probe redirects are not followed.")
+		},
+	}
+	for _, endpoint := range []string{"/healthz", "/readyz"} {
+		req, err := http.NewRequest(http.MethodGet, serverURL+endpoint, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return fail("WORKER_CONNECTION_FAILED", fmt.Sprintf("%s: %v", endpoint, err))
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fail("WORKER_CONNECTION_FAILED", fmt.Sprintf("%s: HTTP %d", endpoint, resp.StatusCode))
+		}
+		fmt.Printf("%s: reachable (HTTP %d)\n", endpoint, resp.StatusCode)
+	}
+	fmt.Println("server: reachable; Worker WSS authentication and online state NOT verified")
+	return nil
+}
+
 func printHelp() {
 	fmt.Printf(`mcp_worker System Task Daemon %s (standalone Go runtime)
 
 Usage:
-  worker_mcp login [options]
-  worker_mcp start
-  worker_mcp stop
-  worker_mcp restart
-  worker_mcp status
-  worker_mcp logs
-  worker_mcp run
-  worker_mcp service <status|start|stop|restart|logs>
-  worker_mcp uninstall
-  worker_mcp version
+  mcp_worker setup [options]     Enroll with a one-time token
+  mcp_worker login [options]     Compatibility alias for setup
+  mcp_worker re-enroll --confirm [options]   Staged identity replacement (stopped Worker only)
+  mcp_worker config show         Redacted local configuration
+  mcp_worker connection test     Test HTTPS health/readiness (not WSS auth)
+  mcp_worker start|stop|restart|status|logs|run|uninstall
+  mcp_worker update --version X.Y.Z --commit FULL_SHA --manifest-sha256 FULL_SHA256
+  mcp_worker service <status|start|stop|restart|logs>
+  mcp_worker version
 
 Login options:
-  --server <url>       mcp_worker base URL (installer provides a default)
+  --server <url>       mcp_worker base URL (prompted when missing)
   --token <token>      One-time enrollment token; omitted = hidden prompt
   --roots <paths>      Optional restricted roots (default: any path allowed by OS)
   --name <name>        Worker display name; default = hostname
@@ -1499,8 +1565,14 @@ func (a *Agent) executeOperationContext(ctx context.Context, operation string, p
 	case "shell.interrupt":
 		return a.shellInterruptContext(ctx, p)
 	case "tmux.inspect":
+		if err := a.requireShell(); err != nil {
+			return nil, err
+		}
 		return inspectTmuxContext(ctx, payloadString(p, "tmux_session"))
 	case "tmux.send":
+		if err := a.requireShell(); err != nil {
+			return nil, err
+		}
 		info, err := inspectTmuxContext(ctx, payloadString(p, "tmux_session"))
 		if err != nil {
 			return nil, err
@@ -1533,6 +1605,9 @@ func (a *Agent) executeOperationContext(ctx context.Context, operation string, p
 		}
 		return map[string]any{"code": "INPUT_SENT", "target_pane": target, "pane_current_command": info["pane_current_command"]}, nil
 	case "tmux.read":
+		if err := a.requireShell(); err != nil {
+			return nil, err
+		}
 		info, err := inspectTmuxContext(ctx, payloadString(p, "tmux_session"))
 		if err != nil {
 			return nil, err
@@ -1558,6 +1633,9 @@ func (a *Agent) executeOperationContext(ctx context.Context, operation string, p
 		}
 		return map[string]any{"text": strings.Join(rows[start:], "\n"), "lines": minInt(count, lines), "truncated": count > lines, "target_pane": target, "pane_current_command": info["pane_current_command"]}, nil
 	case "tmux.interrupt":
+		if err := a.requireShell(); err != nil {
+			return nil, err
+		}
 		info, err := inspectTmuxContext(ctx, payloadString(p, "tmux_session"))
 		if err != nil {
 			return nil, err
@@ -2053,22 +2131,28 @@ func (a *Agent) handleStreamClose(socket *safeSocket, message map[string]any) {
 	_ = socket.sendJSON(map[string]any{"type": "stream_closed", "stream_id": streamID, "reason": "detached"})
 }
 
-// A server-authoritative revocation must stop workloads, not only reconnect.
-// Transient network failures and normal closes keep the existing retry path.
+// Authorization uncertainty fails closed for running workloads but may recover.
+// Explicit revocation still requires a full stop and a new enrollment/approval.
 func (a *Agent) stopOnAuthoritativeClose(err error) bool {
 	var closeErr *websocket.CloseError
 	if !errors.As(err, &closeErr) {
 		return false
 	}
+	temporary := closeErr.Code == 4003 && (closeErr.Text == "owner-status-unavailable" ||
+		closeErr.Text == "worker-status-unavailable")
+	if temporary {
+		fmt.Fprintf(a.logOutput(), "[WORKER] server cannot verify Worker authority (code=%d reason=%q); stopping workloads, retrying authentication.\n", closeErr.Code, closeErr.Text)
+		a.stopWorkloadsForAuthorityLoss()
+		return false
+	}
 	removed := closeErr.Code == 4004 && closeErr.Text == "worker-removed"
 	disabled := closeErr.Code == 4003 && (closeErr.Text == "owner-disabled" ||
-		closeErr.Text == "worker-disabled" || closeErr.Text == "owner-status-unavailable" ||
-		closeErr.Text == "worker-status-unavailable" ||
-		closeErr.Text == "worker-capability-revoked" || closeErr.Text == "worker-identity-changed")
+		closeErr.Text == "worker-disabled" || closeErr.Text == "worker-capability-revoked" ||
+		closeErr.Text == "worker-identity-changed")
 	if !removed && !disabled {
 		return false
 	}
-	fmt.Fprintln(a.logOutput(), "[WORKER] server revoked Worker authority; stopping workloads.")
+	fmt.Fprintf(a.logOutput(), "[WORKER] server revoked Worker authority (code=%d reason=%q); stopping workloads.\n", closeErr.Code, closeErr.Text)
 	a.shutdown()
 	return true
 }
@@ -2086,13 +2170,17 @@ func (a *Agent) stopOnHandshakeRejection(resp *http.Response) bool {
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&response)
 		_ = resp.Body.Close()
 	}
-	rejected := resp.StatusCode == http.StatusUnauthorized ||
-		resp.StatusCode == http.StatusForbidden ||
-		(resp.StatusCode == http.StatusServiceUnavailable && response.Code == "WORKER_OWNER_UNAVAILABLE")
-	if !rejected {
+	// HTTP 503 never grants execution; retry after temporary authority storage failure.
+	if resp.StatusCode == http.StatusServiceUnavailable &&
+		(response.Code == "WORKER_OWNER_UNAVAILABLE" || response.Code == "WORKER_STATUS_UNAVAILABLE") {
+		fmt.Fprintf(a.logOutput(), "[WORKER] Worker authority unavailable (HTTP %d code=%q); stopping workloads, retrying authentication.\n", resp.StatusCode, response.Code)
+		a.stopWorkloadsForAuthorityLoss()
 		return false
 	}
-	fmt.Fprintf(a.logOutput(), "[WORKER] server rejected Worker authorization (HTTP %d); stopping workloads.\n", resp.StatusCode)
+	if resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
+		return false
+	}
+	fmt.Fprintf(a.logOutput(), "[WORKER] server rejected Worker authorization (HTTP %d code=%q); stopping workloads.\n", resp.StatusCode, response.Code)
 	a.shutdown()
 	return true
 }
@@ -2219,11 +2307,8 @@ func (a *Agent) run() error {
 	}
 	return nil
 }
-func (a *Agent) shutdown() {
-	if a.shutting.Swap(true) {
-		return
-	}
-	// Shutdown must include one-shot jobs, not only persistent process records.
+func (a *Agent) stopWorkloadsForAuthorityLoss() {
+	// On an unverifiable session, do not leave managed processes or PTYs running.
 	a.stopWorkerOwnedWorkloads()
 	a.shellMu.Lock()
 	shells := make([]*shellSession, 0, len(a.shells))
@@ -2235,10 +2320,17 @@ func (a *Agent) shutdown() {
 		session.mu.Lock()
 		if !session.closed {
 			_ = platformTerminateWorkload(session.cmd, false)
-			_ = session.terminal.Close()
 		}
 		session.mu.Unlock()
+		session.finish(a, "worker-authority-unavailable")
 	}
+}
+
+func (a *Agent) shutdown() {
+	if a.shutting.Swap(true) {
+		return
+	}
+	a.stopWorkloadsForAuthorityLoss()
 	a.activeMu.Lock()
 	ws := a.active
 	a.activeMu.Unlock()
@@ -2344,8 +2436,22 @@ func main() {
 	case "version":
 		fmt.Printf("worker_mcp %s commit=%s runtime=%s %s/%s\n", version, commit, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		return
-	case "login":
+	case "login", "setup":
 		err = login(options)
+	case "re-enroll":
+		err = reEnroll(options)
+	case "config":
+		if options["subcommand"] != "show" {
+			err = fail("CLI_ARGUMENT_INVALID", "Use mcp_worker config show.")
+		} else {
+			err = showConfig()
+		}
+	case "connection":
+		if options["subcommand"] != "test" {
+			err = fail("CLI_ARGUMENT_INVALID", "Use mcp_worker connection test.")
+		} else {
+			err = testConnection()
+		}
 	case "start":
 		if serviceManaged() {
 			err = platformStartManagedService()
@@ -2368,6 +2474,8 @@ func main() {
 				_, err = startDetached(true)
 			}
 		}
+	case "update":
+		err = updateSignedRelease(options)
 	case "status":
 		err = printStatus()
 	case "service":
@@ -2380,7 +2488,7 @@ func main() {
 	case "uninstall":
 		err = uninstallLocal()
 	default:
-		err = fail("CLI_COMMAND_UNKNOWN", fmt.Sprintf("Unknown command '%s'. Run worker_mcp help.", command))
+		err = fail("CLI_COMMAND_UNKNOWN", fmt.Sprintf("Unknown command '%s'. Run mcp_worker help.", command))
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[worker_mcp] %s: %s\n", errorCode(err), err.Error())

@@ -29,10 +29,28 @@ void test('TS3 catalog preserves all 15 Worker-only tool schemas and order', () 
     TOOLS.map((tool) => tool.name),
     names,
   );
-  assert.equal(
-    runtimeInfo._test.schemaFingerprint(TOOLS),
-    'aedace47f553524f528b8f9e0330e911e37003308fe5c7dcb674c563009b86c1',
+  const check = TOOLS.find((tool) => tool.name === 'check_run');
+  assert.ok(check);
+  assert.deepEqual(check.annotations, {
+    readOnlyHint: false,
+    idempotentHint: false,
+    destructiveHint: true,
+  });
+  assert.equal(check.description, 'Execute an authorized shell command for a finite check or build and return compact structured results. Commands may modify files or other resources using the Worker account permissions; this tool is not a sandbox.');
+  // Keep the published schema compatibility guard for unchanged metadata.
+  const legacyCatalog = TOOLS.map((tool) =>
+    tool.name === 'check_run'
+      ? {
+          ...tool,
+          description:
+            'Run a finite test, lint, typecheck, formatter-check, or build command and return compact structured results. Prefer this over workspace_exec for checks where pass/fail and bounded failure context matter.',
+          annotations: { readOnlyHint: false, idempotentHint: false, destructiveHint: false },
+        }
+      : tool,
   );
+  const legacyHash = 'aedace47f553524f528b8f9e0330e911e37003308fe5c7dcb674c563009b86c1';
+  assert.equal(runtimeInfo._test.schemaFingerprint(legacyCatalog), legacyHash);
+  assert.notEqual(runtimeInfo._test.schemaFingerprint(TOOLS), legacyHash);
   assert.ok(TOOLS.every((tool) => typeof tool.handler === 'function'));
 });
 

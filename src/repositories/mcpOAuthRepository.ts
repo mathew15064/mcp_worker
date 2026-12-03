@@ -22,6 +22,7 @@ interface TokenRow {
   resource: string;
   expires_at: string;
   revoked_at?: string | null;
+  last_used_at?: string | null;
   client_status?: string;
   owner_user_id?: string | null;
   owner_user_status?: string | null;
@@ -496,7 +497,7 @@ class McpOAuthRepository {
              (SELECT client_id FROM mcp_oauth_clients WHERE owner_user_id = ?)))`,
         [now, ownerUserId, ownerUserId],
       );
-      return {access_revoked:access.changes,refresh_revoked:refresh.changes};
+      return { access_revoked: access.changes, refresh_revoked: refresh.changes };
     });
   }
 

@@ -38,6 +38,31 @@ Worker identities within a trust boundary you control.
   does not prove local runtime deletion. Never use force removal as a
   substitute for securing a compromised host.
 
+## Safety and reliability hardening (development branch)
+
+- Shell checks may have side effects. Tool metadata is advisory, not an
+  authorization control. `check_run` remains an arbitrary shell command,
+  and a registered task name or a command allowlist is not a sandbox.
+- Worker transport runs as its local OS account; the Server rejects
+  unsupported `run_as` requests before dispatch, and the Worker rejects
+  them independently.
+- New Worker source enforces local shell opt-in for legacy `tmux.*` jobs
+  as well as ordinary shell execution. This change requires a new signed
+  Worker release before it protects installed older binaries.
+- Serialized audit payloads include JSON encoding overhead in their byte
+  budget. Truncated response fragments are omitted from body previews
+  because incomplete JSON or SSE cannot be reliably redacted. Audit data
+  can still contain sensitive information; restrict access.
+- Connection status or Hosted isolation attestation is not a report of
+  effective command permissions.
+
+This is partial hardening, not completion of the Safety & Reliability
+program. Per-client/Worker permission policy, registered isolated
+development tasks, capability negotiation, explicit high-impact approvals,
+and negative isolation acceptance remain release gates. Do not expand
+existing permissions or deploy this branch as a complete policy solution.
+No claim is made about external AI-client safety checks.
+
 Checksums detect corruption; independently trusted manifest signatures
 verify artifact authenticity. The separately distributed GitHub signed Worker
 v2.0.0 is documented independently of the still-gated server-hosted download

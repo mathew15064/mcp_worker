@@ -49,6 +49,15 @@ function workerExecutionError(code: string, message: string) {
   return Object.assign(new Error(message), { code });
 }
 
+function rejectRunAs(runAs: string | null) {
+  if (runAs !== null && runAs !== '') {
+    throw workerExecutionError(
+      'WORKER_RUN_AS_UNSUPPORTED',
+      'Worker execution uses the local Worker OS account; run_as is not supported.',
+    );
+  }
+}
+
 class WorkerExecutionService {
   broker: Broker;
   constructor({ broker = workerConnectionBroker }: { broker?: Broker } = {}) {
@@ -141,6 +150,7 @@ class WorkerExecutionService {
       maxOutputBytes = 1024 * 1024,
     }: ExecOptions = {},
   ) {
+    rejectRunAs(runAs);
     return this.broker.dispatch<WorkspaceResult>(
       this.workerId(profile),
       'workspace.exec',
@@ -161,6 +171,7 @@ class WorkerExecutionService {
     artifactPath: string,
     { maxBytes = 2 * 1024 * 1024, runAs = null }: ArtifactOptions = {},
   ) {
+    rejectRunAs(runAs);
     return this.broker.dispatch<ArtifactResult>(
       this.workerId(profile),
       'artifact.collect',
@@ -180,6 +191,7 @@ class WorkerExecutionService {
     content: string,
     { createDirs = false, runAs = null }: WriteOptions = {},
   ) {
+    rejectRunAs(runAs);
     return this.broker.dispatch<ExecutionRecord>(
       this.workerId(profile),
       'file.write',
@@ -199,6 +211,7 @@ class WorkerExecutionService {
     command: string,
     { cwd = null, runAs = null }: StartOptions = {},
   ) {
+    rejectRunAs(runAs);
     return this.broker.dispatch<ProcessStartResult>(
       this.workerId(profile),
       'process.start',
