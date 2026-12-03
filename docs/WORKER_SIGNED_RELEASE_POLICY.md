@@ -78,9 +78,10 @@ the public Internet. Ordinary account-user token issuance stays fail-closed.
   signed release. The recorded version/commit/trust root remain unchanged on
   failed replacement. A deliberate downgrade requires separate security
   review, a new policy and a new signed migration path.
-- An approved release signature is **necessary, not sufficient**: independent
-  review must still verify source provenance, built binary behavior, HTTPS
-  origin, artifact inventory, native lifecycle tests and release owner consent.
+- An approved release signature is **necessary, not sufficient**: the applicable
+  approval model still requires review of source provenance, built binary
+  behavior, HTTPS origin, artifact inventory, native lifecycle tests and
+  explicit release owner consent, with independent technical verification.
 
 ## Key custody and rotation approval
 
@@ -96,10 +97,48 @@ approve the SPKI fingerprint and exact public key bytes before any pin change.
 
 For a proposed rotation, record an owner-approved change ticket documenting
 old and new fingerprints, reason, custodians, target version/commit, artifact
-digests, tester results, incident/rollback plan, and **two distinct approvals**
-(key custodian and release reviewer). A different new key without the approved
-old fingerprint is denied by installers. Do not accept an environment variable,
-HTTP header, user input or self-signed manifest as authority to change roots.
+digests, tester results, incident/rollback plan, and the approval model below.
+A different new key without the approved old fingerprint is denied by
+installers. Do not accept an environment variable, HTTP header, user input or
+self-signed manifest as authority to change roots.
+
+### Approval models
+
+The default multi-maintainer model requires **two distinct people** to approve
+rotation (key custodian and release reviewer).
+
+For a genuinely single-owner project, the owner may explicitly adopt a
+single-owner model through a separately reviewed policy change on the canonical
+branch, before approving a rotation under that model. Record the owner's
+identity, policy revision, effective date, reason and accepted residual risk:
+there is no independent second human to catch a mistaken or compromised owner
+approval. Never describe this model as two-person review. Do not apply the
+change retroactively to an already published release. The model does not apply
+when ownership is shared, authority is disputed, or suspected key compromise
+requires a separate incident recovery review.
+
+In the single-owner model, record two separate, dated owner decisions:
+
+1. Key-custody decision: confirm the old fingerprint from a previously trusted
+   release, independently derive and compare the new SPKI fingerprint on an
+   owner-controlled channel, verify custody and offline backup recovery, and
+   authorize the proposed rotation scope. Loss of a key is not proof that it
+   has not been compromised.
+2. Release decision: review the exact immutable source, version, all nine
+   artifact hashes, new and previous fingerprints, signed manifest digest,
+   pinned installer bytes and origin, required native test evidence, and
+   recovery plan. Record explicit authorization to publish and deploy the
+   reviewed tuple separately from the custody decision. Never treat the first
+   decision as approval of a future artifact or signature.
+
+Use independently executed verification of public-key fingerprints, signatures,
+checksums and installer pins; retain the verification evidence in the change
+record. A coding agent, a successful automated test or a repeated approval
+message is not a second human reviewer. For either approval model, a missing
+required gate remains NO_GO. The approval model changes governance only; it
+never weakens RSA verification, old-root linkage, monotonic version checks,
+canonical manifests, native acceptance, the server-hosted HTTP 503 gate,
+credential custody, or recovery restrictions.
 
 ## Reproducible offline RC procedure — **requires prior owner authorization**
 
@@ -250,17 +289,23 @@ T2 creates no production key, binary, signature, tag, deployment or publish.
 - [ ] Select a never-reused version and approve complete release tuple
       (version, 40-character source SHA, SPKI fingerprint, nine artifact digests,
       signed manifest digest, canonical origin and tested installer source).
-- [ ] Appoint owner-only key custodians with two-person access, offline/HSM
-      custody and backup escrow. Prefer RSA-3072+ subject to security review;
-      no key may be stored in git, Actions/CI, containers, Drive or chat.
-- [ ] An independent reviewer checks key SPKI DER fingerprint and pinned
-      base64 PEM, detached signature, hashes, build logs and all native results.
-      Authenticated HTTPS alone does not authenticate an untrusted installer.
+- [ ] Record the effective approval model and authorized owner-only key
+      custody, offline/HSM custody and recoverable offline backup. Require
+      two-person access in the multi-maintainer model. Prefer RSA-3072+ subject
+      to security review; no key may be stored in git, Actions/CI, containers,
+      Drive or chat.
+- [ ] Under the effective approval model, review key SPKI DER fingerprint and
+      pinned base64 PEM, detached signature, hashes, build logs and all native
+      results using independent technical verification. Record distinct human
+      reviewers for the multi-maintainer model or the separate owner decisions
+      for the single-owner model. Authenticated HTTPS alone does not
+      authenticate an untrusted installer.
 - [ ] Confirm GitHub Actions disabled before any later push; obtain distinct
       approvals for signing, source push, registry digest, billing, deployment
       and template publish. No env var substitutes for source-controlled approval.
-- [ ] Owner and key custodian explicitly approve or reject the exact tuple,
-      authorized rollout ring, monitoring/freeze triggers and rollback contact.
+- [ ] The authorized owner explicitly approves or rejects the exact tuple,
+      rollout ring, monitoring/freeze triggers and rollback contact, with the
+      required custodian/reviewer decisions recorded under the effective model.
       Only a later separately reviewed code change can remove the Worker 503.
 
 ## Native acceptance requirements — NOT_TESTED means no native evidence
