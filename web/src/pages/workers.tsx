@@ -135,8 +135,9 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
         ? messages.LEGACY_WORKER
         : messages[data.localCheck || 'UNKNOWN'] || messages.UNKNOWN;
       setUpdateChecks(previous => ({ ...previous, [id]: label }));
+      // This read-only check has no mutation to reload. Global refresh unmounts
+      // this page and would discard the result; Refresh status remains explicit.
       toast.info(label);
-      await refresh();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Update check failed.');
       setUpdateChecks(previous => ({ ...previous, [id]: 'Check failed; no update sent' }));
@@ -252,7 +253,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                         </TableCell>
                         {!personal && (
                           <TableCell data-worker-update>
-                            <div className="min-w-36 max-w-52 space-y-2">
+                            <div className="min-w-36 max-w-52 space-y-2 whitespace-normal">
                               <p className="text-xs text-muted-foreground">
                                 {!worker.connected ? 'Offline' : !worker.runtime_report?.update_check_supported ? 'Legacy / check unsupported' : 'No approved update'}
                               </p>

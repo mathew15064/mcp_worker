@@ -242,6 +242,16 @@ void test(
         `${error instanceof Error ? error.message : String(error)}\nworker output:\n${childOutput}`,
       );
     });
+    // Exercise the actual compiled Go Worker over the authenticated WSS channel.
+    const runtimeReport = await waitFor(() => {
+      const report = workerBroker.runtimeReport(worker.id);
+      return report?.update_check_supported ? report : null;
+    });
+    assert.match(runtimeReport.version || '', /^\d+\.\d+\.\d+$/);
+    assert.match(runtimeReport.commit || '', /^[0-9a-f]{40}$/);
+    assert.equal(runtimeReport.platform, 'linux/amd64');
+    assert.deepEqual(await workerBroker.dispatchControl(worker.id, 'worker.update_check', {}, { timeoutMs: 5000 }), { code: 'INVALID_ORIGIN' });
+    // Loopback HTTP is allowed for this enrollment fixture, not for updates.
     assert.ok(fs.existsSync(statePath));
     const stateText = fs.readFileSync(statePath, 'utf8');
     const configText = fs.readFileSync(path.join(workerHome, 'config.json'), 'utf8');
