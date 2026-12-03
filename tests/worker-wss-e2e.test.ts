@@ -201,10 +201,13 @@ void test('loopback WSS signs identity, rejects forgery, enforces capacity, and 
   });
   const probe = await broker.probeConnection(workerId, { timeoutMs: 1000 });
   assert.equal(probe.ok, true);
-  socket.send(JSON.stringify({ type: 'heartbeat', capabilities: ['shell.inspect'] }));
+  socket.send(JSON.stringify({ type: 'heartbeat', capabilities: ['shell.inspect'], version: '2.0.0', platform: 'linux/amd64' }));
   await waitUntil(
     () => heartbeatCount > 0 && broker.connections.get(workerId)?.worker?.capabilities.length === 1,
   );
+  assert.equal(broker.runtimeReport(workerId)?.version, '2.0.0');
+  assert.equal(broker.runtimeReport(workerId)?.platform, 'linux/amd64');
+  assert.equal(broker.runtimeReport(workerId)?.update_check_supported, false);
   assert.deepEqual(record.capabilities, ['workspace.exec', 'shell.inspect']);
   await assert.rejects(
     () => broker.dispatch(workerId, 'workspace.exec', {}),
@@ -214,6 +217,11 @@ void test('loopback WSS signs identity, rejects forgery, enforces capacity, and 
     JSON.stringify({
       type: 'heartbeat',
       capabilities: ['shell.inspect', 'workspace.exec', 'file.write'],
+      version: '2.1.0',
+      commit: 'a'.repeat(40),
+      uptime_seconds: 120,
+      platform: 'linux/amd64',
+      update_check_protocol: 1,
     }),
   );
   await waitUntil(
@@ -226,6 +234,9 @@ void test('loopback WSS signs identity, rejects forgery, enforces capacity, and 
     codeIs('WORKER_CAPABILITY_DENIED'),
   );
 
+  assert.equal(broker.runtimeReport(workerId)?.commit, 'a'.repeat(40));
+  assert.equal(broker.runtimeReport(workerId)?.uptime_seconds, 120);
+  assert.equal(broker.runtimeReport(workerId)?.update_check_supported, true);
   autoReply = false;
   const interrupted = broker.dispatch(workerId, 'workspace.exec', { command: 'no-replay' });
   await waitUntil(() => broker.pending.size === 1);
@@ -237,6 +248,7 @@ void test('loopback WSS signs identity, rejects forgery, enforces capacity, and 
   socket.close();
   await assert.rejects(interrupted, codeIs('WORKER_DISCONNECTED'));
   await waitUntil(() => !broker.isOnline(workerId));
+  assert.equal(broker.runtimeReport(workerId), null);
   autoReply = true;
   socket = await connect();
   await new Promise((resolve) => setTimeout(resolve, 50));

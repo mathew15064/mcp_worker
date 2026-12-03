@@ -135,6 +135,18 @@ async function main() {
   await workerRepo.touchWorker(worker.id);
   const originalIsOnline = workerBroker.isOnline.bind(workerBroker);
   workerBroker.isOnline = (workerId) => workerId === worker.id || originalIsOnline(workerId);
+  // Synthetic UI fixture only. Real authenticated socket metadata is verified
+  // separately by the WSS integration suite.
+  const originalRuntimeReport = workerBroker.runtimeReport.bind(workerBroker);
+  workerBroker.runtimeReport = (workerId) => workerId === worker.id ? {
+    version: '2.0.0',
+    commit: null,
+    platform: 'linux/amd64',
+    uptime_seconds: null,
+    update_check_supported: false,
+    reported_at: new Date().toISOString(),
+  } : originalRuntimeReport(workerId);
+
 
   for (const [index, name] of ['Dev Alpha', 'Dev Beta', 'Ops Gamma', 'QA Delta'].entries()) {
     await workerRepo.createProfile({
