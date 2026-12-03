@@ -33,6 +33,14 @@ export interface User {
   last_login_at?: string | null;
   created_at?: string | null;
 }
+export interface WorkerRuntimeReport {
+  version: string | null;
+  commit: string | null;
+  platform: string | null;
+  uptime_seconds: number | null;
+  update_check_supported: boolean;
+  reported_at: string;
+}
 export interface Worker {
   id: string;
   name: string;
@@ -45,6 +53,7 @@ export interface Worker {
   hosted_isolated?: boolean;
   execution_mode?: 'legacy' | 'personal' | 'hosted';
   last_seen_at?: string | null;
+  runtime_report?: WorkerRuntimeReport | null;
 }
 export interface Profile {
   id: string;

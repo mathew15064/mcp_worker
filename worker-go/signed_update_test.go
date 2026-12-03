@@ -214,3 +214,31 @@ func TestHostedReleaseOrigin(t *testing.T) {
 		t.Fatalf("redirect allowed: %v", err)
 	}
 }
+
+func TestWorkerUpdateCheckIsReadOnly(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "worker")
+	t.Setenv("MCP_WORKER_WORKER_HOME", home)
+	cfg := Config{ServerURL: "https://mcp.locallhost.shop"}
+	if _, err := workerUpdateCheck(cfg, map[string]any{"command": "pwd"}); errorCode(err) != "WORKER_UPDATE_CHECK_INVALID" {
+		t.Fatalf("accepted arbitrary payload: %v", err)
+	}
+	result, err := workerUpdateCheck(Config{ServerURL: "http://example.com"}, nil)
+	if err != nil || result.(map[string]any)["code"] != "INVALID_ORIGIN" {
+		t.Fatalf("invalid origin: %v %v", result, err)
+	}
+	result, err = workerUpdateCheck(cfg, nil)
+	expected := "MIGRATION_REQUIRED"
+	if runtime.GOOS == "windows" {
+		expected = "NATIVE_INSTALLER_REQUIRED"
+	}
+	if err != nil || result.(map[string]any)["code"] != expected {
+		t.Fatalf("readiness: %v %v", result, err)
+	}
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatal("read-only check created state")
+	}
+	heartbeat := runtimeHeartbeat()
+	if heartbeat["version"] != version || heartbeat["commit"] != commit || heartbeat["update_check_protocol"] != 1 {
+		t.Fatalf("heartbeat: %v", heartbeat)
+	}
+}

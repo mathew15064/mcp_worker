@@ -44,6 +44,11 @@ export interface WorkerResultEnvelope {
 export interface WorkerHeartbeat {
   type: 'heartbeat';
   capabilities?: unknown[];
+  version?: unknown;
+  commit?: unknown;
+  platform?: unknown;
+  uptime_seconds?: unknown;
+  update_check_protocol?: unknown;
 }
 export interface WorkerStreamEvent {
   type: 'stream_state' | 'stream_output' | 'stream_error' | 'stream_closed';
@@ -100,4 +105,36 @@ export function decodeWorkerMessage(data: unknown): Record<string, unknown> | nu
   } catch {
     return null;
   }
+}
+
+
+// Runtime metadata is a bounded self-report from the authenticated socket,
+// not a signature, release approval, permission grant or attestation.
+export interface WorkerRuntimeReport {
+  version: string | null;
+  commit: string | null;
+  platform: string | null;
+  uptime_seconds: number | null;
+  update_check_supported: boolean;
+  reported_at: string;
+}
+export function readWorkerRuntime(message: Record<string, unknown>, now = Date.now()): WorkerRuntimeReport | null {
+  const version = typeof message.version === 'string' &&
+    message.version.length <= 64 && message.version.trim() === message.version &&
+    /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(message.version)
+    ? message.version : null;
+  const commit = typeof message.commit === 'string' && message.commit.length === 40 && /^[0-9a-f]{40}$/.test(message.commit)
+    ? message.commit : null;
+  const platform = typeof message.platform === 'string' &&
+    ['linux/amd64', 'linux/arm64', 'linux/386', 'linux/arm', 'darwin/amd64', 'darwin/arm64', 'windows/amd64', 'windows/arm64'].includes(message.platform)
+    ? message.platform : null;
+  const uptime = message.uptime_seconds;
+  const uptime_seconds = typeof uptime === 'number' && Number.isSafeInteger(uptime) &&
+    uptime >= 0 && uptime <= 315360000 ? uptime : null;
+  if (!version && !commit && !platform) return null;
+  return Object.freeze({
+    version, commit, platform, uptime_seconds,
+    update_check_supported: Boolean(version && commit && message.update_check_protocol === 1),
+    reported_at: new Date(now).toISOString(),
+  });
 }

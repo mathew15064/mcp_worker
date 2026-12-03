@@ -426,3 +426,21 @@ void test('legacy Telegram v2 token is migrated to DB-backed v3 envelope without
     '654321:LegacyTelegramToken',
   );
 });
+
+
+void test('admin update check is CSRF protected and legacy workers are never sent replacement commands', async () => {
+  const path = baseUrl + '/admin/workers/' + adminWorker.id + '/update-check';
+  const denied = await fetch(path, { method: 'POST', headers: { cookie }, redirect: 'manual' });
+  assert.equal(denied.status, 403);
+  const guest = await fetch(path, { method: 'POST', redirect: 'manual' });
+  assert.notEqual(guest.status, 200);
+  const response = await fetch(path, {
+    method: 'POST', headers: { cookie, 'x-csrf-token': csrf, accept: 'application/json' }, redirect: 'manual',
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { code: 'LEGACY_WORKER', runtime: null, updateAvailable: false });
+  const state = await fetch(baseUrl + '/api/ui/state?view=%2Fadmin%2Fworkers', { headers: { cookie } });
+  assert.equal(state.status, 200);
+  const view = await state.json() as { data: { workers: Array<{ id: string; runtime_report: unknown }> } };
+  assert.equal(view.data.workers.find(w => w.id === adminWorker.id)?.runtime_report, null);
+});

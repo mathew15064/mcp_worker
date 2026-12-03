@@ -618,6 +618,33 @@ router.post('/admin/workers/profiles/:id/delete', requireDataStore, async (req, 
   return res.redirect('/admin/workers');
 });
 
+// Read-only, explicit operator action. No URL, shell command or target build
+// is accepted from the browser. Actual replacement stays fail-closed.
+router.post('/admin/workers/:id/update-check', requireDataStore, async (req, res, next) => {
+  try {
+    const worker = await workerRepo.findAdminWorkerById(String(req.params.id));
+    if (!worker) return res.status(404).json({ code: 'WORKER_NOT_FOUND' });
+    if (!worker.enabled || !workerBroker.isOnline(worker.id))
+      return res.status(409).json({ code: 'WORKER_OFFLINE' });
+    const report = workerBroker.runtimeReport(worker.id);
+    if (!report?.update_check_supported)
+      return res.json({ code: 'LEGACY_WORKER', runtime: report, updateAvailable: false });
+    const result = await workerBroker.dispatchControl<unknown>(
+      worker.id, 'worker.update_check', {}, { timeoutMs: 5000 },
+    );
+    const local = result && typeof result === 'object' && 'code' in result ? result.code : null;
+    const allowed = ['SIGNED_INSTALL_PRESENT', 'MIGRATION_REQUIRED', 'NATIVE_INSTALLER_REQUIRED', 'INVALID_ORIGIN'];
+    return res.json({
+      code: 'NO_APPROVED_PACKAGE',
+      runtime: workerBroker.runtimeReport(worker.id),
+      localCheck: typeof local === 'string' && allowed.includes(local) ? local : 'UNKNOWN',
+      updateAvailable: false,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.post('/admin/workers/:id/:action', requireDataStore, async (req, res) => {
   try {
     const worker = await workerRepo.findWorkerById(String(req.params.id));

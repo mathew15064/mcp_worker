@@ -59,3 +59,26 @@ directory, including installer SHA256 digests in REVIEW.json.
 
 No production signing, publication, endpoint activation or Worker replacement
 is authorized by these private implementation files.
+
+## Admin Update Manager — observation and readiness phase
+
+The authenticated connection broker now accepts bounded version/platform
+reports from legacy heartbeat messages. New Workers also report full build
+commit, uptime and read-only check protocol support. Runtime reports are
+connection-local (not durable audit records); after disconnect or Server
+restart the UI shows unknown until the next heartbeat. These reports are
+self-reported metadata, not proof of binary authenticity.
+
+Admin can request a fixed, argument-free worker.update_check job for an
+online, enabled, admin-owned Worker advertising protocol support. The broker
+revalidates the Worker identity and ownership. It never grants execution
+capabilities based on runtime reports. CSRF applies. Legacy Workers receive
+no unsupported control job; the UI reports that migration is required.
+Personal-account UI does not offer Admin update controls.
+
+The check reads local public trust records only, reports a bounded readiness
+code and performs no download, binary replacement, restart, or key change.
+The Update button remains disabled. No approved target package exists and
+this phase does not implement a supervised live update transaction, durable
+update history or batch rollout. Those require separate native verification
+and a reviewed signed migration for the existing fleet.

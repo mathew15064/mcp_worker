@@ -43,6 +43,8 @@ const (
 	maxPayloadBytes = 4 * 1024 * 1024
 )
 
+var runtimeStartedAt = time.Now()
+
 var defaultCapabilities = []string{
 	"shell.inspect", "shell.send", "shell.read", "shell.interrupt", "shell.attach",
 	"workspace.exec", "artifact.collect", "file.write",
@@ -1620,6 +1622,8 @@ func (a *Agent) executeOperationContext(ctx context.Context, operation string, p
 		return a.processLogs(p)
 	case "process.stop":
 		return a.processStopContext(ctx, p)
+	case "worker.update_check":
+		return workerUpdateCheck(a.cfg, p)
 	case "worker.self_uninstall":
 		if serviceManaged() {
 			return nil, fail("WORKER_SERVICE_MANAGED", "Remote uninstall is refused while worker_mcp.service manages this Worker.")
@@ -2126,7 +2130,7 @@ func (a *Agent) connectOnce() (bool, error) {
 	a.active = ws
 	a.activeMu.Unlock()
 	fmt.Fprintf(a.logOutput(), "[WORKER] connected pid=%d worker_id=%s server=%s runtime=go version=%s platform=%s/%s\n", os.Getpid(), a.state.WorkerID, a.cfg.ServerURL, version, runtime.GOOS, runtime.GOARCH)
-	_ = socket.sendJSON(map[string]any{"type": "heartbeat", "at": time.Now().UTC().Format(time.RFC3339Nano), "runtime": "go", "version": version, "platform": runtime.GOOS + "/" + runtime.GOARCH, "capabilities": defaultCapabilities})
+	_ = socket.sendJSON(runtimeHeartbeat())
 	heartbeatDone := make(chan struct{})
 	resourceGuardDone := make(chan struct{})
 	go a.monitorMemoryPressure(socket, resourceGuardDone)
@@ -2139,7 +2143,7 @@ func (a *Agent) connectOnce() (bool, error) {
 				if a.shutting.Load() {
 					return
 				}
-				_ = socket.sendJSON(map[string]any{"type": "heartbeat", "at": time.Now().UTC().Format(time.RFC3339Nano), "runtime": "go", "version": version, "platform": runtime.GOOS + "/" + runtime.GOARCH, "capabilities": defaultCapabilities})
+				_ = socket.sendJSON(runtimeHeartbeat())
 			case <-heartbeatDone:
 				return
 			}

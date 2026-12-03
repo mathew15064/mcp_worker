@@ -74,6 +74,7 @@ async function withPresence(workers: Awaited<ReturnType<typeof workerRepo.listWo
       .map(async (w) => ({
         ...workerView(w),
         connected: Boolean(w.enabled && (await workerBroker.isOnlineDistributed(w.id))),
+        runtime_report: w.enabled ? workerBroker.runtimeReport(w.id) : null,
       })),
   );
 }

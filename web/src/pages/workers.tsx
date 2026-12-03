@@ -63,6 +63,8 @@ function EnrollmentTokenForm({
 export function WorkersPage({ personal = false }: { personal?: boolean }) {
   const { state, refresh, busy } = useApp();
   const [working, setWorking] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState<string | null>(null);
+  const [updateChecks, setUpdateChecks] = useState<Record<string, string>>({});
   const [searchParams, setSearchParams] = useSearchParams();
   const tab = searchParams.get('tab');
   const activeTab = tab === 'install' ? 'install' : 'workers';
@@ -106,6 +108,40 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
       toast.error(reason instanceof Error ? reason.message : 'Probe failed.');
     } finally {
       setWorking(null);
+    }
+  }
+
+  async function checkUpdate(id: string) {
+    if (personal || !state?.csrfToken || checkingUpdate) return;
+    setCheckingUpdate(id);
+    try {
+      const response = await fetch('/admin/workers/' + encodeURIComponent(id) + '/update-check', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json', 'X-CSRF-Token': state.csrfToken },
+        cache: 'no-store',
+      });
+      if (!response.ok) throw new Error('Update check failed (HTTP ' + response.status + ').');
+      const data = (await response.json()) as { code?: string; localCheck?: string };
+      const messages: Record<string, string> = {
+        LEGACY_WORKER: 'Legacy Worker — migration required',
+        SIGNED_INSTALL_PRESENT: 'Signed install records present; no approved update',
+        MIGRATION_REQUIRED: 'Verified installer migration required',
+        NATIVE_INSTALLER_REQUIRED: 'Native service installer required',
+        INVALID_ORIGIN: 'Trusted HTTPS origin required',
+        UNKNOWN: 'Local readiness not verified',
+      };
+      const label = data.code === 'LEGACY_WORKER'
+        ? messages.LEGACY_WORKER
+        : messages[data.localCheck || 'UNKNOWN'] || messages.UNKNOWN;
+      setUpdateChecks(previous => ({ ...previous, [id]: label }));
+      toast.info(label);
+      await refresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Update check failed.');
+      setUpdateChecks(previous => ({ ...previous, [id]: 'Check failed; no update sent' }));
+    } finally {
+      setCheckingUpdate(null);
     }
   }
 
@@ -157,6 +193,8 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                     <TableRow>
                       <TableHead>Worker</TableHead>
                       <TableHead>Status</TableHead>
+                      <TableHead>Version / build</TableHead>
+                      {!personal && <TableHead>Update</TableHead>}
                       <TableHead>Isolation</TableHead>
                       <TableHead>Last seen</TableHead>
                       <TableHead className="text-end">Actions</TableHead>
@@ -197,6 +235,37 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                             </Badge>
                           )}
                         </TableCell>
+                        <TableCell data-worker-runtime>
+                          {worker.connected && worker.runtime_report ? (
+                            <div className="min-w-28 space-y-1">
+                              <p className="text-sm font-medium">{worker.runtime_report.version ? 'v' + worker.runtime_report.version : 'Unknown version'}</p>
+                              <p className="text-xs text-muted-foreground">{worker.runtime_report.platform || 'Unknown platform'}</p>
+                              <p className="font-mono text-[11px] text-muted-foreground" title={worker.runtime_report.commit || undefined}>
+                                {worker.runtime_report.commit?.slice(0, 12) || 'Build not reported'}
+                              </p>
+                              {worker.runtime_report.uptime_seconds != null && (
+                                <p className="text-[11px] text-muted-foreground">Uptime {Math.floor(worker.runtime_report.uptime_seconds / 60)} min</p>
+                              )}
+                              <p className="text-[11px] text-muted-foreground">Reported by Worker</p>
+                            </div>
+                          ) : <span className="text-xs text-muted-foreground">{worker.connected ? 'Awaiting runtime report' : 'Unknown (offline)'}</span>}
+                        </TableCell>
+                        {!personal && (
+                          <TableCell data-worker-update>
+                            <div className="min-w-36 max-w-52 space-y-2">
+                              <p className="text-xs text-muted-foreground">
+                                {!worker.connected ? 'Offline' : !worker.runtime_report?.update_check_supported ? 'Legacy / check unsupported' : 'No approved update'}
+                              </p>
+                              <div className="flex flex-wrap gap-1">
+                                <Button size="sm" variant="outline" disabled={!worker.enabled || !worker.connected || checkingUpdate !== null} onClick={() => void checkUpdate(worker.id)}>
+                                  {checkingUpdate === worker.id ? 'Checking…' : 'Check update'}
+                                </Button>
+                                <Button size="sm" disabled title="Verified update package and native migration are not approved">Update</Button>
+                              </div>
+                              {updateChecks[worker.id] && <p className="text-[11px] text-muted-foreground">Last check: {updateChecks[worker.id]}</p>}
+                            </div>
+                          </TableCell>
+                        )}
                         <TableCell>
                           <StatusBadge status={worker.hosted_isolated ? 'Isolated' : worker.execution_mode === 'personal' ? 'Personal' : 'Unattested'} />
                         </TableCell>

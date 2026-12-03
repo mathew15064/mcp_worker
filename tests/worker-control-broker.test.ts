@@ -5,11 +5,12 @@ import { WebSocket } from 'ws';
 import workerBrokerModule from '../src/services/workerConnectionBroker';
 const { WorkerConnectionBroker } = workerBrokerModule;
 
-void test('broker exposes only the fixed worker lifecycle control operation', async () => {
+void test('broker exposes fixed lifecycle control and rejects arbitrary operations', async () => {
   const workerId = crypto.randomUUID();
   const workerRecord = { id: workerId, capabilities: ['workspace.exec'], enabled: true };
   const broker = new WorkerConnectionBroker({
     repository: {
+      touchWorker: async () => {},
       findWorkerById: (id: string) => {
         try {
           return Promise.resolve((() => (id === workerId ? workerRecord : null))());
@@ -42,6 +43,12 @@ void test('broker exposes only the fixed worker lifecycle control operation', as
   };
   broker.connections.set(workerId, ws as unknown as Parameters<typeof broker.handleDisconnect>[0]);
 
+  // Legacy heartbeats report version/platform but cannot receive the new check.
+  broker.handleMessage(ws as unknown as Parameters<typeof broker.handleDisconnect>[0],
+    JSON.stringify({type:'heartbeat',version:'2.0.0',platform:'linux/amd64'}));
+  assert.equal(broker.runtimeReport(workerId)?.version, '2.0.0');
+  assert.equal(broker.runtimeReport(workerId)?.update_check_supported, false);
+  await assert.rejects(() => broker.dispatchControl(workerId, 'worker.update_check', {}), {code:'WORKER_UPDATE_CHECK_DENIED'});
   const pending = broker.dispatchControl(
     workerId,
     'worker.self_uninstall',
@@ -70,5 +77,21 @@ void test('broker exposes only the fixed worker lifecycle control operation', as
     (error: unknown) =>
       error instanceof Error && 'code' in error && error.code === 'WORKER_CONTROL_OPERATION_DENIED',
   );
+  broker.handleMessage(ws as unknown as Parameters<typeof broker.handleDisconnect>[0],
+    JSON.stringify({type:'heartbeat',version:'2.1.0',commit:'a'.repeat(40),platform:'linux/amd64',update_check_protocol:1}));
+  assert.equal(broker.runtimeReport(workerId)?.update_check_supported,true);
+  await assert.rejects(() => broker.dispatchControl(workerId,'worker.update_check',{command:'pwd'}),{code:'WORKER_UPDATE_CHECK_DENIED'});
+  await assert.rejects(() => broker.dispatch(workerId,'worker.update_check',{}),{code:'WORKER_UPDATE_CHECK_DENIED'});
+  const check = broker.dispatchControl(workerId,'worker.update_check',{},{timeoutMs:1000});
+  await new Promise(resolve=>setImmediate(resolve));
+  const checked = messages.outbound;
+  assert.ok(checked);
+  assert.equal(checked.operation,'worker.update_check');
+  assert.deepEqual(checked.payload,{});
+  broker.handleMessage(ws as unknown as Parameters<typeof broker.handleDisconnect>[0],JSON.stringify({
+    type:'result',job_id:checked.job_id,ok:true,result:{code:'MIGRATION_REQUIRED'},
+  }));
+  assert.deepEqual(await check,{code:'MIGRATION_REQUIRED'});
   broker.close();
+  assert.equal(broker.runtimeReport(workerId),null);
 });

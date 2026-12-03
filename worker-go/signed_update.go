@@ -444,3 +444,40 @@ func writeReleaseRecordAtomic(path string, content []byte) error {
 	}
 	return nil
 }
+
+// Advertise observation and read-only check support, not remote update authority.
+func runtimeHeartbeat() map[string]any {
+	return map[string]any{"type": "heartbeat", "at": time.Now().UTC().Format(time.RFC3339Nano),
+		"runtime": "go", "version": version, "commit": commit, "platform": runtime.GOOS + "/" + runtime.GOARCH,
+		"uptime_seconds":        int64(time.Since(runtimeStartedAt) / time.Second),
+		"update_check_protocol": 1, "capabilities": defaultCapabilities}
+}
+
+// A read-only readiness check. No download, subprocess, stop, file write,
+// credential disclosure, trust-root change or update execution occurs here.
+func workerUpdateCheck(cfg Config, payload map[string]any) (any, error) {
+	if len(payload) != 0 {
+		return nil, fail("WORKER_UPDATE_CHECK_INVALID", "Update check accepts no arguments.")
+	}
+	result := func(code string) (any, error) { return map[string]any{"code": code}, nil }
+	if _, err := hostedReleaseBase(cfg.ServerURL); err != nil {
+		return result("INVALID_ORIGIN")
+	}
+	if runtime.GOOS == "windows" || serviceManaged() {
+		return result("NATIVE_INSTALLER_REQUIRED")
+	}
+	if _, err := pinnedReleaseKey(); err != nil {
+		return result("MIGRATION_REQUIRED")
+	}
+	for name, expected := range map[string]string{"release-version": version, "release-commit": commit} {
+		value, err := readUpdateRecord(name)
+		if err != nil || value != expected {
+			return result("MIGRATION_REQUIRED")
+		}
+	}
+	manifest, err := readUpdateRecord("release-manifest-sha256")
+	if err != nil || !releaseSHA.MatchString(manifest) {
+		return result("MIGRATION_REQUIRED")
+	}
+	return result("SIGNED_INSTALL_PRESENT")
+}

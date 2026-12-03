@@ -3,8 +3,8 @@ import crypto from 'node:crypto';
 import type { Server as HttpServer, IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { RawData } from 'ws';
-import { decodeWorkerMessage, errorFields } from './workerProtocol';
-import type { WorkerStreamHandlers, WorkerPayload, WorkerJobEnvelope } from './workerProtocol';
+import { decodeWorkerMessage, errorFields, readWorkerRuntime } from './workerProtocol';
+import type { WorkerStreamHandlers, WorkerPayload, WorkerJobEnvelope, WorkerRuntimeReport } from './workerProtocol';
 import { WebSocketServer, WebSocket } from 'ws';
 import workerAuthService from './workerAuthService';
 import workerRepository from '../repositories/workerRepository';
@@ -33,6 +33,7 @@ type WorkerSocket = WebSocket & {
   worker?: WorkerRecord;
   authorizedCapabilities?: string[];
   lastHeartbeatAt?: number;
+  runtimeReport?: WorkerRuntimeReport | null;
 };
 type WorkerRequest = IncomingMessage & { workerAuth?: { worker: WorkerRecord } };
 type WorkerRepository = Pick<
@@ -294,6 +295,7 @@ class WorkerConnectionBroker {
     }
     if (message.type === 'heartbeat') {
       ws.lastHeartbeatAt = Date.now();
+      ws.runtimeReport = readWorkerRuntime(message, ws.lastHeartbeatAt);
       if (Array.isArray(message.capabilities) && ws.worker) {
         const authorized = ws.authorizedCapabilities ?? ws.worker.capabilities;
         const available = this.authService
@@ -392,6 +394,14 @@ class WorkerConnectionBroker {
   isOnline(workerId: string) {
     const ws = this.connections.get(workerId);
     return Boolean(ws && ws.readyState === WebSocket.OPEN);
+  }
+
+  runtimeReport(workerId: string): WorkerRuntimeReport | null {
+    const ws = this.connections.get(workerId);
+    const report = ws?.runtimeReport;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !report ||
+        Date.now() - Date.parse(report.reported_at) > 75_000) return null;
+    return { ...report };
   }
 
   isOnlineDistributed(workerId: string): Promise<boolean> {
@@ -631,7 +641,7 @@ class WorkerConnectionBroker {
     payload: WorkerPayload = {},
     { timeoutMs = null }: DispatchOptions = {},
   ): Promise<T> {
-    if (operation !== 'worker.self_uninstall') {
+    if (operation !== 'worker.self_uninstall' && operation !== 'worker.update_check') {
       throw brokerError(
         'WORKER_CONTROL_OPERATION_DENIED',
         `Unsupported worker control operation '${operation}'.`,
@@ -659,6 +669,14 @@ class WorkerConnectionBroker {
     const worker = await this.verifiedConnectedWorker(workerId, ws);
     if (this.connections.get(workerId) !== ws || ws.readyState !== WebSocket.OPEN) {
       throw brokerError('WORKER_DISCONNECTED', 'Worker connection changed during authorization.');
+    }
+    if (operation === 'worker.update_check') {
+      // This fixed read-only control is not a general command or a grant.
+      if (enforceCapability || Object.keys(payload).length !== 0 ||
+          worker.owner_user_id || worker.execution_mode === 'hosted' ||
+          !this.runtimeReport(workerId)?.update_check_supported) {
+        throw brokerError('WORKER_UPDATE_CHECK_DENIED', 'Worker update check is not authorized or supported.', 403);
+      }
     }
     const capabilities = Array.isArray(ws.worker?.capabilities)
       ? ws.worker.capabilities
@@ -723,6 +741,8 @@ class WorkerConnectionBroker {
     if (this.connections.get(workerId) !== ws || ws.readyState !== WebSocket.OPEN) {
       throw brokerError('WORKER_DISCONNECTED', 'Worker connection changed during authorization.');
     }
+    if (operation === 'worker.update_check')
+      throw brokerError('WORKER_UPDATE_CHECK_DENIED', 'Update check is not a stream operation.', 403);
     const capabilities = Array.isArray(ws.worker?.capabilities)
       ? ws.worker.capabilities
       : worker.capabilities;
