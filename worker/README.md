@@ -40,7 +40,7 @@ Invoke-WebRequest https://github.com/mathew15064/mcp_worker/releases/download/v2
 
 The installers pin release version, source commit and RSA public key, and verify the signed nine-entry manifest and platform binary checksum before replacement. They expose `mcp_worker` as the standalone alias alongside compatible `worker_mcp`. Linux Quick Install now requests the signer's existing systemd mode by default; manual Linux installation without `MCP_WORKER_WORKER_SYSTEMD=1` remains supported for environments without systemd.
 
-**Enroll:** In the existing MCP Server's Admin → Workers page generate a one-time enrollment token. Run `mcp_worker setup --server https://YOUR_TRUSTED_MCP_SERVER` and enter the token when prompted. Do not pass tokens in command arguments or logs. Check `mcp_worker status`, `mcp_worker logs`, and Admin Workers for authenticated WSS; `mcp_worker connection test` checks HTTPS health/readiness only.
+**Enroll:** If Worker v2.0.0 is already installed, no new release or installation is needed. In the existing MCP Server's Admin → Workers page generate a one-time enrollment token. Run `mcp_worker login --server https://YOUR_TRUSTED_MCP_SERVER` and enter the token at the hidden prompt. The local hostname is the default display name, not an authentication credential. Do not pass tokens in command arguments or logs. Check `mcp_worker status`, `mcp_worker logs`, and Admin Workers for authenticated WSS. If already enrolled, skip login; preserve the existing UUID and identity.
 
 **Important:** `quick-setup.sh` installs the Docker MCP Server, **not** this standalone Worker. The Server's `/worker/install*` distribution routes still return HTTP 503. If Quick Setup detects existing Docker data/container without `.env.setup`, recover the original credentials and directory instead of deleting SQLite volumes. Native Windows/macOS installers passed simulation testing only; privileged Linux systemd lifecycle is not fully acceptance-tested.
 
@@ -148,10 +148,10 @@ so verify it via a trusted independent channel before execution.
 Run:
 
 ```bash
-worker_mcp login
+mcp_worker login --server https://YOUR_TRUSTED_MCP_SERVER
 ```
 
-Interactive login asks for the one-time enrollment token and allowed workspace roots. The token input is hidden. It then:
+Interactive login asks for the one-time enrollment token. The local hostname is the default name. The token input is hidden. It then:
 
 1. generates an Ed25519 key pair locally,
 2. sends only the public key to mcp_worker,

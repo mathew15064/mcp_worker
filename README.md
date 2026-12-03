@@ -116,7 +116,7 @@ Open `https://YOUR_MCP_HOST/admin`, sign in with your setup credentials (kept in
 
 ### Step 2 — Install a Worker on a machine
 
-**Worker is not Server.** Install the Worker on each machine you intend to access. The [signed standalone Worker v2.0.0 release](https://github.com/mathew15064/mcp_worker/releases/tag/v2.0.0) is separate from the server's Docker release.
+**Worker is not Server.** If Worker v2.0.0 is already installed, skip installation and go directly to Step 3. No new GitHub Release or signing key is required to enroll an existing binary. Install the Worker only on a new trusted machine. The [signed standalone Worker v2.0.0 release](https://github.com/mathew15064/mcp_worker/releases/tag/v2.0.0) is separate from the server's Docker release.
 
 For **Linux amd64 (including Debian/Ubuntu VPS)**, open **Admin → Workers → Install Worker → Linux** (or the account-owned **My Workers** view) and copy the **Quick Install** command shown by your server. The installer verifies the signed release, uses an isolated temporary download directory, and keeps the executable and identity in persistent user directories.
 
@@ -157,13 +157,12 @@ Windows/macOS installer lifecycle testing is not yet complete on native hosts. D
 2. On the target machine, run:
 
 ```bash
-mcp_worker setup --server https://YOUR_MCP_HOST
+mcp_worker login --server https://YOUR_MCP_HOST
 mcp_worker status
-mcp_worker connection test
 mcp_worker logs
 ```
 
-Enter the enrollment token at the interactive prompt; **never paste it into a public command, URL, chat, issue or log**. `connection test` checks server HTTPS readiness, while `status`, the dashboard and Worker presence confirm actual authenticated WSS connectivity.
+Enter the enrollment token at the interactive prompt; **never paste it into a public command, URL, chat, issue or log**. The machine hostname is the default Worker display name. Hostnames do not authenticate a Worker: enrollment still requires a one-time token and an Ed25519 identity. `status`, the dashboard and Worker presence confirm actual authenticated WSS connectivity. If already enrolled, skip login and check status; do not reset the UUID.
 
 Linux systemd users can also inspect:
 

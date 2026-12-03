@@ -284,8 +284,8 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
               <ShieldCheck className="size-4" />
               <AlertTitle>Public Worker distribution gated</AlertTitle>
               <AlertDescription>
-                Public one-command installers are unavailable pending signed release approval.
-                {' '}This does not block enrollment with a reviewed, signed GitHub Worker release.
+                Server-hosted binary downloads remain disabled.
+                {' '}Existing Workers can log in directly to this server without a new release.
                 {personal ? ' Personal Workers run on your own machine.' : ' Admin development enrollment remains separate.'}
               </AlertDescription>
             </Alert>
@@ -320,13 +320,13 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
               <SecurityNote>
                 Generate the token, copy it from the one-time dialog, and paste it at the hidden
                 prompt when you run <code className="font-mono">mcp_worker login</code>. Never put
-                the token directly in a command or share it with others. Use only the reviewed signed Worker release.
+                the token directly in a command or share it with others. Keep the installed Worker and its identity; use a reviewed signed installer only for a new machine.
               </SecurityNote>
             )}
           </Section>
           <Section
-            title="Install Worker"
-            description="Step-by-step installation for Linux, macOS and Windows, with an explanation and a separate Copy button for each command."
+            title="Connect or install Worker"
+            description="Log in directly by server address. Existing Workers do not need a reinstall; signed v2.0.0 installation is optional for new machines."
           >
             <WorkerInstallGuide mcpEndpoint={state?.endpoint || ''} />
           </Section>

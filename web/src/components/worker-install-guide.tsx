@@ -198,66 +198,70 @@ function OperatingSystemTabs({
           {loginOnly ? (
             <div className="min-w-0 space-y-2" data-worker-login-command>
               <p className="text-xs text-muted-foreground">
-                Run on the machine with the Worker installed. Paste the copied token when the CLI
-                asks for it; input is hidden.
+                Run on a trusted machine with the Worker installed. The local hostname is the default name.
+                Paste the one-time token at the hidden prompt. If already enrolled, check status instead.
               </p>
               <CommandCopy command={loginCommand(os, serverUrl)} />
             </div>
           ) : (
             <div className="min-w-0 space-y-4">
-              <p className="text-xs text-muted-foreground">
-                {os === 'windows'
-                  ? 'PowerShell · OpenSSL required'
-                  : 'Terminal · curl and OpenSSL required'}
-              </p>
-              <section className="min-w-0 space-y-3 rounded-xl border border-border/80 bg-secondary/15 p-3 sm:p-4" data-worker-quick-install>
-                <div className="flex items-center gap-2">
-                  <Terminal className="size-4 shrink-0 text-muted-foreground" />
-                  <p className="text-sm font-semibold">Quick Install — one copy</p>
-                </div>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  {os === 'windows'
-                    ? 'Download and execute the reviewed installer in a temporary PowerShell directory, then refresh PATH.'
-                    : os === 'linux'
-                      ? 'Install the signed-release Linux Worker as a boot-enabled systemd service (root or passwordless sudo required). Download in /tmp, clean up and persist PATH. Do not install on an untrusted VPS.'
-                      : 'Download and run the signed-release installer in /tmp, clean temporary files, and configure PATH for this shell and future sessions.'}
-                  {' '}Your Worker binary and identity stay in persistent user directories, never in /tmp.
-                </p>
-                <CommandCopy command={quickInstallCommand(os)} label="Copy Quick Install" />
-              </section>
-              <details className="min-w-0 rounded-xl border border-border/70" data-worker-advanced>
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-3 text-sm font-medium sm:px-4">
-                  Advanced — download, review and install step by step
-                  <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
-                </summary>
-                <ol className="space-y-3 border-t border-border/70 p-3 sm:p-4" data-worker-install-steps>
-                  {installSteps(os, serverUrl).map((step, index) => (
-                    <li key={step.title} className="min-w-0 rounded-lg border border-border/70 p-3 sm:p-4">
-                      <div className="mb-3 flex items-start gap-2.5">
-                        <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold">
-                          {index + 1}
-                        </span>
-                        <div className="min-w-0 space-y-1">
-                          <p className="text-sm font-semibold">{step.title}</p>
-                          <p className="text-xs leading-relaxed text-muted-foreground">{step.description}</p>
-                        </div>
-                      </div>
-                      <CommandCopy command={step.command} />
-                    </li>
-                  ))}
-                </ol>
-              </details>
               <div className="min-w-0 space-y-3 rounded-xl border border-border/70 p-3 sm:p-4" data-worker-connect>
                 <p className="text-sm font-semibold">Connect Worker</p>
                 <p className="text-xs leading-relaxed text-muted-foreground">
-                  After installation, get a one-time token above. Run the login command, enter the token
-                  at the hidden prompt and check the Worker status. Tokens are never part of copied commands.
+                  Already installed? No reinstall or new release is needed. Get a one-time token for a new
+                  enrollment and enter it at the hidden prompt. The local hostname is the default Worker name;
+                  authentication and the immutable Worker ID remain separate. Already enrolled? Check status instead.
                 </p>
                 <p className="text-xs font-medium">Log in and enroll</p>
                 <CommandCopy command={loginCommand(os, serverUrl)} />
                 <p className="text-xs font-medium">Check connection</p>
-                <CommandCopy command={os === 'linux' ? 'mcp_worker status && systemctl status worker_mcp.service --no-pager' : 'mcp_worker status'} />
+                <CommandCopy command="mcp_worker status" />
               </div>
+              <details className="min-w-0 space-y-4 rounded-xl border border-border/70 p-3 sm:p-4" data-worker-optional-install>
+                <summary className="cursor-pointer text-sm font-medium">New machine only — install existing Worker v2.0.0</summary>
+                <p className="text-xs text-muted-foreground">
+                  {os === 'windows'
+                    ? 'PowerShell · OpenSSL required'
+                    : 'Terminal · curl and OpenSSL required'}
+                </p>
+                <section className="min-w-0 space-y-3 rounded-xl border border-border/80 bg-secondary/15 p-3 sm:p-4" data-worker-quick-install>
+                  <div className="flex items-center gap-2">
+                    <Terminal className="size-4 shrink-0 text-muted-foreground" />
+                    <p className="text-sm font-semibold">Quick Install — one copy</p>
+                  </div>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {os === 'windows'
+                      ? 'Download and execute the reviewed installer in a temporary PowerShell directory, then refresh PATH.'
+                      : os === 'linux'
+                        ? 'Install the signed-release Linux Worker as a boot-enabled systemd service (root or passwordless sudo required). Download in /tmp, clean up and persist PATH. Do not install on an untrusted VPS.'
+                        : 'Download and run the signed-release installer in /tmp, clean temporary files, and configure PATH for this shell and future sessions.'}
+                    {' '}Your Worker binary and identity stay in persistent user directories, never in /tmp.
+                  </p>
+                  <CommandCopy command={quickInstallCommand(os)} label="Copy Quick Install" />
+                </section>
+                <details className="min-w-0 rounded-xl border border-border/70" data-worker-advanced>
+                  <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-3 text-sm font-medium sm:px-4">
+                    Advanced — download, review and install step by step
+                    <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
+                  </summary>
+                  <ol className="space-y-3 border-t border-border/70 p-3 sm:p-4" data-worker-install-steps>
+                    {installSteps(os, serverUrl).map((step, index) => (
+                      <li key={step.title} className="min-w-0 rounded-lg border border-border/70 p-3 sm:p-4">
+                        <div className="mb-3 flex items-start gap-2.5">
+                          <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold">
+                            {index + 1}
+                          </span>
+                          <div className="min-w-0 space-y-1">
+                            <p className="text-sm font-semibold">{step.title}</p>
+                            <p className="text-xs leading-relaxed text-muted-foreground">{step.description}</p>
+                          </div>
+                        </div>
+                        <CommandCopy command={step.command} />
+                      </li>
+                    ))}
+                  </ol>
+                </details>
+              </details>
             </div>
           )}
         </TabsContent>
@@ -270,12 +274,14 @@ export function WorkerInstallGuide({ mcpEndpoint }: { mcpEndpoint: string }) {
   return (
     <div className="min-w-0 space-y-4" data-worker-install-guide>
       <p className="text-xs text-muted-foreground">
-        Copy Quick Install once, or expand Advanced to review each step.
-        Enter the one-time token interactively when enrolling, never in a command.
+        Connect directly to this server using the installed Worker. No new release or version selection
+        is required for login. For a new machine, expand the optional v2.0.0 installation below.
+        Enter the one-time token interactively, never in a command.
       </p>
       <OperatingSystemTabs mcpEndpoint={mcpEndpoint} />
       <p className="text-xs text-muted-foreground">
-        Server-hosted installers remain disabled (HTTP 503). Use the{' '}
+        Login does not require a release signing key. Server-hosted installers remain disabled (HTTP 503).
+        For a new installation, use the existing{' '}
         <a
           href={signedV2}
           target="_blank"
