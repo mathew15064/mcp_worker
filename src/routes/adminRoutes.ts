@@ -237,7 +237,7 @@ router.post('/admin/users/:id/:action', requireDataStore, async (req, res) => {
         httpStatus: 303,
         durationMs: 0,
       });
-      resetPersonalEnrollmentRateLimit(user.id);
+      await resetPersonalEnrollmentRateLimit(user.id);
       setFlash(req, 'success', 'Personal Worker enrollment rate limit reset.');
       return res.redirect(303, '/admin/users');
     }

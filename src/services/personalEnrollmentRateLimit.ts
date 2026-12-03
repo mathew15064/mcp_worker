@@ -14,5 +14,5 @@ export const personalEnrollmentLimiter = rateLimit({
 
 // The gateway runs a single process. Reset only the same account key used by issuance.
 export function resetPersonalEnrollmentRateLimit(userId: string) {
-  store.resetKey(userId);
+  return store.resetKey(userId);
 }

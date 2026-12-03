@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
-import workerRoutes = require('../src/routes/workerRoutes');
+import workerRoutes from '../src/routes/workerRoutes';
 
 void test('GitHub-first RC installers remain offline-only and fail closed without approval', () => {
   const unix = [

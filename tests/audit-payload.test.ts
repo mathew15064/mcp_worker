@@ -75,7 +75,8 @@ void test('audit payload limit includes JSON wrapper and escape overhead', () =>
   const result = serializePayload({ value: '\\"'.repeat(1000) }, 256);
   assert.equal(result.truncated, true);
   assert.ok(Buffer.byteLength(result.payload, 'utf8') <= 256);
-  assert.equal(JSON.parse(result.payload)._audit_truncated, true);
+  const decoded = JSON.parse(result.payload) as { _audit_truncated: boolean };
+  assert.equal(decoded._audit_truncated, true);
 });
 
 void test('truncated response fragments are never persisted as raw body previews', () => {

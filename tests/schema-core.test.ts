@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import Database from 'better-sqlite3';
 import helper from './helper';
 import { getDb } from '../src/db/connection';
 import { runMigrations } from '../src/db/migrations';
@@ -39,7 +40,6 @@ void test('fresh compatibility database contains MCP, admin and worker support t
 });
 
 void test('legacy Worker databases migrate additively to owner-scoped names and modes', () => {
-  const Database = require('better-sqlite3') as typeof import('better-sqlite3');
   const legacy = new Database(':memory:');
   try {
     legacy.exec(`CREATE TABLE workers (

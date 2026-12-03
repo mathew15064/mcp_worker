@@ -670,6 +670,7 @@ test('Linux Quick Install command is executable, idempotent and cleans temporary
         encoding: 'utf8',
         timeout: 15000,
       })
+      expect(result.error).toBeUndefined()
       expect(result.status, result.stderr).toBe(0)
       expect(result.stdout).toContain('worker_mcp 2.0.0 test')
       expect(result.stdout).toContain(home + '/.local/bin/mcp_worker')
