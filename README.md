@@ -116,40 +116,11 @@ Open `https://YOUR_MCP_HOST/admin`, sign in with your setup credentials (kept in
 
 ### Step 2 — Install a Worker on a machine
 
-**Worker is not Server.** If Worker v2.0.0 is already installed, skip installation and go directly to Step 3. No new GitHub Release or signing key is required to enroll an existing binary. Install the Worker only on a new trusted machine. The [signed standalone Worker v2.0.0 release](https://github.com/mathew15064/mcp_worker/releases/tag/v2.0.0) is separate from the server's Docker release.
+**Worker is not Server.** If a Worker is already installed, skip installation and go directly to Step 3. No new release is required to enroll an existing binary.
 
-For **Linux amd64 (including Debian/Ubuntu VPS)**, open **Admin → Workers → Install Worker → Linux** (or the account-owned **My Workers** view) and copy the **Quick Install** command shown by your server. The installer verifies the signed release, uses an isolated temporary download directory, and keeps the executable and identity in persistent user directories.
+For a new trusted machine, open **Admin → Workers → Install Worker** (or **My Workers**) and choose Linux, macOS or Windows. The dashboard uses your configured HTTPS MCP Server hostname for the signed installer, not a version-specific GitHub Release. Quick Install and the advanced copyable commands are available only when the Server reports an approved signed distribution. While the distribution is pending (HTTP 503), no install command is offered. Do not bypass this restriction by using unverified binaries.
 
-The Linux Quick Install uses the signed installer's `systemd` mode by default: it enables a `worker_mcp.service` to start at boot and restart on process exit. It requires root or passwordless sudo and a systemd host; it does not silently fall back to manual execution. Prefer a dedicated, non-root service account and verify its actual privileges.
-
-Prefer to review the published installer yourself? The release offers `install-linux.sh`, plus [macOS](https://github.com/mathew15064/mcp_worker/releases/download/v2.0.0/install-macos.sh) and [Windows](https://github.com/mathew15064/mcp_worker/releases/download/v2.0.0/install-windows.ps1) scripts. For a **manual Linux install**:
-
-```bash
-curl -fsSLo install-linux.sh \
-  https://github.com/mathew15064/mcp_worker/releases/download/v2.0.0/install-linux.sh
-# Inspect install-linux.sh before running it.
-sh install-linux.sh
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-The **manual** command above does not enable `systemd`. To install the managed service, use the current Linux Quick Install from your server or follow the [documented signed-service procedure](worker/README.md).
-
-For **macOS** (review before execution):
-
-```bash
-curl -fsSLo install-macos.sh \
-  https://github.com/mathew15064/mcp_worker/releases/download/v2.0.0/install-macos.sh
-sh install-macos.sh
-```
-
-For **Windows PowerShell** (review before execution; OpenSSL must be available):
-
-```powershell
-Invoke-WebRequest https://github.com/mathew15064/mcp_worker/releases/download/v2.0.0/install-windows.ps1 -OutFile install-windows.ps1
-.\install-windows.ps1
-```
-
-Windows/macOS installer lifecycle testing is not yet complete on native hosts. Detailed platform requirements, signature verification, upgrade and service instructions are in [Go Worker lifecycle](worker/README.md).
+Linux Quick Install requests systemd service mode (root or passwordless sudo required); macOS uses the standalone installer and Windows uses PowerShell. Prefer a dedicated non-root account. Native platform acceptance and release approval remain separate requirements. See [Go Worker lifecycle](worker/README.md).
 
 ### Step 3 — Enroll the Worker
 

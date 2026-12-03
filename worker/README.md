@@ -16,33 +16,15 @@ The retired Node Worker source and npm CLI are no longer shipped. Existing
 Node Worker installations and saved identities are not modified by this source
 cleanup. Migration to Go uses the compatible identity format. Use the approved signed GitHub Worker release; do not replace a running Worker with unsigned files.
 
-## Install standalone Worker v2.0.0
+## Install and connect to the MCP Server
 
-The published [GitHub Release v2.0.0](https://github.com/mathew15064/mcp_worker/releases/tag/v2.0.0) includes signed assets for Linux (amd64, arm64, 386, armv7), macOS (amd64, arm64), and Windows (amd64, arm64), built from `165d41aa0ba0479e3b54cc5f9d6b31bb43a9f26e`. No Node.js, npm, Go, Python, or Docker is needed on the target. Linux/macOS require curl and OpenSSL; Windows requires PowerShell and OpenSSL on PATH.
+Already installed? Run `mcp_worker login --server https://YOUR_TRUSTED_MCP_SERVER` for a new enrollment; use `worker_mcp` instead if that is the installed executable. If already enrolled, check status rather than logging in again. Keep the existing UUID and identity; the hostname is a display name, not a credential.
 
-**Linux:** Open **Workers → Install Worker → Linux** on the MCP Server and copy **Quick Install**. Its signed-release script runs from a unique `/tmp/mcp-worker-install.XXXXXX` directory and cleans the temp files; the binary, symlinks and identity stay under your user home. It adds `~/.local/bin` to your current shell PATH and to `~/.bashrc` exactly once. Use the **Advanced** steps to inspect the script before executing it.
+For a new machine use **Workers → Install Worker** on the configured HTTPS Server. The new Quick Install and Advanced commands use the Server's `/worker/install-linux.sh`, `/worker/install-macos.sh` or `/worker/install-windows.ps1` endpoints, with no hard-coded GitHub version. The server must approve a signed package before these commands are enabled. Pending distribution returns HTTP 503; Quick Install is unavailable. Linux requests systemd mode; macOS and Windows use their native installer scripts. Only install on trusted machines. Review the script, signature and platform requirements.
 
-For an existing manual installation with `mcp_worker: command not found`, run `export PATH="$HOME/.local/bin:$PATH"`. A new Bash session reads the persistent line in `~/.bashrc`. Run the complete Quick Install directly in your shell, not via `sh -c`, so the current-session export takes effect.
+Generate a one-time token in the Admin or account-owned Workers page and paste it at the hidden login prompt. Never put enrollment tokens in commands or logs.
 
-**macOS:**
-
-```sh
-curl -fsSLo install-macos.sh https://github.com/mathew15064/mcp_worker/releases/download/v2.0.0/install-macos.sh
-sh install-macos.sh
-```
-
-**Windows PowerShell:**
-
-```powershell
-Invoke-WebRequest https://github.com/mathew15064/mcp_worker/releases/download/v2.0.0/install-windows.ps1 -OutFile install-windows.ps1
-.\install-windows.ps1
-```
-
-The installers pin release version, source commit and RSA public key, and verify the signed nine-entry manifest and platform binary checksum before replacement. They expose `mcp_worker` as the standalone alias alongside compatible `worker_mcp`. Linux Quick Install now requests the signer's existing systemd mode by default; manual Linux installation without `MCP_WORKER_WORKER_SYSTEMD=1` remains supported for environments without systemd.
-
-**Enroll:** If Worker v2.0.0 is already installed, no new release or installation is needed. In the existing MCP Server's Admin → Workers page generate a one-time enrollment token. Run `mcp_worker login --server https://YOUR_TRUSTED_MCP_SERVER` and enter the token at the hidden prompt. The local hostname is the default display name, not an authentication credential. Do not pass tokens in command arguments or logs. Check `mcp_worker status`, `mcp_worker logs`, and Admin Workers for authenticated WSS. If already enrolled, skip login; preserve the existing UUID and identity.
-
-**Important:** `quick-setup.sh` installs the Docker MCP Server, **not** this standalone Worker. The Server's `/worker/install*` distribution routes still return HTTP 503. If Quick Setup detects existing Docker data/container without `.env.setup`, recover the original credentials and directory instead of deleting SQLite volumes. Native Windows/macOS installers passed simulation testing only; privileged Linux systemd lifecycle is not fully acceptance-tested.
+The historical [signed v2.0.0 GitHub Release](https://github.com/mathew15064/mcp_worker/releases/tag/v2.0.0) remains available as a historical release; it is no longer the dashboard Quick Install source. Existing installations are unchanged. `quick-setup.sh` installs the Docker MCP Server, not this Worker. Native Windows/macOS and privileged Linux service lifecycle acceptance remain incomplete.
 
 ## Upgrade and rollback
 
@@ -59,7 +41,7 @@ Manual rollback using an unsigned `previous/SHA256SUMS` file is
 older signed release requires a separately reviewed release/pin change.
 A stale .install-lock after interruption requires manual inspection.
 
-Linux Quick Install in the dashboard invokes the signed release with `MCP_WORKER_WORKER_SYSTEMD=1 sh install-linux.sh`. This installs `worker_mcp.service` as a **system** service: `systemctl enable` survives reboots, the signed v2.0.0 unit supervises process exits with `Restart=always`, and the Worker retains its existing enrollment/identity on reinstall. The installer requires root or `sudo -n` permission; it fails closed if systemd is unavailable. It does not silently fall back to a detached process. The service inherits the **installing account's** privileges: use a dedicated unprivileged Linux account, not root, and do not enable it on an untrusted/compromised host.
+When signed server-hosted distribution is approved, Linux Quick Install invokes the installer with `MCP_WORKER_WORKER_SYSTEMD=1 sh install-linux.sh`. This installs `worker_mcp.service` as a **system** service: `systemctl enable` survives reboots, the signed v2.0.0 unit supervises process exits with `Restart=always`, and the Worker retains its existing enrollment/identity on reinstall. The installer requires root or `sudo -n` permission; it fails closed if systemd is unavailable. It does not silently fall back to a detached process. The service inherits the **installing account's** privileges: use a dedicated unprivileged Linux account, not root, and do not enable it on an untrusted/compromised host.
 
 To upgrade an already installed *manual* Worker, download and review the same signed installer and rerun it under **the same Linux account**, setting `MCP_WORKER_WORKER_SYSTEMD=1`. The installer must verify that the previous identity and unit belong to this installation; never force-remove identity files to bypass a safety guard. On the signed v2.0.0 binary, `worker_mcp start`, `restart`, `status`, and `logs` remain available, while explicitly stopping or uninstalling managed services is restricted. On the next signed Go release, `worker_mcp service <status|start|stop|restart|logs>` adds explicit lifecycle operations; `service install` is intentionally not exposed because only the signed installer can safely create the unit. Until that release is signed and native-tested, use `systemctl status|start|stop|restart worker_mcp.service` and `journalctl -u worker_mcp.service -f` for service management.
 For a managed upgrade, the installer saves the previous installed binary,

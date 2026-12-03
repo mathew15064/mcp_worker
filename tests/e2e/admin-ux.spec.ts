@@ -26,6 +26,19 @@ function captureConsoleErrors(page: Page): string[] {
   return errors
 }
 
+// Test-only override of the browser response; the HTTP installer remains gated.
+async function mockHostedInstallState(page: Page, approved: boolean, endpoint = 'https://mcp.locallhost.shop/mcp') {
+  await page.route('**/api/ui/state?*', async route => {
+    const response = await route.fetch()
+    const body = await response.json()
+    if (body.data?.release) {
+      body.endpoint = endpoint
+      body.data.release.productionDistributionApproved = approved
+    }
+    await route.fulfill({ response, json: body })
+  })
+}
+
 async function measureOverflow(page: Page) {
   return page.evaluate(() => ({
     width: document.documentElement.clientWidth,
@@ -306,6 +319,20 @@ test('Worker UI preserves signed release gate and one-time enrollment', async ({
   const guide = page.locator('[data-worker-install-guide]').first()
   await expect(guide.getByRole('tab', { name: 'Linux' })).toBeVisible()
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await guide.locator('[data-worker-optional-install] > summary').click()
+  await expect(guide.locator('[data-worker-quick-install]')).toContainText('Quick Install — unavailable')
+  await expect(guide.getByRole('button', { name: 'Copy Quick Install' })).toBeDisabled()
+  await expect(guide.locator('[data-worker-install-steps]')).toHaveCount(0)
+  await expect(guide.locator('a[href*="github.com"][href*="/releases"]')).toHaveCount(0)
+  for (const os of ['macOS', 'Windows']) {
+    await guide.getByRole('tab', {name: os}).click()
+    await guide.locator('[data-worker-optional-install] > summary').click()
+    await expect(guide.getByRole('button', {name: 'Copy Quick Install'})).toBeDisabled()
+  }
+  // Browser-only fixture: never changes the actual production distribution gate.
+  await mockHostedInstallState(page, true)
+  await page.reload()
+  await expect(guide.getByRole('tab', { name: 'Linux' })).toBeVisible()
   const optionalInstall = guide.locator('[data-worker-optional-install]')
   const directLogin = guide.locator('[data-worker-connect]')
   await expect(directLogin).toBeVisible()
@@ -319,7 +346,9 @@ test('Worker UI preserves signed release gate and one-time enrollment', async ({
   await expect(quickInstall).toContainText('Quick Install — one copy')
   let quickCommand = await quickInstall.locator('code').innerText()
   expect(quickCommand).toContain('mktemp -d /tmp/mcp-worker-install.')
-  expect(quickCommand).toContain('install-linux.sh')
+  expect(quickCommand).toContain('https://mcp.locallhost.shop/worker/install-linux.sh')
+  expect(quickCommand).not.toContain('github.com')
+  expect(quickCommand).toContain('--max-redirs 0')
   expect(quickCommand).toContain('MCP_WORKER_WORKER_SYSTEMD=1 sh install-linux.sh')
   expect(quickCommand).toContain('trap')
   expect(quickCommand).toContain('export PATH=')
@@ -350,8 +379,8 @@ test('Worker UI preserves signed release gate and one-time enrollment', async ({
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(downloadCommand)
   await expect(steps.nth(2).locator('code')).toContainText('MCP_WORKER_WORKER_SYSTEMD=1')
   await expect(steps.nth(3).locator('code')).toContainText('export PATH=')
-  await expect(steps.nth(4).locator('code')).toContainText('mcp_worker login --server')
-  await expect(steps.nth(5).locator('code')).toContainText('mcp_worker status')
+  await expect(steps.nth(4).locator('code')).toContainText('worker_mcp login --server')
+  await expect(steps.nth(5).locator('code')).toContainText('worker_mcp status')
   await expect(steps.nth(5).locator('code')).toContainText('systemctl status worker_mcp.service')
   const connect = guide.locator('[data-worker-connect]')
   await expect(connect.getByText('Connect Worker')).toBeVisible()
@@ -361,21 +390,22 @@ test('Worker UI preserves signed release gate and one-time enrollment', async ({
   await expect(directLogin).toBeVisible()
   await optionalInstall.locator('summary').first().click()
   quickCommand = await quickInstall.locator('code').innerText()
-  expect(quickCommand).toContain('install-macos.sh')
+  expect(quickCommand).toContain('https://mcp.locallhost.shop/worker/install-macos.sh')
   expect(quickCommand).toContain('rc_file="$HOME/.zshrc"')
   expect(quickCommand).toContain('mktemp -d /tmp/')
   await advanced.locator('summary').click()
-  await expect(steps.nth(4).locator('code')).toContainText('mcp_worker login --server')
+  await expect(steps.nth(4).locator('code')).toContainText('worker_mcp login --server')
   await guide.getByRole('tab', { name: 'Windows' }).click()
   await expect(directLogin).toBeVisible()
   await optionalInstall.locator('summary').first().click()
   quickCommand = await quickInstall.locator('code').innerText()
-  expect(quickCommand).toContain('install-windows.ps1')
+  expect(quickCommand).toContain('https://mcp.locallhost.shop/worker/install-windows.ps1')
+  expect(quickCommand).toContain('-MaximumRedirection 0')
   expect(quickCommand).toContain('[IO.Path]::GetTempPath()')
   expect(quickCommand).toContain("SetEnvironmentVariable('Path'")
   expect(quickCommand).not.toContain('br_enroll_')
   await advanced.locator('summary').click()
-  await expect(steps.nth(4).locator('code')).toContainText('mcp_worker login --server')
+  await expect(steps.nth(4).locator('code')).toContainText('worker_mcp login --server')
   await expect(steps.nth(4).locator('code')).not.toContainText('br_enroll_')
   await expect(steps).toHaveCount(6)
   for (const width of [390, 320]) {
@@ -643,12 +673,37 @@ test('OAuth consent uses verified client, PKCE scope and explicitly denies witho
 })
 
 
+test('hosted Quick Install fails closed for pending packages and non-HTTPS origins', async ({ page }) => {
+  await login(page)
+  await mockHostedInstallState(page, false)
+  await page.goto('/admin/workers?tab=install')
+  const guide = page.locator('[data-worker-install-guide]')
+  for (const [os, file] of [['Linux', 'install-linux.sh'], ['macOS', 'install-macos.sh'], ['Windows', 'install-windows.ps1']]) {
+    await guide.getByRole('tab', {name: os, exact: true}).click()
+    await guide.locator('[data-worker-optional-install] > summary').click()
+    await expect(guide.locator('[data-worker-installer-endpoint]')).toHaveText('https://mcp.locallhost.shop/worker/' + file)
+    await expect(guide.getByRole('button', {name: 'Copy Quick Install'})).toBeDisabled()
+    await expect(guide.locator('[data-worker-quick-install] code')).toHaveCount(0)
+    await expect(guide.locator('[data-worker-advanced]')).toHaveCount(0)
+  }
+  await page.unroute('**/api/ui/state?*')
+  await mockHostedInstallState(page, true, 'http://example.invalid/mcp')
+  await page.reload()
+  await guide.locator('[data-worker-optional-install] > summary').click()
+  await expect(guide.getByRole('button', {name: 'Copy Quick Install'})).toBeDisabled()
+  await expect(guide.locator('[data-worker-quick-install]')).toContainText('trusted HTTPS server origin')
+  await expect(guide.locator('[data-worker-installer-endpoint]')).toHaveCount(0)
+})
+
 test('Linux Quick Install command is executable, idempotent and cleans temporary files', async ({ page }) => {
   await login(page)
+  await mockHostedInstallState(page, true)
   await page.goto('/admin/workers?tab=install')
   await page.locator('[data-worker-optional-install] > summary').click()
   const command = await page.locator('[data-worker-quick-install] code').innerText()
   expect(command).not.toContain('br_enroll_')
+  expect(command).toContain('https://mcp.locallhost.shop/worker/install-linux.sh')
+  expect(command).not.toContain('github.com')
 
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-quick-fixture-'))
   const home = path.join(fixture, 'home')
@@ -670,11 +725,11 @@ test('Linux Quick Install command is executable, idempotent and cleans temporary
     'set -eu',
     'test "${MCP_WORKER_WORKER_SYSTEMD:-}" = "1" || exit 12',
     'mkdir -p "$HOME/.local/bin"',
-    'cat > "$HOME/.local/bin/mcp_worker" <<\'WORKER\'',
+    'cat > "$HOME/.local/bin/worker_mcp" <<\'WORKER\'',
     '#!/bin/sh',
-    'printf "%s\\n" "worker_mcp 2.0.0 test"',
+    'printf "%s\\n" "worker_mcp 2.1.0 test"',
     'WORKER',
-    'chmod +x "$HOME/.local/bin/mcp_worker"',
+    'chmod +x "$HOME/.local/bin/worker_mcp"',
     'INSTALLER',
   ].join('\n') + '\n'
   fs.writeFileSync(path.join(mockBin, 'curl'), fakeCurl, { mode: 0o755 })
@@ -686,24 +741,24 @@ test('Linux Quick Install command is executable, idempotent and cleans temporary
   const before = tempDirs()
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const result = spawnSync('bash', ['-c', command + '\ncommand -v mcp_worker'], {
+      const result = spawnSync('bash', ['-c', command + '\ncommand -v worker_mcp'], {
         env: environment,
         cwd: home,
         encoding: 'utf8',
         timeout: 15000,
       })
       expect(result.status, result.stderr).toBe(0)
-      expect(result.stdout).toContain('worker_mcp 2.0.0 test')
-      expect(result.stdout).toContain(home + '/.local/bin/mcp_worker')
+      expect(result.stdout).toContain('worker_mcp 2.1.0 test')
+      expect(result.stdout).toContain(home + '/.local/bin/worker_mcp')
       expect(tempDirs()).toEqual(before)
     }
     const bashrc = fs.readFileSync(path.join(home, '.bashrc'), 'utf8')
     expect(bashrc.match(/export PATH="\$HOME\/\.local\/bin:\$PATH"/g)).toHaveLength(1)
-    const freshShell = spawnSync('bash', ['-ic', 'command -v mcp_worker'], {
+    const freshShell = spawnSync('bash', ['-ic', 'command -v worker_mcp'], {
       env: environment, cwd: home, encoding: 'utf8', timeout: 15000,
     })
     expect(freshShell.status, freshShell.stderr).toBe(0)
-    expect(freshShell.stdout.trim()).toBe(home + '/.local/bin/mcp_worker')
+    expect(freshShell.stdout.trim()).toBe(home + '/.local/bin/worker_mcp')
 
     const failed = spawnSync('bash', ['-c', command], {
       env: { ...environment, TEST_CURL_FAIL: '1' },

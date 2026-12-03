@@ -72,7 +72,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
   selectedTabRef.current = activeTab;
   const workers = state?.data.workers || [];
   const base = personal ? '/account' : '/admin';
-  const releaseApproved = state?.data.release?.productionDistributionApproved || false;
+  const releaseApproved = state?.data.release?.productionDistributionApproved === true;
   const canEnroll = !personal || (state?.data.personalEnrollmentEnabled ?? false);
 
   function selectTab(value: string) {
@@ -396,9 +396,9 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
           </Section>
           <Section
             title="Connect or install Worker"
-            description="Log in directly by server address. Existing Workers do not need a reinstall; signed v2.0.0 installation is optional for new machines."
+            description="Log in directly by server address. Existing Workers do not need a reinstall; new installations use an approved signed package from this server."
           >
-            <WorkerInstallGuide mcpEndpoint={state?.endpoint || ''} />
+            <WorkerInstallGuide mcpEndpoint={state?.endpoint || ''} distributionApproved={releaseApproved} />
           </Section>
         </TabsContent>
       </Tabs>

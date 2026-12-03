@@ -1,11 +1,7 @@
-import { ChevronDown, Copy, ExternalLink, Terminal } from 'lucide-react';
+import { ChevronDown, Copy, Terminal } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-
-const release = 'https://github.com/mathew15064/mcp_worker/releases';
-const signedV2 = release + '/tag/v2.0.0';
-const download = release + '/download/v2.0.0';
 
 type WorkerOS = 'linux' | 'macos' | 'windows';
 
@@ -18,7 +14,7 @@ interface CommandStep {
 function serverBaseUrl(mcpEndpoint: string) {
   try {
     const url = new URL(mcpEndpoint);
-    if (!['https:', 'http:'].includes(url.protocol) || !url.pathname.endsWith('/mcp'))
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || !url.pathname.endsWith('/mcp'))
       return '';
     return url.origin + url.pathname.slice(0, -4).replace(/\/$/, '');
   } catch {
@@ -26,8 +22,22 @@ function serverBaseUrl(mcpEndpoint: string) {
   }
 }
 
-function loginCommand(os: WorkerOS, serverUrl: string) {
-  const command = 'mcp_worker';
+function installerOrigin(serverUrl: string) {
+  try {
+    const url = new URL(serverUrl);
+    return url.protocol === 'https:' && !url.username && !url.password &&
+      url.pathname === '/' && !url.search && !url.hash &&
+      /^https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?$/.test(url.origin) ? url.origin : '';
+  } catch {
+    return '';
+  }
+}
+
+function installerName(os: WorkerOS) {
+  return os === 'linux' ? 'install-linux.sh' : os === 'macos' ? 'install-macos.sh' : 'install-windows.ps1';
+}
+
+function loginCommand(os: WorkerOS, serverUrl: string, command = 'mcp_worker') {
   // Quote the server-configured URL for the target OS. Never include the enrollment token.
   const quotedUrl = os === 'windows'
     ? "'" + serverUrl.replace(/'/g, "''") + "'"
@@ -55,7 +65,8 @@ function shellPathCommand(os: WorkerOS) {
   ].join('\n');
 }
 
-function quickInstallCommand(os: WorkerOS) {
+function quickInstallCommand(os: WorkerOS, origin: string) {
+  const download = origin + '/worker';
   if (os === 'windows') {
     return [
       "$ErrorActionPreference = 'Stop'",
@@ -63,7 +74,7 @@ function quickInstallCommand(os: WorkerOS) {
       'New-Item -ItemType Directory -Path $workerTmp | Out-Null',
       'try {',
       "  $installer = Join-Path $workerTmp 'install-windows.ps1'",
-      "  Invoke-WebRequest -Uri '" + download + "/install-windows.ps1' -OutFile $installer",
+      "  Invoke-WebRequest -MaximumRedirection 0 -Uri '" + download + "/install-windows.ps1' -OutFile $installer",
       "  if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'Installer download failed' }",
       '  & $installer',
       "} finally { Remove-Item -LiteralPath $workerTmp -Recurse -Force -ErrorAction SilentlyContinue }",
@@ -82,29 +93,30 @@ function quickInstallCommand(os: WorkerOS) {
     'worker_tmp="$(mktemp -d /tmp/mcp-worker-install.XXXXXX)" && (',
     '  trap \'rm -rf -- "$worker_tmp"\' EXIT',
     '  cd "$worker_tmp" &&',
-    "  curl --proto '=https' --proto-redir '=https' -fsSLo " + script + ' ' + download + '/' + script + ' &&',
+    "  curl --max-redirs 0 --proto '=https' --proto-redir '=https' -fsSLo " + script + ' ' + download + '/' + script + ' &&',
     '  test -s ' + script + ' &&',
     os === 'linux' ? '  MCP_WORKER_WORKER_SYSTEMD=1 sh ' + script : '  sh ' + script,
     ') && {',
     ...shellPathCommand(os).split('\n').map((line) => '  ' + line)
       .map((line) => line === '  fi' ? '  fi &&' : line === '  hash -r' ? '  hash -r &&' : line),
-    '  mcp_worker version',
+    '  worker_mcp version',
     '}',
   ].join('\n');
 }
 
-function installSteps(os: WorkerOS, serverUrl: string): CommandStep[] {
+function installSteps(os: WorkerOS, serverUrl: string, origin: string): CommandStep[] {
+  const download = origin + '/worker';
   const script = os === 'linux' ? 'install-linux.sh'
     : os === 'macos' ? 'install-macos.sh' : 'install-windows.ps1';
   const windows = os === 'windows';
   const temp = windows ? '$workerTmp' : '$worker_tmp';
   const downloadCommand = windows
-    ? "$workerTmp = Join-Path ([IO.Path]::GetTempPath()) ('mcp-worker-install-' + [guid]::NewGuid().ToString('N'))\nNew-Item -ItemType Directory -Path $workerTmp | Out-Null\nInvoke-WebRequest -Uri '" + download + '/' + script + "' -OutFile (Join-Path $workerTmp '" + script + "')"
-    : 'worker_tmp="$(mktemp -d /tmp/mcp-worker-install.XXXXXX)" && curl --proto \'=https\' --proto-redir \'=https\' -fsSLo "$worker_tmp/' + script + '" ' + download + '/' + script;
+    ? "$workerTmp = Join-Path ([IO.Path]::GetTempPath()) ('mcp-worker-install-' + [guid]::NewGuid().ToString('N'))\nNew-Item -ItemType Directory -Path $workerTmp | Out-Null\nInvoke-WebRequest -MaximumRedirection 0 -Uri '" + download + '/' + script + "' -OutFile (Join-Path $workerTmp '" + script + "')"
+    : 'worker_tmp="$(mktemp -d /tmp/mcp-worker-install.XXXXXX)" && curl --max-redirs 0 --proto \'=https\' --proto-redir \'=https\' -fsSLo "$worker_tmp/' + script + '" ' + download + '/' + script;
   return [
     {
       title: 'Download the installer',
-      description: 'Download the official signed GitHub release to an isolated temporary directory.',
+      description: 'Download the signed installer from this MCP server to an isolated temporary directory.',
       command: downloadCommand,
     },
     {
@@ -134,12 +146,12 @@ function installSteps(os: WorkerOS, serverUrl: string): CommandStep[] {
     {
       title: 'Log in and enroll',
       description: 'Paste your one-time token at the hidden prompt. Never put the token in a command.',
-      command: loginCommand(os, serverUrl),
+      command: loginCommand(os, serverUrl, 'worker_mcp'),
     },
     {
       title: 'Check connection',
       description: 'Check local status, then confirm the Worker is Online in this dashboard.',
-      command: os === 'linux' ? 'mcp_worker status && systemctl status worker_mcp.service --no-pager' : 'mcp_worker status',
+      command: os === 'linux' ? 'worker_mcp status && systemctl status worker_mcp.service --no-pager' : 'worker_mcp status',
     },
   ];
 }
@@ -178,11 +190,15 @@ function CommandCopy({
 function OperatingSystemTabs({
   mcpEndpoint,
   loginOnly = false,
+  distributionApproved = false,
 }: {
   mcpEndpoint: string;
   loginOnly?: boolean;
+  distributionApproved?: boolean;
 }) {
   const serverUrl = serverBaseUrl(mcpEndpoint);
+  const origin = installerOrigin(serverUrl);
+  const canInstall = distributionApproved === true && Boolean(origin);
   if (!serverUrl)
     return <p role="status" className="text-xs text-destructive">MCP server URL is unavailable.</p>;
 
@@ -200,6 +216,7 @@ function OperatingSystemTabs({
               <p className="text-xs text-muted-foreground">
                 Run on a trusted machine with the Worker installed. The local hostname is the default name.
                 Paste the one-time token at the hidden prompt. If already enrolled, check status instead.
+                If your installed executable is named worker_mcp, use that name instead of mcp_worker.
               </p>
               <CommandCopy command={loginCommand(os, serverUrl)} />
             </div>
@@ -211,6 +228,7 @@ function OperatingSystemTabs({
                   Already installed? No reinstall or new release is needed. Get a one-time token for a new
                   enrollment and enter it at the hidden prompt. The local hostname is the default Worker name;
                   authentication and the immutable Worker ID remain separate. Already enrolled? Check status instead.
+                  If your installed executable is named worker_mcp, use that name instead of mcp_worker.
                 </p>
                 <p className="text-xs font-medium">Log in and enroll</p>
                 <CommandCopy command={loginCommand(os, serverUrl)} />
@@ -218,7 +236,18 @@ function OperatingSystemTabs({
                 <CommandCopy command="mcp_worker status" />
               </div>
               <details className="min-w-0 space-y-4 rounded-xl border border-border/70 p-3 sm:p-4" data-worker-optional-install>
-                <summary className="cursor-pointer text-sm font-medium">New machine only — install existing Worker v2.0.0</summary>
+                <summary className="cursor-pointer text-sm font-medium">New machine only — install from this server</summary>
+                {!canInstall ? (
+                  <section className="space-y-2 rounded-xl border border-border/80 bg-secondary/15 p-3 sm:p-4" data-worker-quick-install>
+                    <p className="text-sm font-semibold">Quick Install — unavailable</p>
+                    <p className="text-xs text-muted-foreground" role="status">
+                      {origin ? 'Waiting for a signed, approved Worker package. No installer is currently available.' : 'A trusted HTTPS server origin is required for installation.'}
+                      {' '}Existing Workers can log in without reinstalling.
+                    </p>
+                    {origin && <p className="break-all font-mono text-xs text-muted-foreground" data-worker-installer-endpoint>{origin + '/worker/' + installerName(os)}</p>}
+                    <Button size="sm" variant="outline" disabled aria-label="Copy Quick Install">Copy</Button>
+                  </section>
+                ) : (<>
                 <p className="text-xs text-muted-foreground">
                   {os === 'windows'
                     ? 'PowerShell · OpenSSL required'
@@ -237,7 +266,7 @@ function OperatingSystemTabs({
                         : 'Download and run the signed-release installer in /tmp, clean temporary files, and configure PATH for this shell and future sessions.'}
                     {' '}Your Worker binary and identity stay in persistent user directories, never in /tmp.
                   </p>
-                  <CommandCopy command={quickInstallCommand(os)} label="Copy Quick Install" />
+                  <CommandCopy command={quickInstallCommand(os, origin)} label="Copy Quick Install" />
                 </section>
                 <details className="min-w-0 rounded-xl border border-border/70" data-worker-advanced>
                   <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-3 text-sm font-medium sm:px-4">
@@ -245,7 +274,7 @@ function OperatingSystemTabs({
                     <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
                   </summary>
                   <ol className="space-y-3 border-t border-border/70 p-3 sm:p-4" data-worker-install-steps>
-                    {installSteps(os, serverUrl).map((step, index) => (
+                    {installSteps(os, serverUrl, origin).map((step, index) => (
                       <li key={step.title} className="min-w-0 rounded-lg border border-border/70 p-3 sm:p-4">
                         <div className="mb-3 flex items-start gap-2.5">
                           <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold">
@@ -261,6 +290,7 @@ function OperatingSystemTabs({
                     ))}
                   </ol>
                 </details>
+                </>)}
               </details>
             </div>
           )}
@@ -270,26 +300,21 @@ function OperatingSystemTabs({
   );
 }
 
-export function WorkerInstallGuide({ mcpEndpoint }: { mcpEndpoint: string }) {
+export function WorkerInstallGuide({ mcpEndpoint, distributionApproved = false }: {
+  mcpEndpoint: string;
+  distributionApproved?: boolean;
+}) {
   return (
     <div className="min-w-0 space-y-4" data-worker-install-guide>
       <p className="text-xs text-muted-foreground">
-        Connect directly to this server using the installed Worker. No new release or version selection
-        is required for login. For a new machine, expand the optional v2.0.0 installation below.
-        Enter the one-time token interactively, never in a command.
+        Connect directly to this server using an installed Worker. No release or version selection
+        is required for login. On a new machine, use the server-hosted installer when an approved
+        signed package is available. Enter the one-time token interactively, never in a command.
       </p>
-      <OperatingSystemTabs mcpEndpoint={mcpEndpoint} />
+      <OperatingSystemTabs mcpEndpoint={mcpEndpoint} distributionApproved={distributionApproved} />
       <p className="text-xs text-muted-foreground">
-        Login does not require a release signing key. Server-hosted installers remain disabled (HTTP 503).
-        For a new installation, use the existing{' '}
-        <a
-          href={signedV2}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-foreground"
-        >
-          official signed GitHub release <ExternalLink className="size-3" />
-        </a>. Installation does not authorize hosted execution.
+        Installation and enrollment are separate. Existing identity and execution permissions
+        remain unchanged. No fallback to an old GitHub Release is used.
       </p>
     </div>
   );
