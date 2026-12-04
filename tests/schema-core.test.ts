@@ -23,6 +23,8 @@ void test('fresh compatibility database contains MCP, admin and worker support t
     'mcp_oauth_clients',
     'mcp_oauth_refresh_tokens',
     'mcp_request_audit',
+    'passkey_challenges',
+    'passkeys',
     'sessions',
     'system_settings',
     'terminal_connection_audit',
