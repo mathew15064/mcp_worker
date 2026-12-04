@@ -355,7 +355,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
               <ShieldCheck className="size-4" />
               <AlertTitle>Public Worker distribution gated</AlertTitle>
               <AlertDescription>
-                Public signed binary downloads remain disabled. The separate Admin-only Dev channel does not change this gate.
+                Public signed binary downloads remain disabled. The separate authenticated Dev channel does not change this gate.
                 {' '}Existing Workers can log in directly to this server without a new release.
                 {personal ? ' Personal Workers run on your own machine.' : ' Admin development enrollment remains separate.'}
               </AlertDescription>
@@ -391,16 +391,16 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
               <SecurityNote>
                 Generate the token, copy it from the one-time dialog, and paste it at the hidden
                 prompt when you run <code className="font-mono">mcp_worker login</code>. Never put
-                the token directly in a command or share it with others. Keep the installed Worker and its identity; use a reviewed signed installer only for a new machine.
+                the token directly in a command or share it with others. Keep the installed Worker and its identity; use a reviewed signed installer or the explicitly enabled Dev channel only for a new machine.
               </SecurityNote>
             )}
           </Section>
           <Section
             title="Connect or install Worker"
-            description="Log in directly by server address. Existing Workers do not need a reinstall; new installations use an approved signed package or the explicitly enabled Admin-only Dev channel from this server."
+            description="Log in directly by server address. Existing Workers do not need a reinstall; new installations use an approved signed package or the explicitly enabled Dev channel for approved accounts from this server."
           >
             <WorkerInstallGuide mcpEndpoint={state?.endpoint || ''} distributionApproved={releaseApproved} />
-            {!personal && <DevWorkerInstall status={state?.data.devWorker} csrfToken={state?.csrfToken || ''} />}
+            <DevWorkerInstall personal={personal} status={state?.data.devWorker} csrfToken={state?.csrfToken || ''} />
           </Section>
         </TabsContent>
       </Tabs>

@@ -1,3 +1,5 @@
+import { readDevWorker } from '../services/devWorkerDistribution';
+import databaseManager from '../db/databaseManager';
 import { stringifyUnknown } from '../utils/stringifyUnknown';
 import crypto from 'node:crypto';
 import express, { type Request, type Response, type NextFunction } from 'express';
@@ -261,6 +263,22 @@ router.get('/account/workers/connection-status', async (req, res, next) => {
   } catch (error) {
     next(error);
   }
+});
+
+// Downloads for active personal accounts remain subject to the enrollment policy.
+// The account middleware validates the current session and account status.
+router.post('/account/dev-worker/:commit/:sha256/:file', (req, res) => {
+  if (!databaseManager.isOperational())
+    return res.status(503).json({ code: 'DATABASE_UNAVAILABLE' });
+  if (!runtimeSettings.bool('workers.personal_enrollment.enabled', true))
+    return res.status(403).json({ code: 'PERSONAL_ENROLLMENT_DISABLED' });
+  const result = readDevWorker(req.secure, String(req.params.commit), String(req.params.sha256), String(req.params.file));
+  if (!result) return res.status(404).json({ code: 'DEV_WORKER_UNAVAILABLE' });
+  res.set('Cache-Control', 'no-store, private');
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Vary', 'Cookie');
+  res.attachment(result.file);
+  return res.type('application/octet-stream').send(result.bytes);
 });
 
 router.get('/account/workers', async (req, res, next) => {

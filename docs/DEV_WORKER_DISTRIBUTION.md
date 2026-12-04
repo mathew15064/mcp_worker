@@ -1,4 +1,4 @@
-# Admin-only development channel
+# Authenticated development channel
 
 This opt-in channel is for new, trusted development machines. It is not a
 signed release and never changes the public signed distribution gate or
@@ -19,8 +19,11 @@ disabled with MCP_WORKER_DEV_DISTRIBUTION=0. Verify the image using the
 explicit interdata-git expected origin. Build labels are not independent
 cryptographic attestations. Do not claim that a cross-build is native QA.
 
-Admin downloads require the HTTPS session, CSRF protection, matching commit,
-allowlisted filename, and exact SHA256. Public signed routes remain 503.
+Admin and approved active personal accounts can download through separate
+authenticated POST routes. Personal downloads additionally require the existing
+personal-enrollment setting. Both require the HTTPS session, CSRF protection,
+matching commit, allowlisted filename, and exact SHA256. Enrollment remains
+owner-scoped and no user gains admin privileges. Public signed routes remain 503.
 Use a private persistent folder on a fresh trusted machine, verify the
 downloaded bytes before running, and enroll using a one-time token. Do not
 replace an existing signed Worker with this path. SHA256 verifies integrity,

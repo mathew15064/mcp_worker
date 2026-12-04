@@ -78,6 +78,54 @@ void test('Dev download authorization and integrity, using non-executable synthe
     assert.match(result.headers.get('content-disposition')||'',/attachment/);
     assert.match(result.headers.get('cache-control')||'',/no-store/);
     assert.deepEqual(Buffer.from(await result.arrayBuffer()),payload);
+    // Real sessions for active and pending personal accounts; no production credentials.
+    const userService=(await import('../src/services/userService.js')).default;
+    const active=await userService.createUser({username:'dev-test-active',password:'Synthetic-Password-2026!'});
+    await userService.createUser({username:'dev-test-pending',password:'Synthetic-Password-2026!',status:'pending'});
+    assert.ok(active);
+    const userLogin=async(username:string)=>{
+      const p=await fetch(base+'/login',{headers:secure});
+      const token=(await p.text()).match(/name="_csrf" value="([^"]+)"/)?.[1];
+      assert.ok(token);
+      return fetch(base+'/login',{
+        method:'POST',redirect:'manual',
+        headers:{...secure,cookie:cookieOf(p),'content-type':'application/x-www-form-urlencoded'},
+        body:new URLSearchParams({_csrf:token,username,password:'Synthetic-Password-2026!'})
+      });
+    };
+    const pending=await userLogin('dev-test-pending');
+    assert.equal(pending.status,401);
+    const personalLogin=await userLogin('dev-test-active');
+    assert.equal(personalLogin.status,302);
+    const userCookie=cookieOf(personalLogin);
+    assert.ok(userCookie);
+    const userState=async()=>{
+      const r=await fetch(base+'/api/ui/state?view=%2Faccount%2Fworkers',{headers:{...secure,cookie:userCookie}});
+      assert.equal(r.status,200);
+      return await r.json() as {csrfToken:string;data:{devWorker:{available:boolean;code:string};workers:unknown[]}};
+    };
+    const personalRoute=route.replace('/admin/','/account/');
+    const personalState=await userState();
+    assert.equal(personalState.data.devWorker.available,true);
+    assert.deepEqual(personalState.data.workers,[]);
+    const userHeaders={...secure,cookie:userCookie,'x-csrf-token':personalState.csrfToken};
+    const personalResult=await post(personalRoute,userHeaders);
+    assert.equal(personalResult.status,200);
+    assert.deepEqual(Buffer.from(await personalResult.arrayBuffer()),payload);
+    assert.notEqual((await post(route,userHeaders)).status,200,'user cannot use admin route');
+    assert.notEqual((await post(personalRoute,adminHeaders)).status,200,'admin session is not a personal session');
+    assert.notEqual((await post(personalRoute,secure)).status,200,'anonymous personal download denied');
+    assert.equal((await post(personalRoute,{...secure,cookie:userCookie})).status,403,'personal CSRF required');
+    assert.equal((await post(personalRoute,{cookie:userCookie,'x-csrf-token':personalState.csrfToken})).status,404,'personal HTTPS required');
+    assert.equal((await post(personalRoute.replace(sha,'b'.repeat(64)),userHeaders)).status,404);
+    await runtime.set('workers.personal_enrollment.enabled','false');
+    assert.equal((await userState()).data.devWorker.code,'PERSONAL_ENROLLMENT_DISABLED');
+    assert.equal((await post(personalRoute,userHeaders)).status,403);
+    assert.equal((await post()).status,200,'admin unaffected by personal enrollment switch');
+    await runtime.set('workers.personal_enrollment.enabled','true');
+    await userService.setStatus(active.id,'disabled');
+    assert.notEqual((await post(personalRoute,userHeaders)).status,200,'disabled session denied immediately');
+    assert.equal((await fetch(base+'/api/ui/state?view=%2Faccount%2Fworkers',{headers:{...secure,cookie:userCookie}})).status,401);
     fs.writeFileSync(path.join(dir,file),'modified fixture');
     assert.equal((await post()).status,404,'modified content rejected');
     fs.writeFileSync(path.join(dir,file),payload);

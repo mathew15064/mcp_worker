@@ -292,6 +292,9 @@ router.get('/state', async (req, res, next) => {
           'workers.personal_enrollment.enabled',
           true,
         );
+        data.devWorker = data.personalEnrollmentEnabled === true
+          ? devWorkerStatus(req.secure)
+          : { available: false, code: 'PERSONAL_ENROLLMENT_DISABLED' };
         result.enrollment = oneTimeValue(req, 'workerEnrollment');
       }
       if (pathname === '/account/telegram') data.telegram = await userTelegramSettings.get(ownerId);

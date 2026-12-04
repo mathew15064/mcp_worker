@@ -68,7 +68,7 @@ function readManifest() {
   return { version: meta[1], commit, manifestSha256: digest(sums), artifacts: files.map(file => ({file, sha256: hashes.get(file)!})) };
 }
 
-// Explicit opt-in to a separate admin-only, HTTPS development channel.
+// Explicit opt-in to a separate authenticated HTTPS development channel.
 // This is NOT signed-release approval; public signed endpoints stay closed.
 export function devWorkerStatus(secure: boolean) {
   if (process.env.MCP_WORKER_DEV_DISTRIBUTION !== '1') return { available: false as const, code: 'DISABLED' };

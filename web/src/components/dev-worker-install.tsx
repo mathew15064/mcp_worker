@@ -14,15 +14,16 @@ const names: Record<string,string> = {
   'worker_mcp-windows-amd64.exe': 'Windows x86-64',
   'worker_mcp-windows-arm64.exe': 'Windows ARM64',
 };
-export function DevWorkerInstall({ status, csrfToken }: {
+export function DevWorkerInstall({ status, csrfToken, personal = false }: {
   status: UiState['data']['devWorker'];
   csrfToken: string;
+  personal?: boolean;
 }) {
   const [selected,setSelected] = useState('worker_mcp-linux-amd64');
   if (!status || !status.available) return (
     <section className="space-y-2 rounded-xl border p-4" data-dev-worker-install>
       <p className="text-sm font-semibold">Dev Distribution — unavailable</p>
-      <p className="text-xs text-muted-foreground">The administrator must enable the separate HTTPS development channel with a matching bundled build. Signed distribution is unaffected.</p>
+      <p className="text-xs text-muted-foreground">{status?.code === 'PERSONAL_ENROLLMENT_DISABLED' ? 'Personal Worker enrollment is disabled by the administrator.' : 'The administrator must enable the separate HTTPS development channel with a matching bundled build. Signed distribution is unaffected.'}</p>
       {status && <p className="text-xs font-mono">{status.code}</p>}
     </section>
   );
@@ -57,14 +58,14 @@ export function DevWorkerInstall({ status, csrfToken }: {
   const copy = (value:string) => { void navigator.clipboard.writeText(value).then(()=>toast.success('Copied')).catch(()=>toast.error('Copy failed')); };
   return (
     <section className="min-w-0 space-y-3 rounded-xl border p-4" data-dev-worker-install>
-      <p className="text-sm font-semibold">Dev Quick Install · Admin only</p>
+      <p className="text-sm font-semibold">Dev Quick Install</p>
       <p className="text-xs text-muted-foreground">Unsigned development binary. Trust depends on this HTTPS Server and its administrator. SHA256 checks integrity, not independent authenticity. New trusted machines only; never use this to replace an enrolled signed Worker.</p>
       <p className="break-all text-xs font-mono">v{status.version} · {status.commit}</p>
       <label className="block text-xs font-medium" htmlFor="dev-worker-platform">Platform</label>
       <select id="dev-worker-platform" className="w-full rounded-md border bg-background p-2 text-sm" value={selected} onChange={e=>setSelected(e.target.value)}>
         {status.artifacts.filter(a=>Object.hasOwn(names,a.file)).map(a=><option key={a.file} value={a.file}>{names[a.file]}</option>)}
       </select>
-      <form method="post" action={'/admin/dev-worker/'+status.commit+'/'+artifact.sha256+'/'+file}>
+      <form method="post" action={(personal ? '/account' : '/admin')+'/dev-worker/'+status.commit+'/'+artifact.sha256+'/'+file}>
         <input type="hidden" name="_csrf" value={csrfToken} />
         <Button size="sm" type="submit"><Download className="size-4"/> Download Dev Worker</Button>
       </form>
