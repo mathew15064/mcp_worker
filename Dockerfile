@@ -102,6 +102,11 @@ ARG MCP_WORKER_ENABLE_DEV_DISTRIBUTION=0
 RUN case "$MCP_WORKER_BUILD_ORIGIN" in local-pc-only|interdata-git) ;; *) exit 1 ;; esac \
     && case "$MCP_WORKER_ENABLE_DEV_DISTRIBUTION:$MCP_WORKER_BUILD_DEV_BUNDLE" in 0:0|0:1|1:1) ;; *) exit 1 ;; esac
 ENV MCP_WORKER_DEV_DISTRIBUTION=${MCP_WORKER_ENABLE_DEV_DISTRIBUTION}
+# Explicit release-time opt-in for operator-supervised Passkey acceptance.
+# Existing images and ordinary builds retain the default-off policy.
+ARG MCP_WORKER_ENABLE_PASSKEYS=0
+RUN case "$MCP_WORKER_ENABLE_PASSKEYS" in 0|1) ;; *) exit 1 ;; esac
+ENV MCP_WORKER_PASSKEYS_ENABLED=${MCP_WORKER_ENABLE_PASSKEYS}
 
 # Copy entrypoint script and ensure execution permissions
 COPY docker-entrypoint.sh /usr/local/bin/

@@ -1,10 +1,9 @@
 # Passkey authentication — development candidate
 
-Status: implementation candidate, not approved for production activation.
+Status: implementation candidate; operator-supervised real-device acceptance requested on 2026-12-04. Not a fully verified authentication release.
 Dedicated WebAuthn registration/authentication, replay, account-recovery,
 origin validation and browser authenticator acceptance tests remain outstanding.
-Do not enable on production until those tests and migration/rollback validation
-have passed.
+General rollout remains subject to those tests and migration/rollback validation. The owner explicitly requested a real-environment acceptance release; an opt-in image may be prepared for that supervised pilot.
 
 ## Architecture
 
@@ -90,4 +89,11 @@ build or an existing regression suite.
   Earlier attempts to author the Chromium virtual authenticator test were
   blocked by the execution tool. No successful ceremony is claimed.
 
-Keep MCP_WORKER_PASSKEYS_ENABLED disabled pending the remaining checks.
+Ordinary builds retain MCP_WORKER_PASSKEYS_ENABLED disabled. For the owner-requested
+real-device acceptance pilot, Docker build arg MCP_WORKER_ENABLE_PASSKEYS=1
+sets the image default explicitly, without changing the production environment
+file or authentication controls. The pilot must pass exact-image checks,
+backup and rollback preflight before any cutover. Record its scope and
+outstanding positive ceremony tests; do not claim acceptance until the
+operator verifies registration, login, and password fallback. The build
+argument is not a substitute for WebAuthn verification or owner approval.
