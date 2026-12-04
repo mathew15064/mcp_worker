@@ -1,3 +1,4 @@
+import { readDevWorker } from '../services/devWorkerDistribution';
 import { stringifyUnknown } from '../utils/stringifyUnknown';
 import { createRequire } from 'node:module';
 import crypto from 'node:crypto';
@@ -146,6 +147,18 @@ async function migrateTelegramTokenIfNeeded() {
 router.use('/admin', requireAdmin, (req, res, next) => {
   res.set('Cache-Control', 'no-store');
   next();
+});
+
+// POST deliberately retains session authentication and CSRF validation. No
+// enrollment token, public URL, arbitrary path, or unsigned upgrade authority.
+router.post('/admin/dev-worker/:commit/:sha256/:file', requireDataStore, (req, res) => {
+  const result = readDevWorker(req.secure, String(req.params.commit), String(req.params.sha256), String(req.params.file));
+  if (!result) return res.status(404).json({ code: 'DEV_WORKER_UNAVAILABLE' });
+  res.set('Cache-Control', 'no-store, private');
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Vary', 'Cookie');
+  res.attachment(result.file);
+  return res.type('application/octet-stream').send(result.bytes);
 });
 
 router.get('/admin/users', requireDataStore, async (req, res, next) => {

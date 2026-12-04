@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Activity, Ban, CircleCheck, Copy, KeyRound, Pencil, Plus, RefreshCw, ScanSearch, Server, ShieldCheck, ShieldX, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { WorkerInstallGuide } from '@/components/worker-install-guide';
+import { DevWorkerInstall } from '@/components/dev-worker-install';
 import { RowActions } from '@/components/row-actions';
 import { useApp } from '@/app-context';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -354,7 +355,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
               <ShieldCheck className="size-4" />
               <AlertTitle>Public Worker distribution gated</AlertTitle>
               <AlertDescription>
-                Server-hosted binary downloads remain disabled.
+                Public signed binary downloads remain disabled. The separate Admin-only Dev channel does not change this gate.
                 {' '}Existing Workers can log in directly to this server without a new release.
                 {personal ? ' Personal Workers run on your own machine.' : ' Admin development enrollment remains separate.'}
               </AlertDescription>
@@ -396,9 +397,10 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
           </Section>
           <Section
             title="Connect or install Worker"
-            description="Log in directly by server address. Existing Workers do not need a reinstall; new installations use an approved signed package from this server."
+            description="Log in directly by server address. Existing Workers do not need a reinstall; new installations use an approved signed package or the explicitly enabled Admin-only Dev channel from this server."
           >
             <WorkerInstallGuide mcpEndpoint={state?.endpoint || ''} distributionApproved={releaseApproved} />
+            {!personal && <DevWorkerInstall status={state?.data.devWorker} csrfToken={state?.csrfToken || ''} />}
           </Section>
         </TabsContent>
       </Tabs>

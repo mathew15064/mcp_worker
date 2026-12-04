@@ -1,3 +1,4 @@
+import { devWorkerStatus } from '../services/devWorkerDistribution';
 import express, { type Request } from 'express';
 import authService from '../services/authService';
 import databaseManager from '../db/databaseManager';
@@ -222,6 +223,7 @@ router.get('/state', async (req, res, next) => {
       if (pathname === '/admin/workers') {
         data.workers = await withPresence(await workerRepo.listAdminWorkers());
         data.release = workerSignedReleaseReadiness();
+        data.devWorker = devWorkerStatus(req.secure);
         result.enrollment = oneTimeValue(req, 'workerEnrollment');
       }
       if (pathname === '/admin/audit') {

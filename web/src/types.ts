@@ -150,6 +150,10 @@ export interface PageData {
   filters?: { query: string; clientId: string; toolName: string; result: string };
   consent?: Consent;
   release?: { productionDistributionApproved: boolean; decision: string };
+  devWorker?: { available: false; code: string } | {
+    available: true; code: 'DEV_UNSIGNED'; version: string; commit: string;
+    manifestSha256: string; origin: string; artifacts: Array<{ file: string; sha256: string }>;
+  };
 }
 export interface UiState {
   role: Role;

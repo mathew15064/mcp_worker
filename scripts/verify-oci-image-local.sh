@@ -3,9 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 deny() { printf 'OCI_LOCAL_DENIED: %s\n' "$1" >&2; exit 1; }
-[[ "$#" -eq 2 ]] || deny 'usage: verify-oci-image-local.sh LOCAL_IMAGE_TAG standalone'
+[[ "$#" -eq 2 || "$#" -eq 3 ]] || deny 'usage: verify-oci-image-local.sh LOCAL_IMAGE_TAG standalone [interdata-git]'
 image="$1"
 flavor="$2"
+origin="${3:-local-pc-only}"
+[[ "$origin" == local-pc-only || "$origin" == interdata-git ]] || deny "unsupported expected build origin"
 [[ "$flavor" == standalone ]] || deny 'only standalone image flavor is supported'
 command -v docker >/dev/null && docker info >/dev/null 2>&1 || deny 'local Docker daemon unavailable'
 [[ -z "$(git status --porcelain)" ]] || deny 'dirty source cannot be identified by committed SHA/TREE alone'
@@ -15,12 +17,12 @@ node_base='node:22.22.3-alpine@sha256:e58326d0d441090181ac150dc2078d3e2cf6a0d42e
 go_base='golang:1.26.10-alpine@sha256:87c65a688975c0b1d4585d204874c45ca78354670e3a5f11368c5a492303d696'
 docker image inspect "$image" >/dev/null 2>&1 || deny 'local image absent; do not pull'
 label() { docker image inspect --format "{{index .Config.Labels \"$1\"}}" "$image"; }
-[[ "$(label org.opencontainers.image.revision)" == "$sha" ]] || deny 'revision label != exact PC HEAD'
-[[ "$(label org.mcp_worker.source-tree)" == "$tree" ]] || deny 'tree label != exact PC HEAD tree'
+[[ "$(label org.opencontainers.image.revision)" == "$sha" ]] || deny 'revision label != exact checked-out HEAD'
+[[ "$(label org.mcp_worker.source-tree)" == "$tree" ]] || deny 'tree label != exact checked-out HEAD tree'
 [[ "$(label org.mcp_worker.node-base)" == "$node_base" ]] || deny 'Node 22 pinned base label mismatch'
 [[ "$(label org.mcp_worker.go-base)" == "$go_base" ]] || deny 'Go 1.26.10 pinned builder label mismatch'
 [[ "$(label org.mcp_worker.image-flavor)" == "$flavor" ]] || deny 'standalone image flavor mismatch'
-[[ "$(label org.mcp_worker.build-origin)" == 'local-pc-only' ]] || deny 'missing local PC provenance'
+[[ "$(label org.mcp_worker.build-origin)" == "$origin" ]] || deny "build origin does not match explicitly expected origin"
 [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 ]] || deny 'image not linux/amd64'
 [[ "$(docker image inspect --format '{{json .Config.Cmd}}' "$image")" == '["node","dist/src/server.js"]' ]] || deny 'runtime command differs'
 [[ "$(docker image inspect --format '{{json .Config.Healthcheck.Test}}' "$image")" == *healthz* ]] || deny 'healthcheck missing'
