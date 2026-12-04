@@ -1,6 +1,8 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { startAuthentication, type PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser';
+import { getPasskeyConfig, passkeyRequest, passkeyError } from '@/lib/passkeys';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowRight, CheckCircle2, KeyRound, LockKeyhole, ShieldCheck } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Fingerprint, KeyRound, LockKeyhole, ShieldCheck } from 'lucide-react';
 import { useApp } from '@/app-context';
 import { postAuth } from '@/lib/api';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -53,6 +55,20 @@ export function LoginPage() {
   const [error, setError] = useState('');
   const [turnstileToken, setTurnstileToken] = useState('');
   const [turnstileAttempt, setTurnstileAttempt] = useState(0);
+  const [passkeyAvailable,setPasskeyAvailable]=useState(false);
+  useEffect(()=>{let active=true;void getPasskeyConfig().then(cfg=>{if(active)setPasskeyAvailable(Boolean(cfg));});return()=>{active=false;};},[]);
+  async function loginWithPasskey(){
+    if(!state||busy||!passkeyAvailable||(state.turnstile?.enabled&&!turnstileToken))return;
+    setBusy(true);setError('');
+    try{
+      const result=await passkeyRequest<{requestId:string;options:PublicKeyCredentialRequestOptionsJSON}>('/login/options',state.csrfToken,'POST',{'cf-turnstile-response':turnstileToken});
+      const credential=await startAuthentication({optionsJSON:result.options});
+      const response=await passkeyRequest<{redirectTo:string}>('/login/verify',state.csrfToken,'POST',{requestId:result.requestId,credential,returnTo:params.get('returnTo')||''});
+      if(!response.redirectTo.startsWith('/')||response.redirectTo.startsWith('//')||response.redirectTo.includes('\\'))throw new Error('Invalid authentication redirect.');
+      navigate(response.redirectTo,{replace:true});
+    }catch(reason){setError(passkeyError(reason));}
+    finally{setBusy(false);setTurnstileToken('');setTurnstileAttempt(value=>value+1);}
+  }
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!state) return;
@@ -101,6 +117,14 @@ export function LoginPage() {
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
+      {passkeyAvailable&&!state?.role&&<div className="mb-5 space-y-2">
+        <Button className="w-full min-h-11" type="button" disabled={busy||Boolean(state?.turnstile?.enabled&&!turnstileToken)} onClick={()=>void loginWithPasskey()}>
+          <Fingerprint className="size-5"/>Sign in with Passkey
+        </Button>
+        <p className="text-center text-xs text-muted-foreground">Face ID · Touch ID · Windows Hello · Security key</p>
+        {state?.turnstile?.enabled&&!turnstileToken&&<p className="text-xs text-muted-foreground">Complete the security verification below first.</p>}
+        <div className="flex items-center gap-3 text-xs text-muted-foreground"><span className="flex-1 border-t"/>or use password<span className="flex-1 border-t"/></div>
+      </div>}
       <form onSubmit={(event) => void login(event)} className="space-y-4">
         <FormInput
           label="Username"

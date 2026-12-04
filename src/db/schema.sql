@@ -187,3 +187,37 @@ CREATE INDEX IF NOT EXISTS idx_mcp_audit_created ON mcp_request_audit(created_at
 CREATE INDEX IF NOT EXISTS idx_mcp_audit_client ON mcp_request_audit(client_id);
 CREATE INDEX IF NOT EXISTS idx_mcp_audit_tool ON mcp_request_audit(tool_name);
 CREATE INDEX IF NOT EXISTS idx_mcp_audit_result ON mcp_request_audit(result);
+
+-- WebAuthn credentials are public keys, never private keys or biometric data.
+CREATE TABLE IF NOT EXISTS passkeys (
+  id TEXT PRIMARY KEY NOT NULL,
+  owner_id TEXT NOT NULL,
+  owner_user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+  owner_binding TEXT NOT NULL,
+  user_handle TEXT NOT NULL,
+  rp_id TEXT NOT NULL,
+  credential_id TEXT NOT NULL UNIQUE,
+  public_key BLOB NOT NULL,
+  counter INTEGER NOT NULL CHECK(counter >= 0),
+  transports TEXT NOT NULL,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT,
+  CHECK ((owner_user_id IS NULL AND owner_id = 'env-admin') OR
+         (owner_user_id IS NOT NULL AND owner_id = owner_user_id AND owner_id <> 'env-admin'))
+);
+CREATE INDEX IF NOT EXISTS idx_passkeys_owner ON passkeys(owner_id);
+CREATE TABLE IF NOT EXISTS passkey_challenges (
+  request_id TEXT PRIMARY KEY NOT NULL,
+  session_binding TEXT NOT NULL,
+  operation TEXT NOT NULL CHECK(operation IN ('register','login')),
+  owner_id TEXT,
+  owner_binding TEXT,
+  user_handle TEXT,
+  challenge TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  rp_id TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  UNIQUE(session_binding, operation)
+);
+CREATE INDEX IF NOT EXISTS idx_passkey_challenge_expiry ON passkey_challenges(expires_at);

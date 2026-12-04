@@ -1,3 +1,4 @@
+import { sessionPasskeyValid } from './passkeyStore';
 import * as adminIdentity from './adminIdentityService';
 import databaseManager from '../db/databaseManager';
 import userService from './userService';
@@ -17,8 +18,9 @@ class AuthService {
 
   async currentIdentity(
     session: Parameters<typeof userService.currentFromSession>[0] &
-      Parameters<typeof adminIdentity.currentFromSession>[0],
+      Parameters<typeof adminIdentity.currentFromSession>[0] & { passkeyId?: string },
   ) {
+    if (!sessionPasskeyValid(session)) return null;
     const admin = adminIdentity.currentFromSession(session);
     if (admin) return admin;
     if (!databaseManager.isOperational()) return null;

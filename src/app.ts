@@ -10,6 +10,7 @@ import accountRoutes from './routes/accountRoutes';
 import adminRoutes from './routes/adminRoutes';
 import mcpOAuthRoutes from './routes/mcpOAuthRoutes';
 import uiApiRoutes from './routes/uiApiRoutes';
+import passkeyRoutes from './routes/passkeyRoutes';
 import authService from './services/authService';
 import fs from 'node:fs';
 import { createMcpRouter } from './mcp/transport';
@@ -26,6 +27,7 @@ app.use(express.urlencoded({ extended: false, limit: '64kb' }));
 app.use(sessionMiddleware);
 app.use(csrfProtection);
 app.use('/api/ui', uiApiRoutes);
+app.use('/api/passkeys', passkeyRoutes);
 
 app.get('/healthz', (req, res) => {
   const database = databaseManager.status();

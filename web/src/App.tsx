@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { AdminOverview, AdminOnboarding, AdminSettings, AdminUsers } from '@/pages/admin';
 import { LoginPage, RegisterPage, RegistrationPendingPage, ConsentPage } from '@/pages/auth';
 import { ClientsPage } from '@/pages/clients';
+import { PasskeysPage } from '@/pages/passkeys';
 import { WorkersPage } from '@/pages/workers';
 import { ActivityPage } from '@/pages/activity';
 import { TelegramPanel } from '@/pages/telegram';
@@ -61,6 +62,10 @@ function Routing() {
 
   let content: React.ReactNode;
   switch (pathname) {
+    case '/admin/security':
+    case '/account/security':
+      content = <PasskeysPage />;
+      break;
     case '/admin':
       content = <AdminOverview />;
       break;

@@ -322,6 +322,9 @@ export function AppShell({ role, children }: { role: Exclude<Role, null>; childr
                   </Link>
                 </DropdownMenuItem>
               )}
+              <DropdownMenuItem asChild>
+                <Link to={role==='admin'?'/admin/security':'/account/security'}><KeyRound className="size-4"/>Passkeys &amp; Security</Link>
+              </DropdownMenuItem>
               <DropdownMenuItem
                 onSelect={() => {
                   void submit('/logout')

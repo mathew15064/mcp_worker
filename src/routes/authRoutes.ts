@@ -1,3 +1,5 @@
+import { establishLoginSession } from '../services/loginSession';
+import { sessionPasskeyValid } from '../services/passkeyStore';
 import express, { type Request } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import authService from '../services/authService';
@@ -23,7 +25,7 @@ const loginLimiter = rateLimit({
 });
 
 function currentAdmin(req: Request) {
-  return adminIdentity.currentFromSession(req.session);
+  return sessionPasskeyValid(req.session) ? adminIdentity.currentFromSession(req.session) : null;
 }
 
 async function currentIdentity(req: Request) {
@@ -200,24 +202,7 @@ router.post('/login', loginLimiter, async (req, res, next) => {
           }),
         );
     }
-    await new Promise<void>((resolve, reject) =>
-      req.session.regenerate((err: unknown) =>
-        err
-          ? reject(err instanceof Error ? err : new Error('Session regeneration failed'))
-          : resolve(),
-      ),
-    );
-    req.session.userId = result.user.id;
-    req.session.username = result.user.username;
-    req.session.role = result.user.role;
-    req.session.sessionVersion = result.user.session_version || 1;
-    req.session.authSource =
-      result.user.auth_source || (result.user.role === 'admin' ? 'env' : 'database');
-    await new Promise<void>((resolve, reject) =>
-      req.session.save((err: unknown) =>
-        err ? reject(err instanceof Error ? err : new Error('Session save failed')) : resolve(),
-      ),
-    );
+    await establishLoginSession(req,result.user);
     if (req.get('accept')?.includes('application/json'))
       return res.json({ redirectTo: destinationFor(result.user, requestedReturnTo) });
     return res.redirect(destinationFor(result.user, requestedReturnTo));
