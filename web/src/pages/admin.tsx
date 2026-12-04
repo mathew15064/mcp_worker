@@ -59,7 +59,8 @@ import {
 import type { User, TurnstileSettings as TurnstileConfig } from '@/types';
 
 export function AdminOverview() {
-  const { state } = useApp();
+  const { state, refresh } = useApp();
+  const [refreshing, setRefreshing] = useState(false);
   const clients = state?.data.clients || [];
   const workers = state?.data.workers || [];
   const active = clients.filter((c) => c.status === 'active').length;
@@ -71,15 +72,22 @@ export function AdminOverview() {
         title="Overview"
         description="Monitor the MCP gateway and its connected resources."
         action={
-          <Button asChild variant="outline">
-            <Link to="/admin/onboarding">
-              Getting Started
-              <ArrowRight className="size-4" />
-            </Link>
-          </Button>
+          <>
+            <Button className="md:hidden" variant="outline" disabled={refreshing} onClick={async () => {
+              setRefreshing(true);
+              try { await refresh(true); } finally { setRefreshing(false); }
+            }}>{refreshing ? 'Refreshing…' : 'Refresh overview'}</Button>
+            <Button asChild variant="outline" className="hidden md:inline-flex">
+              <Link to="/admin/onboarding">Getting Started<ArrowRight className="size-4" /></Link>
+            </Button>
+          </>
         }
       />
-      <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border bg-card p-3 md:hidden">
+        <StatusBadge status={state?.storage.state === 'READY' ? 'READY' : 'Check storage'} />
+        <span className="text-xs text-muted-foreground">Server v{runtime?.version || '—'}</span>
+      </div>
+      <div className="mb-4 grid grid-cols-2 gap-2 md:gap-4 xl:grid-cols-4">
         <MetricCard
           label="Data Store"
           value={state?.storage.state === 'READY' ? 'SQLite' : 'Check'}
@@ -105,6 +113,14 @@ export function AdminOverview() {
           icon={<Server className="size-4" />}
         />
       </div>
+      <Section className="mb-4 md:hidden" title="Workers" action={<Button asChild variant="outline"><Link to="/admin/workers">View all</Link></Button>}>
+        {workers.length ? [...workers].sort((a, b) => Number(a.connected) - Number(b.connected)).slice(0, 4).map(worker => (
+          <Link key={worker.id} to="/admin/workers" className="flex min-h-11 items-center justify-between gap-2 border-b py-2 last:border-0">
+            <span className="min-w-0 break-words font-medium">{worker.name}</span>
+            <StatusBadge status={!worker.enabled ? 'disabled' : worker.connected ? 'online' : 'offline'} />
+          </Link>
+        )) : <p className="text-sm text-muted-foreground">No Workers enrolled</p>}
+      </Section>
       <div className="grid gap-5 lg:grid-cols-2">
         <Section
           title="Runtime Information"
@@ -298,7 +314,7 @@ export function AdminUsers() {
         title={'All users (' + users.length + ')'}
         action={
           <Input
-            className="w-52"
+            className="w-full sm:w-52"
             aria-label="Search users"
             placeholder="Search users…"
             value={filter}
@@ -308,7 +324,7 @@ export function AdminUsers() {
       >
         {visible.length ? (
           <div className="overflow-x-auto">
-            <Table>
+            <Table className="mobile-card-table">
               <TableHeader>
                 <TableRow>
                   <TableHead>User</TableHead>
@@ -325,11 +341,11 @@ export function AdminUsers() {
                       <span className="block text-sm font-medium">{user.username}</span>
                       <span className="text-xs text-muted-foreground">{user.display_name}</span>
                     </TableCell>
-                    <TableCell className="text-xs">{user.email || '—'}</TableCell>
-                    <TableCell>
+                    <TableCell data-label="Email" className="text-xs">{user.email || '—'}</TableCell>
+                    <TableCell data-label="Status">
                       <StatusBadge status={user.status} />
                     </TableCell>
-                    <TableCell className="whitespace-nowrap text-xs">
+                    <TableCell data-label="Last login" className="whitespace-nowrap text-xs">
                       {user.last_login_at ? new Date(user.last_login_at).toLocaleString() : 'Never'}
                     </TableCell>
                     <TableCell>
@@ -557,7 +573,7 @@ export function AdminSettings() {
         title="Settings"
         description="Manage runtime, MCP, database and operational configuration."
       />
-      <div className="mb-6 flex flex-wrap gap-2" role="tablist" aria-label="Settings sections">
+      <div className="mb-4 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap" role="tablist" aria-label="Settings sections">
         {tabs.map((tab) => (
           <Button
             asChild

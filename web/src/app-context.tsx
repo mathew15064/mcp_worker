@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -17,7 +18,7 @@ interface AppContextValue {
   loading: boolean;
   error: string;
   busy: boolean;
-  refresh: () => Promise<void>;
+  refresh: (keepMounted?: boolean) => Promise<boolean>;
   submit: (
     path: string,
     data?: FormData | Record<string, string | number | boolean | undefined>,
@@ -41,16 +42,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState('');
   const view = location.pathname + location.search;
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
+  const requestSequence = useRef(0);
+  const refresh = useCallback(async (keepMounted = false) => {
+    const request = ++requestSequence.current;
+    if (!keepMounted) setLoading(true);
     setError('');
     try {
       const next = await loadUiState(view);
+      if (request !== requestSequence.current) return false;
       setState(next);
       setLoadedView(view);
       if (next.flash?.error) toast.error(next.flash.error);
       if (next.flash?.success) toast.success(next.flash.success);
+      return true;
     } catch (reason) {
+      if (request !== requestSequence.current) return false;
       const message = reason instanceof Error ? reason.message : 'Unable to load this page.';
       setError(message);
       setLoadedView(view);
@@ -58,13 +64,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const target = '/login?returnTo=' + encodeURIComponent(view);
         navigate(target, { replace: true });
       }
+      return false;
     } finally {
-      setLoading(false);
+      if (request === requestSequence.current) setLoading(false);
     }
   }, [navigate, view]);
 
   useEffect(() => {
     void refresh();
+    return () => { requestSequence.current++; };
   }, [refresh]);
 
   const submit = useCallback(

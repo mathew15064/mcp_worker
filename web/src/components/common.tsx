@@ -59,9 +59,9 @@ export function PageHeading({
     document.title = title + ' · MCP Worker';
   }, [title]);
   return (
-    <div className="mb-7 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+    <div className="mb-4 md:mb-7 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div className="space-y-1">
-        <h1 className="text-[1.7rem] font-semibold tracking-tight">{title}</h1>
+        <h1 className="text-xl md:text-[1.7rem] font-semibold tracking-tight">{title}</h1>
         {description && <p className="text-sm text-muted-foreground">{description}</p>}
       </div>
       {action && <div className="flex flex-wrap items-center gap-2">{action}</div>}
@@ -83,7 +83,7 @@ export function Section({
   className?: string;
 }) {
   return (
-    <Card className={cn('gap-5 border-border/90 shadow-none [--card-spacing:--spacing(6)]', className)}>
+    <Card className={cn('gap-3 md:gap-5 border-border/90 shadow-none [--card-spacing:--spacing(3)] md:[--card-spacing:--spacing(6)]', className)}>
       {(title || description || action) && (
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="space-y-1">
@@ -110,13 +110,13 @@ export function MetricCard({
   icon?: ReactNode;
 }) {
   return (
-    <Card className="gap-2 border-border/90 py-5 shadow-none">
+    <Card className="gap-1 md:gap-2 border-border/90 py-3 md:py-5 shadow-none [--card-spacing:--spacing(3)] md:[--card-spacing:--spacing(4)]">
       <CardHeader className="flex items-center justify-between gap-3 py-0">
         <CardDescription className="text-xs font-medium">{label}</CardDescription>
         <div className="text-muted-foreground">{icon}</div>
       </CardHeader>
       <CardContent className="space-y-1 pt-1">
-        <div className="text-2xl font-semibold tabular-nums tracking-tight">{value}</div>
+        <div className="text-xl md:text-2xl font-semibold tabular-nums tracking-tight">{value}</div>
         {note && <p className="text-xs text-muted-foreground">{note}</p>}
       </CardContent>
     </Card>
@@ -164,8 +164,8 @@ export function CopyValue({
 }) {
   const [revealed, setRevealed] = useState(!masked);
   return (
-    <div className={cn('flex min-w-0 items-center gap-2', className)}>
-      <code className="min-w-0 flex-1 break-all rounded-md border border-border bg-secondary/40 px-3 py-2 text-xs">
+    <div className={cn('flex min-w-0 flex-wrap items-center gap-2 md:flex-nowrap', className)}>
+      <code className="min-w-0 basis-full md:basis-auto flex-1 break-all rounded-md border border-border bg-secondary/40 px-3 py-2 text-xs">
         {revealed ? value : '•'.repeat(Math.min(value.length, 32))}
       </code>
       {masked && (
@@ -186,7 +186,7 @@ export function CopyValue({
         }}
       >
         <Clipboard className="size-4" />
-        <span className="hidden sm:inline">{label}</span>
+        <span className="inline">{label}</span>
       </Button>
     </div>
   );

@@ -255,7 +255,8 @@ test('Worker action picker keeps probe and guarded destructive/form actions acce
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 850 })
     await trigger.click()
-    await expect(page.getByRole('menuitem', { name: 'Rename' })).toBeVisible()
+    const sheet = page.getByRole('dialog', { name: 'Playwright Worker' })
+    await expect(sheet.getByRole('button', { name: 'Rename' })).toBeVisible()
     const size = await measureOverflow(page)
     expect(size.scroll, 'Worker menu overflows at ' + width).toBeLessThanOrEqual(size.width + 1)
     await page.keyboard.press('Escape')
@@ -532,6 +533,26 @@ test('Anonymous signup -> pending -> admin approval -> isolated user workspace',
     await expect(user.getByRole('button', { name: 'Enroll Worker' })).toHaveCount(0)
     await userTabs.getByRole('tab', { name: 'Install Worker' }).click()
     await expect(user).toHaveURL(/\/account\/workers\?tab=install$/)
+    await user.setViewportSize({ width: 390, height: 844 })
+    await expect(user.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('link', { name: 'Workers' })).toBeVisible()
+    const devCommit = 'a'.repeat(40)
+    const devDigest = 'b'.repeat(64)
+    const mockDev = async (route: import('@playwright/test').Route) => {
+      const response = await route.fetch()
+      const body = await response.json()
+      if (body.role === 'user' && body.data?.release) {
+        body.data.devWorker = { available: true, code: 'DEV_UNSIGNED', version: '2.3.4', commit: devCommit,
+          manifestSha256: devDigest, origin: 'https://mcp.locallhost.shop',
+          artifacts: [{ file: 'worker_mcp-linux-amd64', sha256: devDigest }] }
+      }
+      await route.fulfill({ response, json: body })
+    }
+    await user.route('**/api/ui/state?*', mockDev)
+    await user.reload()
+    const devCard = user.locator('[data-dev-worker-install]')
+    await expect(devCard.getByRole('button', { name: 'Download Dev Worker' })).toBeVisible()
+    await expect(devCard.locator('form')).toHaveAttribute('action', '/account/dev-worker/' + devCommit + '/' + devDigest + '/worker_mcp-linux-amd64')
+    await user.unroute('**/api/ui/state?*', mockDev)
     await user.getByRole('button', { name: 'Get enrollment token' }).click()
     const userEnrollmentForm = user.getByRole('dialog', { name: 'Generate one-time Worker enrollment' })
     await userEnrollmentForm.getByRole('button', { name: 'Generate token' }).click()
@@ -631,6 +652,121 @@ test('Mobile sidebar, pages and tables do not create document-level horizontal o
       expect(size.scroll, 'page overflow at ' + width + 'px for ' + pathname).toBeLessThanOrEqual(size.width + 1)
     }
   }
+})
+
+test('Mobile navigation, Worker cards, search, refresh and confirmation work without horizontal scroll', async ({ page }) => {
+  test.setTimeout(120_000)
+  const errors = captureConsoleErrors(page)
+  await login(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const nav = page.getByRole('navigation', { name: 'Mobile navigation' })
+  await expect(nav.getByRole('link', { name: 'Home' })).toBeVisible()
+  await nav.getByRole('link', { name: 'Workers' }).click()
+  await expect(page).toHaveURL(/\/admin\/workers$/)
+  await expect(nav.getByRole('link', { name: 'Workers' })).toHaveAttribute('aria-current', 'page')
+  const search = page.getByRole('textbox', { name: 'Search workers' })
+  await search.fill('not-a-worker')
+  await expect(page.getByText('No matching Workers')).toBeVisible()
+  await search.fill('Playwright')
+  const card = page.getByRole('row').filter({ hasText: 'Playwright Worker' })
+  await expect(card).toBeVisible()
+  await page.getByLabel('Filter worker status').selectOption('offline')
+  await expect(page.getByText('No matching Workers')).toBeVisible()
+  await page.getByLabel('Filter worker status').selectOption('online')
+  await expect(card).toBeVisible()
+  await expect(card.getByRole('button', { name: 'Check connection', exact: true })).toBeVisible()
+  const probe = page.waitForResponse(r => r.url().includes('/workers/connection-status?check='))
+  await card.getByRole('button', { name: 'Check connection', exact: true }).click()
+  expect((await probe).ok()).toBeTruthy()
+  await expect(search).toHaveValue('Playwright')
+  const refresh = page.waitForResponse(r => r.url().includes('/api/ui/state?'))
+  await page.getByRole('button', { name: 'Refresh status' }).click()
+  expect((await refresh).ok()).toBeTruthy()
+  await expect(search).toHaveValue('Playwright')
+  await expect(page.getByLabel('Filter worker status')).toHaveValue('online')
+  const actions = card.getByRole('button', { name: 'Actions for Playwright Worker' })
+  const bounds = await actions.boundingBox()
+  expect(bounds?.height).toBeGreaterThanOrEqual(44)
+  await actions.click()
+  const sheet = page.getByRole('dialog', { name: 'Playwright Worker' })
+  await expect(sheet).toBeVisible()
+  await sheet.getByRole('button', { name: 'Force remove', exact: true }).click()
+  const confirmation = page.getByRole('alertdialog', { name: 'Force delete Worker record?' })
+  await expect(confirmation).toBeVisible()
+  await confirmation.getByRole('button', { name: 'Cancel' }).click()
+  await expect(card).toBeVisible()
+  await nav.getByRole('button', { name: 'More navigation' }).click()
+  await page.getByRole('dialog', { name: 'More' }).getByRole('link', { name: 'OAuth Clients' }).click()
+  await expect(page).toHaveURL(/\/admin\/clients$/)
+  await expect(nav.getByRole('button', { name: 'More navigation' })).toHaveAttribute('data-active', 'true')
+  for (const width of [320, 360, 390, 430, 768, 1440]) {
+    await page.setViewportSize({ width, height: 844 })
+    for (const path of ['/admin', '/admin/workers', '/admin/workers?tab=install', '/admin/users', '/admin/clients', '/admin/audit', '/admin/settings/mcp']) {
+      await page.goto(path)
+      await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible()
+      const size = await measureOverflow(page)
+      expect(size.scroll, path + ' at ' + width).toBeLessThanOrEqual(size.width + 1)
+      if (width < 768 && ['/admin/workers','/admin/users','/admin/clients','/admin/audit'].includes(path)) {
+        const overflow = await page.locator('.mobile-card-table').evaluateAll(tables => tables.some(table => table.scrollWidth > table.clientWidth + 1))
+        expect(overflow, 'card table overflow: ' + path + ' at ' + width).toBeFalsy()
+      }
+    }
+  }
+  expect(errors).toEqual([])
+})
+
+test('Worker polling uses read-only presence and pauses while an action sheet is open', async ({ page }) => {
+  await login(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.clock.install()
+  await page.goto('/admin/workers')
+  const card = page.getByRole('row').filter({ hasText: 'Playwright Worker' })
+  await expect(card).toBeVisible()
+  const calls: string[] = []
+  page.on('request', request => {
+    if (request.url().includes('/workers/connection-status') || request.url().includes('/api/ui/state?'))
+      calls.push(request.method() + ' ' + new URL(request.url()).pathname)
+  })
+  const first = page.waitForResponse(response => response.url().endsWith('/workers/connection-status'))
+  await page.clock.runFor(15_200)
+  expect((await first).ok()).toBeTruthy()
+  await expect(page.getByRole('status').filter({ hasText: 'Updated' })).toBeVisible()
+  expect(calls).toEqual(['GET /admin/workers/connection-status'])
+  await card.getByRole('button', { name: 'Actions for Playwright Worker' }).click()
+  await expect(page.getByRole('dialog', { name: 'Playwright Worker' })).toBeVisible()
+  await page.clock.runFor(16_000)
+  expect(calls).toHaveLength(1)
+  await page.getByRole('dialog', { name: 'Playwright Worker' }).getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('tab', { name: 'Install Worker' }).click()
+  await expect(page.locator('[data-dev-worker-install]')).toBeVisible()
+  calls.length = 0
+  await page.clock.runFor(31_000)
+  expect(calls).toEqual([])
+})
+
+test('Mobile Dev install presents the correct authenticated form without revealing a token', async ({ page }) => {
+  await login(page)
+  await page.setViewportSize({ width: 320, height: 760 })
+  const commit = 'a'.repeat(40)
+  const digest = 'b'.repeat(64)
+  await page.route('**/api/ui/state?*', async route => {
+    const response = await route.fetch()
+    const body = await response.json()
+    if (body.data?.release) {
+      body.data.devWorker = { available: true, code: 'DEV_UNSIGNED', version: '2.3.4', commit,
+        manifestSha256: digest, origin: 'https://mcp.locallhost.shop',
+        artifacts: [{file:'worker_mcp-linux-amd64',sha256:digest}] }
+    }
+    await route.fulfill({ response, json: body })
+  })
+  await page.goto('/admin/workers?tab=install')
+  const dev = page.locator('[data-dev-worker-install]')
+  await expect(dev.getByText('Dev Quick Install', { exact: true })).toBeVisible()
+  await expect(dev.locator('form')).toHaveAttribute('action', '/admin/dev-worker/' + commit + '/' + digest + '/worker_mcp-linux-amd64')
+  await expect(dev.getByRole('button', { name: 'Download Dev Worker' })).toBeVisible()
+  await expect(dev.getByRole('button', { name: 'Copy verification' })).toBeVisible()
+  await expect(dev.getByRole('button', { name: 'Copy Dev login' })).toBeVisible()
+  expect((await measureOverflow(page)).scroll).toBeLessThanOrEqual(321)
 })
 
 test('OAuth consent uses verified client, PKCE scope and explicitly denies without issuing code', async ({ page }) => {

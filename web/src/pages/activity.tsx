@@ -169,7 +169,7 @@ export function ActivityPage({ personal = false }: { personal?: boolean }) {
       >
         {logs.length ? (
           <div className="overflow-x-auto">
-            <Table>
+            <Table className="mobile-card-table mobile-audit-timeline">
               <TableHeader>
                 <TableRow>
                   <TableHead>Time</TableHead>
@@ -193,18 +193,18 @@ export function ActivityPage({ personal = false }: { personal?: boolean }) {
                       )}
                     </TableCell>
                     {!personal && (
-                      <TableCell>
+                      <TableCell data-label="Client">
                         <p className="text-xs font-medium">
                           {log.client_display_name || log.client_id || 'Unknown'}
                         </p>
                       </TableCell>
                     )}
-                    <TableCell className="font-mono text-xs">{log.mcp_method || '—'}</TableCell>
-                    <TableCell className="font-mono text-xs">{log.tool_name || '—'}</TableCell>
-                    <TableCell>
+                    <TableCell data-label="Method" className="font-mono text-xs">{log.mcp_method || '—'}</TableCell>
+                    <TableCell data-label="Tool" className="font-mono text-xs">{log.tool_name || '—'}</TableCell>
+                    <TableCell data-label="Result">
                       <StatusBadge status={log.result} />
                     </TableCell>
-                    <TableCell className="tabular-nums text-xs">{log.http_status ?? '—'}</TableCell>
+                    <TableCell data-label="HTTP" className="tabular-nums text-xs">{log.http_status ?? '—'}</TableCell>
                     {!personal && (
                       <TableCell>
                         <Button
@@ -229,7 +229,7 @@ export function ActivityPage({ personal = false }: { personal?: boolean }) {
           />
         )}
         {!personal && maxPage > 1 && (
-          <div className="mt-4 flex items-center justify-between gap-3">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-muted-foreground">
               Page {page} of {maxPage}
             </p>

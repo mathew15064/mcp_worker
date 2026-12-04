@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import { useTheme } from 'next-themes';
 import {
@@ -10,6 +10,7 @@ import {
   KeyRound,
   LayoutDashboard,
   LogOut,
+  Menu,
   Moon,
   Plug,
   Server,
@@ -32,6 +33,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet';
 import { Separator } from '@/components/ui/separator';
 import {
   Sidebar,
@@ -138,7 +140,7 @@ function AppNavigation({ role }: { role: Exclude<Role, null> }) {
                       asChild
                       tooltip={item.label}
                       isActive={currentPath === item.href}
-                      className="h-9 rounded-lg px-3 hover:bg-sidebar-accent/60 data-[active=true]:border-s-2 data-[active=true]:border-sidebar-ring data-[active=true]:bg-sidebar-accent data-[active=true]:font-semibold data-[active=true]:hover:bg-sidebar-accent"
+                      className="min-h-11 md:min-h-0 h-9 rounded-lg px-3 hover:bg-sidebar-accent/60 data-[active=true]:border-s-2 data-[active=true]:border-sidebar-ring data-[active=true]:bg-sidebar-accent data-[active=true]:font-semibold data-[active=true]:hover:bg-sidebar-accent"
                     >
                       <NavLink
                         to={item.href}
@@ -192,6 +194,47 @@ function AppNavigation({ role }: { role: Exclude<Role, null> }) {
   );
 }
 
+function MobileNavigation({ role }: { role: Exclude<Role, null> }) {
+  const { pathname } = useLocation();
+  const [open, setOpen] = useState(false);
+  const groups = role === 'admin' ? adminGroups : userGroups;
+  const primary = role === 'admin'
+    ? [adminGroups[0].items[0], adminGroups[1].items[1], adminGroups[0].items[1], adminGroups[0].items[2]]
+    : [userGroups[0].items[0], userGroups[2].items[1], userGroups[0].items[2], userGroups[0].items[3]];
+  const secondary = groups.flatMap(group => group.items).filter(item => !primary.some(p => p.href === item.href));
+  const active = (item: NavItem) => pathname === item.href ||
+    (item.href.startsWith('/admin/settings/') && pathname.startsWith('/admin/settings/'));
+  return (
+    <nav aria-label="Mobile navigation" className="mobile-bottom-nav md:hidden">
+      {primary.map(item => (
+        <Link key={item.href} to={item.href} aria-current={active(item) ? 'page' : undefined}
+          className="mobile-nav-item">
+          <item.icon className="size-5" aria-hidden="true" />
+          <span>{item.label === 'Overview' ? 'Home' : item.label}</span>
+        </Link>
+      ))}
+      <button type="button" className="mobile-nav-item" aria-expanded={open} aria-haspopup="dialog" data-active={secondary.some(active) || undefined}
+        aria-label="More navigation" onClick={() => setOpen(true)}>
+        <Menu className="size-5" aria-hidden="true" /><span>More</span>
+      </button>
+      <Sheet open={open} onOpenChange={setOpen}>
+        <SheetContent side="bottom" className="mobile-action-sheet">
+          <SheetHeader><SheetTitle>More</SheetTitle><SheetDescription>Workspace and account settings</SheetDescription></SheetHeader>
+          <div className="grid gap-1 px-4 pb-4">
+            {secondary.map(item => (
+              <Link key={item.href} to={item.href} onClick={() => setOpen(false)}
+                aria-current={active(item) ? 'page' : undefined}
+                className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-sm hover:bg-muted aria-[current=page]:bg-muted">
+                <item.icon className="size-5" />{item.label}
+              </Link>
+            ))}
+          </div>
+        </SheetContent>
+      </Sheet>
+    </nav>
+  );
+}
+
 function BreadcrumbTitle() {
   const location = useLocation();
   const { state } = useApp();
@@ -225,7 +268,7 @@ export function AppShell({ role, children }: { role: Exclude<Role, null>; childr
     <SidebarProvider defaultOpen>
       <AppNavigation role={role} />
       <SidebarInset className="min-w-0 bg-background">
-        <header className="sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-border/70 bg-background/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/80 md:px-7">
+        <header className="mobile-header sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-border/70 bg-background/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/80 md:px-7">
           <SidebarTrigger aria-label="Toggle sidebar" />
           <Separator orientation="vertical" className="h-5" />
           <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -292,16 +335,17 @@ export function AppShell({ role, children }: { role: Exclude<Role, null>; childr
             </DropdownMenuContent>
           </DropdownMenu>
         </header>
-        <div className="mx-auto w-full max-w-[1500px] flex-1 px-4 py-7 md:px-8 md:py-8">
+        <div className="mobile-main mx-auto w-full max-w-[1500px] flex-1 px-3 py-4 md:px-8 md:py-8">
           {children}
         </div>
-        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 px-5 py-3 text-[11px] text-muted-foreground md:px-8">
+        <footer className="hidden md:flex flex-wrap items-center justify-between gap-2 border-t border-border/50 px-5 py-3 text-[11px] text-muted-foreground md:px-8">
           <span>mcp_worker · Centralized MCP Platform</span>
           <span className="inline-flex items-center gap-1">
             <ShieldCheck className="size-3" />
             Secured by OAuth + PKCE
           </span>
         </footer>
+        <MobileNavigation role={role} />
       </SidebarInset>
     </SidebarProvider>
   );

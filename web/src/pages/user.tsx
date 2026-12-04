@@ -43,7 +43,7 @@ export function UserHome() {
           </Button>
         }
       />
-      <div className="mb-5 grid gap-4 sm:grid-cols-3">
+      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 md:gap-4">
         <MetricCard
           label="Account"
           value="Active"

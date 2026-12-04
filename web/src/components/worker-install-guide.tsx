@@ -165,14 +165,14 @@ function CommandCopy({
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start">
-      <pre className="max-h-64 min-w-0 max-w-full flex-1 overflow-auto whitespace-pre rounded-lg border border-border bg-secondary/40 px-3 py-2.5 font-mono text-xs leading-relaxed">
+      <pre className="max-h-64 min-w-0 max-w-full flex-1 overflow-auto whitespace-pre-wrap break-all md:whitespace-pre md:break-normal rounded-lg border border-border bg-secondary/40 px-3 py-2.5 font-mono text-xs leading-relaxed">
         <code>{command}</code>
       </pre>
       <Button
         type="button"
         size="sm"
         variant="outline"
-        className="self-end sm:self-start"
+        className="w-full sm:w-auto sm:self-start"
         aria-label={label}
         onClick={() => {
           void navigator.clipboard.writeText(command)

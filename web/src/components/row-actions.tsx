@@ -1,6 +1,8 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, MoreHorizontal, type LucideIcon } from 'lucide-react';
+import { useIsMobile } from '@/hooks/use-mobile';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -40,6 +42,7 @@ export function RowActions({
   resource: string;
   actions: RowAction[];
 }) {
+  const mobile = useIsMobile();
   const [selected, setSelected] = useState<number | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const firstDestructive = actions.findIndex(
@@ -48,6 +51,47 @@ export function RowActions({
 
   return (
     <div className="flex justify-end">
+      {mobile ? (
+        <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
+          <SheetTrigger asChild>
+            <Button size="sm" variant="outline" aria-label={'Actions for ' + resource} className="min-h-11 w-full">
+              <MoreHorizontal className="size-4" /> Actions
+            </Button>
+          </SheetTrigger>
+          <SheetContent side="bottom" className="mobile-action-sheet" onCloseAutoFocus={event => {
+            if (selected !== null) event.preventDefault();
+          }}>
+            <SheetHeader><SheetTitle className="break-words">{resource}</SheetTitle><SheetDescription>Available actions</SheetDescription></SheetHeader>
+            <div className="grid gap-1 px-4 pb-4">
+              {actions.map((item, index) => {
+                const Icon = item.icon;
+                const destructive = item.kind === 'confirm' && item.destructive;
+                return (
+                  <Fragment key={item.label + ':' + index}>
+                    {index === firstDestructive && index > 0 && <div className="my-1 border-t" />}
+                    {item.kind === 'link' && !item.disabled ? (
+                      <Link to={item.to} onClick={() => setMenuOpen(false)} className="flex min-h-11 items-center gap-3 rounded-lg px-3 hover:bg-muted">
+                        <Icon className="size-5 shrink-0" />{item.label}
+                      </Link>
+                    ) : (
+                      <button type="button" disabled={item.disabled || item.kind === 'link'}
+                        className={'flex min-h-11 items-center gap-3 rounded-lg px-3 text-start hover:bg-muted disabled:opacity-50 ' + (destructive ? 'text-destructive' : '')}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          if (item.kind === 'callback') item.onSelect();
+                          else if (item.kind !== 'link') setSelected(index);
+                        }}>
+                        <Icon className="size-5 shrink-0" />{item.label}
+                      </button>
+                    )}
+                  </Fragment>
+                );
+              })}
+              <Button variant="outline" onClick={() => setMenuOpen(false)}>Cancel</Button>
+            </div>
+          </SheetContent>
+        </Sheet>
+      ) : (
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <Button
@@ -100,6 +144,7 @@ export function RowActions({
           })}
         </DropdownMenuContent>
       </DropdownMenu>
+      )}
       {actions.map((item, index) => {
         if (item.kind === 'confirm') {
           return (

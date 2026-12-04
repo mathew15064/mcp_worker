@@ -148,7 +148,7 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
             <Input
               aria-label="Search clients"
               placeholder="Search clients..."
-              className="w-44 ps-9 sm:w-56"
+              className="w-full ps-9 sm:w-56"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
             />
@@ -157,7 +157,7 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
       >
         {visible.length ? (
           <div className="overflow-x-auto">
-            <Table className="min-w-[1060px] table-fixed">
+            <Table className="mobile-card-table md:min-w-[1060px] md:table-fixed">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-[20%]">Client</TableHead>
@@ -186,7 +186,7 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
                       </button>
                     </TableCell>
                     {!personal && (
-                      <TableCell className="min-w-0">
+                      <TableCell data-label="Principal" className="min-w-0">
                         <button
                           type="button"
                           className="flex w-full min-w-0 items-center gap-1.5 text-left font-mono text-[11px] text-muted-foreground hover:text-foreground"
@@ -203,10 +203,10 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
                         </button>
                       </TableCell>
                     )}
-                    <TableCell>
+                    <TableCell data-label="Status">
                       <StatusBadge status={client.status} />
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-label="Scopes">
                       <div className="flex max-w-52 flex-wrap gap-1">
                         {client.allowed_scopes.map((scope) => (
                           <Badge key={scope} variant="outline" className="font-mono text-[10px]">
@@ -215,7 +215,7 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
                         ))}
                       </div>
                     </TableCell>
-                    <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                    <TableCell data-label="Last authorized" className="whitespace-nowrap text-xs text-muted-foreground">
                       {client.last_authorized_at
                         ? new Date(client.last_authorized_at).toLocaleString()
                         : 'Never'}

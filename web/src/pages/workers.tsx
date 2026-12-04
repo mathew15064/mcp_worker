@@ -1,10 +1,12 @@
-import { useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Activity, Ban, CircleCheck, Copy, KeyRound, Pencil, Plus, RefreshCw, ScanSearch, Server, ShieldCheck, ShieldX, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { WorkerInstallGuide } from '@/components/worker-install-guide';
 import { DevWorkerInstall } from '@/components/dev-worker-install';
 import { RowActions } from '@/components/row-actions';
+import { useIsMobile } from '@/hooks/use-mobile';
+import type { Worker } from '@/types';
 import { useApp } from '@/app-context';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -71,10 +73,100 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
   const activeTab = tab === 'install' ? 'install' : 'workers';
   const selectedTabRef = useRef(activeTab);
   selectedTabRef.current = activeTab;
-  const workers = state?.data.workers || [];
+  const mobile = useIsMobile();
+  const [filter, setFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [presence, setPresence] = useState<Record<string, Pick<Worker, 'enabled' | 'connected' | 'last_seen_at'>>>({});
+  const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
+  const [presenceError, setPresenceError] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshingAll, setRefreshingAll] = useState(false);
+  const presenceRequest = useRef<AbortController | null>(null);
+  const workers = (state?.data.workers || []).map(worker => {
+    const current = presence[worker.id];
+    return { ...worker, ...current, runtime_report:
+      current && current.connected !== worker.connected ? null : worker.runtime_report };
+  });
+  const online = workers.filter(worker => worker.connected).length;
+  const offline = workers.filter(worker => !worker.connected).length;
+  const visible = workers.filter(worker =>
+    worker.name.toLowerCase().includes(filter.trim().toLowerCase()) &&
+    (statusFilter === 'all' || (statusFilter === 'online' && worker.connected) ||
+      (statusFilter === 'offline' && worker.enabled && !worker.connected) ||
+      (statusFilter === 'disabled' && !worker.enabled))
+  );
+  if (mobile) visible.sort((a, b) => Number(a.connected) - Number(b.connected));
   const base = personal ? '/account' : '/admin';
   const releaseApproved = state?.data.release?.productionDistributionApproved === true;
   const canEnroll = !personal || (state?.data.personalEnrollmentEnabled ?? false);
+
+  // Presence polling uses the existing read-only status endpoint, not UI state:
+  // refreshing the latter would consume one-time enrollment tokens and flash data.
+  const refreshPresence = useCallback(async (check?: string) => {
+    if (presenceRequest.current && !check) return;
+    presenceRequest.current?.abort();
+    const controller = new AbortController();
+    presenceRequest.current = controller;
+    setRefreshing(true);
+    try {
+      const response = await fetch(base + '/workers/connection-status' + (check ? '?check=' + encodeURIComponent(check) : ''), {
+        credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok || !response.headers.get('content-type')?.includes('application/json'))
+        throw new Error('Worker status unavailable');
+      const data = await response.json() as {
+        workers: Array<Pick<Worker, 'id' | 'enabled' | 'connected' | 'last_seen_at'>>;
+        probe?: { ok: boolean; latency_ms?: number } | null;
+      };
+      if (controller.signal.aborted || (!check && document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]'))) return;
+      setPresence(Object.fromEntries(data.workers.map(({ id, ...value }) => [id, value])));
+      setLastRefresh(new Date());
+      setPresenceError(false);
+      return data;
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setPresenceError(true);
+        if (check) throw error;
+      }
+    } finally {
+      if (presenceRequest.current === controller) {
+        presenceRequest.current = null;
+        setRefreshing(false);
+      }
+    }
+  }, [base]);
+
+  useEffect(() => {
+    if (activeTab !== 'workers') return;
+    const poll = () => {
+      if (document.visibilityState === 'visible' && !busy && !working &&
+          !checkingUpdate && !refreshingAll && !document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]'))
+        void refreshPresence();
+    };
+    const timer = window.setInterval(poll, 15_000);
+    document.addEventListener('visibilitychange', poll);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', poll);
+    };
+  }, [activeTab, busy, working, checkingUpdate, refreshingAll, refreshPresence]);
+
+  useEffect(() => () => presenceRequest.current?.abort(), []);
+  useEffect(() => { setPresence({}); }, [state?.data.workers]);
+
+  async function refreshWorkers() {
+    if (refreshingAll || document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]')) return;
+    presenceRequest.current?.abort();
+    setRefreshingAll(true);
+    try {
+      const refreshed = await refresh(true);
+      setPresenceError(!refreshed);
+      if (refreshed) setLastRefresh(new Date());
+    } finally {
+      setRefreshingAll(false);
+    }
+  }
 
   function selectTab(value: string) {
     if (value !== 'workers' && value !== 'install') return;
@@ -89,22 +181,13 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
   async function probe(id: string) {
     setWorking(id);
     try {
-      const r = await fetch(base + '/workers/connection-status?check=' + encodeURIComponent(id), {
-        credentials: 'same-origin',
-        headers: { Accept: 'application/json' },
-        cache: 'no-store',
-      });
-      if (!r.ok) throw new Error('Connection probe failed (HTTP ' + r.status + ').');
-      const data = (await r.json()) as {
-        probe?: { ok: boolean; latency_ms?: number };
-        workers: { id: string; connected: boolean }[];
-      };
+      const data = await refreshPresence(id);
+      if (!data) throw new Error('Connection probe unavailable.');
       const connected = data.workers.find((w) => w.id === id)?.connected;
       if (connected && data.probe?.ok)
         toast.success('Worker online · ' + (data.probe.latency_ms ?? '—') + ' ms');
       else if (connected) toast.success('Worker reports online');
       else toast.error('Worker is offline');
-      await refresh();
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : 'Probe failed.');
     } finally {
@@ -153,9 +236,9 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
         title={personal ? 'My Workers' : 'Workers'}
         description="Manage connected execution Workers and verify their status."
         action={
-          <Button variant="outline" disabled={busy} onClick={() => void refresh()}>
+          <Button variant="outline" disabled={busy || refreshing || refreshingAll} onClick={() => void refreshWorkers()}>
             <RefreshCw className="size-4" />
-            Refresh status
+            {refreshing || refreshingAll ? 'Refreshing…' : 'Refresh status'}
           </Button>
         }
       />
@@ -171,26 +254,39 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
           </TabsTrigger>
         </TabsList>
         <TabsContent value="workers" className="min-w-0 space-y-5">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Section title="Enrolled Workers">
-              <p className="text-2xl font-semibold">{workers.length}</p>
-              <p className="mt-1 text-xs text-muted-foreground">Total known execution agents</p>
-            </Section>
-            <Section title="Connected">
-              <p className="text-2xl font-semibold">{workers.filter((w) => w.connected).length}</p>
-              <p className="mt-1 text-xs text-muted-foreground">Authenticated outbound WSS</p>
-            </Section>
+          <div className="grid grid-cols-3 gap-2 md:hidden">
+            {[['Total', workers.length], ['Online', online], ['Offline', offline]].map(([label, count]) => (
+              <div key={label} className="min-w-0 rounded-xl border bg-card p-3 text-center">
+                <p className="text-xs text-muted-foreground">{label}</p>
+                <p className="text-xl font-semibold tabular-nums">{count}</p>
+              </div>
+            ))}
+          </div>
+          <div className="hidden gap-4 md:grid md:grid-cols-2">
+            <Section title="Enrolled Workers"><p className="text-2xl font-semibold">{workers.length}</p><p className="mt-1 text-xs text-muted-foreground">Total known execution agents</p></Section>
+            <Section title="Connected"><p className="text-2xl font-semibold">{online}</p><p className="mt-1 text-xs text-muted-foreground">Authenticated outbound WSS</p></Section>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span role="status">{presenceError ? 'Status refresh failed — showing last known state' : lastRefresh ? 'Updated ' + lastRefresh.toLocaleTimeString() : 'Live status · refreshes every 15s while visible'}</span>
+            <span>Runtime snapshot · Refresh status for latest</span>
           </div>
           <Section
-            title={'Workers (' + workers.length + ')'}
+            title={'Workers (' + visible.length + '/' + workers.length + ')'}
             description="Live connection status is verified with the Worker broker."
             action={
               !personal ? <EnrollmentTokenForm action="/admin/workers/enrollment" /> : null
             }
           >
-            {workers.length ? (
+            <div className="mb-3 flex flex-col gap-2 sm:flex-row">
+              <Input aria-label="Search workers" placeholder="Search by hostname…" value={filter} onChange={event => setFilter(event.target.value)} />
+              <select aria-label="Filter worker status" className="min-h-11 rounded-lg border bg-background px-3 text-sm sm:min-h-8"
+                value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
+                <option value="all">All statuses</option><option value="online">Online</option><option value="offline">Offline</option><option value="disabled">Disabled</option>
+              </select>
+            </div>
+            {visible.length ? (
               <div className="overflow-x-auto">
-                <Table>
+                <Table className="mobile-card-table">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Worker</TableHead>
@@ -203,20 +299,20 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {workers.map((worker) => (
+                    {visible.map((worker) => (
                       <TableRow key={worker.id}>
                         <TableCell>
                           <div className="flex items-center gap-2">
-                            <div className="grid size-8 place-items-center rounded-md border">
+                            <div className="grid size-8 shrink-0 place-items-center rounded-md border">
                               <Server className="size-4 text-muted-foreground" />
                             </div>
-                            <div>
-                              <p className="text-sm font-medium">{worker.name}</p>
+                            <div className="min-w-0">
+                              <p className="break-words text-sm font-medium">{worker.name}</p>
                               <button
                                 type="button"
                                 title={worker.id}
                                 aria-label={'Copy Worker ID for ' + worker.name}
-                                className="flex max-w-52 items-center gap-1 text-left font-mono text-[11px] text-muted-foreground hover:text-foreground"
+                                className="flex max-w-full md:max-w-52 items-center gap-1 text-left font-mono text-[11px] text-muted-foreground hover:text-foreground"
                                 onClick={() => {
                                   void navigator.clipboard.writeText(worker.id)
                                     .then(() => toast.success('Worker ID copied'))
@@ -229,7 +325,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                             </div>
                           </div>
                         </TableCell>
-                        <TableCell>
+                        <TableCell data-label="Status">
                           <StatusBadge status={worker.connected ? 'online' : 'offline'} />
                           {!worker.enabled && (
                             <Badge variant="outline" className="ms-1">
@@ -237,7 +333,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                             </Badge>
                           )}
                         </TableCell>
-                        <TableCell data-worker-runtime>
+                        <TableCell data-label="Version / build" data-worker-runtime>
                           {worker.connected && worker.runtime_report ? (
                             <div className="min-w-28 space-y-1">
                               <p className="text-sm font-medium">{worker.runtime_report.version ? 'v' + worker.runtime_report.version : 'Unknown version'}</p>
@@ -253,7 +349,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                           ) : <span className="text-xs text-muted-foreground">{worker.connected ? 'Awaiting runtime report' : 'Unknown (offline)'}</span>}
                         </TableCell>
                         {!personal && (
-                          <TableCell data-worker-update>
+                          <TableCell data-label="Update" data-worker-update>
                             <div className="min-w-36 max-w-52 space-y-2 whitespace-normal">
                               <p className="text-xs text-muted-foreground">
                                 {!worker.connected ? 'Offline' : !worker.runtime_report?.update_check_supported ? 'Legacy / check unsupported' : 'No approved update'}
@@ -268,15 +364,19 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                             </div>
                           </TableCell>
                         )}
-                        <TableCell>
+                        <TableCell data-label="Isolation">
                           <StatusBadge status={worker.hosted_isolated ? 'Isolated' : worker.execution_mode === 'personal' ? 'Personal' : 'Unattested'} />
                         </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
+                        <TableCell data-label="Last seen" className="text-xs text-muted-foreground">
                           {worker.last_seen_at
                             ? new Date(worker.last_seen_at).toLocaleString()
                             : 'Never'}
                         </TableCell>
                         <TableCell>
+                          <div className="grid grid-cols-2 gap-2 md:block">
+                          <Button className="min-w-0 md:hidden" variant="outline" disabled={working !== null || !worker.enabled} onClick={() => void probe(worker.id)}>
+                            <ScanSearch className="size-4" />{working === worker.id ? 'Checking…' : 'Check connection'}
+                          </Button>
                           <RowActions
                             resource={worker.name}
                             actions={[
@@ -331,6 +431,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                               },
                             ]}
                           />
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))}
@@ -339,7 +440,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
               </div>
             ) : (
               <EmptyState
-                title="No Workers enrolled"
+                title={workers.length ? 'No matching Workers' : 'No Workers enrolled'}
                 detail={
                   personal
                     ? 'A host operator can provision an isolated Worker for your approved account.'
@@ -399,8 +500,10 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
             title="Connect or install Worker"
             description="Log in directly by server address. Existing Workers do not need a reinstall; new installations use an approved signed package or the explicitly enabled Dev channel for approved accounts from this server."
           >
-            <WorkerInstallGuide mcpEndpoint={state?.endpoint || ''} distributionApproved={releaseApproved} />
-            <DevWorkerInstall personal={personal} status={state?.data.devWorker} csrfToken={state?.csrfToken || ''} />
+            <div className="flex flex-col gap-4">
+              <div className="order-2 md:order-1"><WorkerInstallGuide mcpEndpoint={state?.endpoint || ''} distributionApproved={releaseApproved} /></div>
+              <div className="order-1 md:order-2"><DevWorkerInstall personal={personal} status={state?.data.devWorker} csrfToken={state?.csrfToken || ''} /></div>
+            </div>
           </Section>
         </TabsContent>
       </Tabs>

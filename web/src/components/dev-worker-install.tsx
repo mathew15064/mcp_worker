@@ -61,7 +61,7 @@ export function DevWorkerInstall({ status, csrfToken, personal = false }: {
       <p className="text-sm font-semibold">Dev Quick Install</p>
       <p className="text-xs text-muted-foreground">Unsigned development binary. Trust depends on this HTTPS Server and its administrator. SHA256 checks integrity, not independent authenticity. New trusted machines only; never use this to replace an enrolled signed Worker.</p>
       <p className="break-all text-xs font-mono">v{status.version} · {status.commit}</p>
-      <label className="block text-xs font-medium" htmlFor="dev-worker-platform">Platform</label>
+      <label className="block text-sm font-medium" htmlFor="dev-worker-platform">1. Select platform and download</label>
       <select id="dev-worker-platform" className="w-full rounded-md border bg-background p-2 text-sm" value={selected} onChange={e=>setSelected(e.target.value)}>
         {status.artifacts.filter(a=>Object.hasOwn(names,a.file)).map(a=><option key={a.file} value={a.file}>{names[a.file]}</option>)}
       </select>
@@ -70,9 +70,11 @@ export function DevWorkerInstall({ status, csrfToken, personal = false }: {
         <Button size="sm" type="submit"><Download className="size-4"/> Download Dev Worker</Button>
       </form>
       <p className="break-all text-xs font-mono">SHA256: {artifact.sha256}</p>
+      <p className="text-sm font-medium">2. Verify SHA256 before running</p>
       <p className="text-xs text-muted-foreground">Save the downloaded file in a private, permanent folder on the target machine. Open a terminal in that folder. Verify before running:</p>
       <pre className="overflow-auto rounded-md border bg-secondary/40 p-3 text-xs"><code>{command}</code></pre>
       <Button size="sm" variant="outline" onClick={()=>copy(command)}><Copy className="size-3.5"/> Copy verification</Button>
+      <p className="text-sm font-medium">3. Enroll and log in</p>
       <p className="text-xs text-muted-foreground">Only after verification succeeds, generate a one-time enrollment token and run the login command in the same folder.</p>
       <pre className="overflow-auto rounded-md border bg-secondary/40 p-3 text-xs"><code>{login}</code></pre>
       <Button size="sm" variant="outline" onClick={()=>copy(login)}><Copy className="size-3.5"/> Copy Dev login</Button>
