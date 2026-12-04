@@ -59,12 +59,12 @@ export function PageHeading({
     document.title = title + ' · MCP Worker';
   }, [title]);
   return (
-    <div className="mb-4 md:mb-7 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+    <div className="mobile-page-heading mb-4 md:mb-7 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div className="space-y-1">
         <h1 className="text-xl md:text-[1.7rem] font-semibold tracking-tight">{title}</h1>
         {description && <p className="text-sm text-muted-foreground">{description}</p>}
       </div>
-      {action && <div className="flex flex-wrap items-center gap-2">{action}</div>}
+      {action && <div className="mobile-page-heading-action flex flex-wrap items-center gap-2">{action}</div>}
     </div>
   );
 }
@@ -73,22 +73,27 @@ export function Section({
   title,
   description,
   action,
+  icon,
   children,
   className,
 }: {
   title?: string;
   description?: string;
   action?: ReactNode;
+  icon?: ReactNode;
   children: ReactNode;
   className?: string;
 }) {
   return (
-    <Card className={cn('gap-3 md:gap-5 border-border/90 shadow-none [--card-spacing:--spacing(3)] md:[--card-spacing:--spacing(6)]', className)}>
+    <Card className={cn('mobile-section gap-3 md:gap-5 border-border/90 shadow-none [--card-spacing:--spacing(3)] md:[--card-spacing:--spacing(6)]', className)}>
       {(title || description || action) && (
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="space-y-1">
-            {title && <h2 className="text-[0.95rem] font-semibold">{title}</h2>}
-            {description && <CardDescription>{description}</CardDescription>}
+          <div className="flex min-w-0 items-start gap-3">
+            {icon && <span className="mobile-policy-icon hidden md:hidden" aria-hidden="true">{icon}</span>}
+            <div className="min-w-0 space-y-1">
+              {title && <h2 className="text-[0.95rem] font-semibold">{title}</h2>}
+              {description && <CardDescription>{description}</CardDescription>}
+            </div>
           </div>
           {action}
         </CardHeader>

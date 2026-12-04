@@ -940,3 +940,53 @@ test('Turnstile Admin Settings displays key controls and privacy-safe monitoring
   await expect(secret).toHaveAttribute('type', 'password')
   await expect(page.getByText('Turnstile Monitoring')).toBeVisible()
 })
+
+test('Mobile visual polish preserves touch targets and horizontal policy switches in both themes', async ({ page }) => {
+  await login(page)
+  for (const width of [320, 390, 466]) {
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto('/admin/users')
+    for (const theme of ['dark', 'light']) {
+      if (!(await page.locator('html').evaluate((el, value) => el.classList.contains(value), theme))) {
+        await page.getByRole('button', { name: 'Switch theme' }).click()
+      }
+      await expect(page.locator('html')).toHaveClass(new RegExp(theme))
+      const toggle = page.getByRole('switch', { name: 'Allow account requests' })
+      await expect(toggle).toBeChecked()
+      const metrics = await toggle.evaluate(el => {
+        const bounds = el.getBoundingClientRect()
+        const track = getComputedStyle(el, '::before')
+        const thumb = el.querySelector('[data-slot="switch-thumb"]')!.getBoundingClientRect()
+        return { width: bounds.width, height: bounds.height, trackWidth: parseFloat(track.width),
+          trackHeight: parseFloat(track.height), thumbWidth: thumb.width, thumbHeight: thumb.height,
+          thumbOffset: thumb.x - bounds.x, bg: track.backgroundColor }
+      })
+      expect(metrics.width).toBeGreaterThanOrEqual(44)
+      expect(metrics.height).toBeGreaterThanOrEqual(44)
+      expect(metrics.trackWidth).toBeGreaterThan(metrics.trackHeight * 1.6)
+      expect(metrics.thumbWidth).toBe(metrics.thumbHeight)
+      expect(metrics.thumbOffset).toBeGreaterThan(20)
+      await toggle.click()
+      await expect(toggle).not.toBeChecked()
+      await expect.poll(() => toggle.evaluate(el => {
+        const thumb = el.querySelector('[data-slot="switch-thumb"]')!.getBoundingClientRect()
+        return thumb.x - el.getBoundingClientRect().x
+      })).toBeLessThan(8)
+      await toggle.click()
+      await expect(toggle).toBeChecked()
+      const main = await page.locator('.mobile-main').boundingBox()
+      const heading = await page.getByRole('heading', {name:'Users',exact:true}).boundingBox()
+      const create = page.getByRole('button', {name:'Create user',exact:true})
+      const save = page.getByRole('button', {name:'Save registration policy',exact:true})
+      expect(heading!.x - main!.x).toBeGreaterThanOrEqual(15)
+      expect((await create.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+      expect((await save.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+      expect(await create.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe('rgb(248, 250, 252)')
+      expect(await create.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(await save.evaluate(el => getComputedStyle(el).backgroundColor))
+      const active = page.getByRole('navigation', {name:'Mobile navigation'}).getByRole('link',{name:'Users'})
+      await expect(active).toHaveAttribute('aria-current','page')
+      const size = await measureOverflow(page)
+      expect(size.scroll, theme + ' overflow at ' + width).toBeLessThanOrEqual(size.width + 1)
+    }
+  }
+})

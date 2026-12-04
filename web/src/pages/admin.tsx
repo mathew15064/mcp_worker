@@ -15,6 +15,8 @@ import {
   Server,
   ShieldCheck,
   UserCheck,
+  UserPlus,
+  Save,
   UserX,
 } from 'lucide-react';
 import { useApp } from '@/app-context';
@@ -243,13 +245,15 @@ export function AdminUsers() {
           </FormDialog>
         }
       />
-      <div className="mb-5 grid gap-5 lg:grid-cols-2 xl:grid-cols-3">
+      <div className="mobile-policy-grid mb-5 grid gap-5 lg:grid-cols-2 xl:grid-cols-3">
         <Section
           title="Public registration"
+          icon={<UserPlus className="size-4"/>}
           description="New accounts still require administrator approval."
         >
-          <div className="flex min-h-10 items-center justify-between gap-5">
-            <span className="text-sm">Allow account requests</span>
+          <div className="mobile-policy-row flex min-h-10 items-center justify-between gap-5">
+            <div className="min-w-0"><span className="mobile-policy-label text-sm">Allow account requests</span>
+              <span className="mobile-policy-state block md:hidden" data-enabled={registration}>{registration ? 'Enabled' : 'Disabled'}</span></div>
             <Switch
               aria-label="Allow account requests"
               checked={registration}
@@ -257,20 +261,24 @@ export function AdminUsers() {
             />
           </div>
           <Button
-            className="mt-5"
+            className="mobile-policy-save mt-5"
+            variant="secondary"
             size="sm"
             disabled={busy}
             onClick={() => void submit('/admin/registration', { enabled: registration })}
           >
+            <Save className="size-4 md:hidden" />
             Save registration policy
           </Button>
         </Section>
         <Section
           title="Personal Worker enrollment"
+          icon={<Server className="size-4"/>}
           description="Allow approved accounts to install and enroll their own signed Workers."
         >
-          <div className="flex min-h-10 items-center justify-between gap-5">
-            <span className="text-sm">Allow personal enrollment</span>
+          <div className="mobile-policy-row flex min-h-10 items-center justify-between gap-5">
+            <div className="min-w-0"><span className="mobile-policy-label text-sm">Allow personal enrollment</span>
+              <span className="mobile-policy-state block md:hidden" data-enabled={personalEnrollment}>{personalEnrollment ? 'Enabled' : 'Disabled'}</span></div>
             <Switch
               aria-label="Allow personal enrollment"
               checked={personalEnrollment}
@@ -278,22 +286,26 @@ export function AdminUsers() {
             />
           </div>
           <Button
-            className="mt-5"
+            className="mobile-policy-save mt-5"
+            variant="secondary"
             size="sm"
             disabled={busy}
             onClick={() =>
               void submit('/admin/personal-enrollment', { enabled: personalEnrollment })
             }
           >
+            <Save className="size-4 md:hidden" />
             Save personal enrollment policy
           </Button>
         </Section>
         <Section
           title="Hosted execution"
+          icon={<ShieldCheck className="size-4"/>}
           description="Terminal use requires attested, isolated per-user Workers."
         >
-          <div className="flex min-h-10 items-center justify-between gap-5">
-            <span className="text-sm">Enable verified execution</span>
+          <div className="mobile-policy-row flex min-h-10 items-center justify-between gap-5">
+            <div className="min-w-0"><span className="mobile-policy-label text-sm">Enable verified execution</span>
+              <span className="mobile-policy-state block md:hidden" data-enabled={execution}>{execution ? 'Enabled' : 'Disabled'}</span></div>
             <Switch
               aria-label="Enable verified execution"
               checked={execution}
@@ -301,11 +313,13 @@ export function AdminUsers() {
             />
           </div>
           <Button
-            className="mt-5"
+            className="mobile-policy-save mt-5"
+            variant="secondary"
             size="sm"
             disabled={busy}
             onClick={() => void submit('/admin/hosted', { enabled: execution })}
           >
+            <Save className="size-4 md:hidden" />
             Save execution policy
           </Button>
         </Section>

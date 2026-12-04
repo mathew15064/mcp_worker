@@ -209,13 +209,13 @@ function MobileNavigation({ role }: { role: Exclude<Role, null> }) {
       {primary.map(item => (
         <Link key={item.href} to={item.href} aria-current={active(item) ? 'page' : undefined}
           className="mobile-nav-item">
-          <item.icon className="size-5" aria-hidden="true" />
+          <span className="mobile-nav-icon"><item.icon className="size-5" aria-hidden="true" /></span>
           <span>{item.label === 'Overview' ? 'Home' : item.label}</span>
         </Link>
       ))}
       <button type="button" className="mobile-nav-item" aria-expanded={open} aria-haspopup="dialog" data-active={secondary.some(active) || undefined}
         aria-label="More navigation" onClick={() => setOpen(true)}>
-        <Menu className="size-5" aria-hidden="true" /><span>More</span>
+        <span className="mobile-nav-icon"><Menu className="size-5" aria-hidden="true" /></span><span>More</span>
       </button>
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent side="bottom" className="mobile-action-sheet">
@@ -245,7 +245,7 @@ function BreadcrumbTitle() {
   const section = location.pathname.startsWith('/admin/settings/')
     ? 'Settings'
     : active?.label || 'Workspace';
-  return <span className="truncate text-sm font-medium">{section}</span>;
+  return <span className="mobile-breadcrumb truncate text-sm font-medium">{section}</span>;
 }
 
 function ThemeToggle() {
@@ -289,7 +289,7 @@ export function AppShell({ role, children }: { role: Exclude<Role, null>; childr
           <ThemeToggle />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="gap-2 px-2">
+              <Button variant="ghost" aria-label="Account menu" className="mobile-account-trigger gap-2 px-2">
                 <Avatar className="size-7">
                   <AvatarFallback className="text-xs">
                     {state?.identity?.username?.slice(0, 2).toUpperCase() || 'MW'}
