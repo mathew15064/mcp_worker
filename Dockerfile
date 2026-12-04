@@ -44,7 +44,7 @@ RUN cd worker-go && go mod download
 COPY worker-go/ ./worker-go/
 COPY scripts/build-worker-go.sh ./scripts/build-worker-go.sh
 ARG MCP_WORKER_GIT_SHA=unknown
-ARG MCP_WORKER_WORKER_VERSION=2.3.4
+ARG MCP_WORKER_WORKER_VERSION=2.4.0
 RUN chmod +x ./scripts/build-worker-go.sh && VERSION="$MCP_WORKER_WORKER_VERSION" COMMIT="$MCP_WORKER_GIT_SHA" ./scripts/build-worker-go.sh --runtime-only
 # Optional immutable, unsigned development bundle, isolated from signed routes.
 ARG MCP_WORKER_BUILD_DEV_BUNDLE=0

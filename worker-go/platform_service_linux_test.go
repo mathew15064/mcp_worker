@@ -69,3 +69,35 @@ func TestServiceSubcommandArgumentParsing(t *testing.T) {
 		t.Fatal("service command must reject unexpected positional arguments")
 	}
 }
+
+func TestCanonicalServiceStopAndDisable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("MCP_WORKER_WORKER_HOME", home)
+	if err := os.WriteFile(filepath.Join(home, "service-mode"), []byte("systemd:mcp_worker.service\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	calls := filepath.Join(binDir, "calls")
+	t.Setenv("TEST_SERVICE_CALLS", calls)
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TEST_SERVICE_CALLS\"\n"
+	for _, name := range []string{"systemctl", "sudo"} {
+		content := script
+		if name == "sudo" {
+			content = "#!/bin/sh\nshift\nexec \"$@\"\n"
+		}
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte(content), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := stopManagedWorker(cliOptions{"disable": "true"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "stop mcp_worker.service\ndisable mcp_worker.service\n" {
+		t.Fatalf("Unexpected calls: %s", data)
+	}
+}

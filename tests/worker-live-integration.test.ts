@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -522,14 +523,166 @@ void test(
       'LIFECYCLE PASS: pending public installer cannot mutate live identity, config or binary',
     );
 
-    const uninstallResult = await runCommand(cliPath, ['uninstall'], {
-      cwd: workRoot,
-      env: cliEnv,
+    const stopLegacy = await runCommand(cliPath, ['stop'], { cwd: workRoot, env: cliEnv });
+    assert.equal(stopLegacy.status, 0, stopLegacy.stdout + stopLegacy.stderr);
+    await waitFor(() => !workerBroker.isOnline(worker.id));
+    const migrateBinary = path.resolve(__dirname, '../worker/bin/worker_mcp-linux-amd64');
+    const migrateDigest = crypto.createHash('sha256').update(fs.readFileSync(migrateBinary)).digest('hex');
+    const migrateEnv = { ...cliEnv, MCP_WORKER_WORKER_HOME: '' };
+    const migrationCheck = await runCommand(migrateBinary, ['migrate', '--check'], { cwd: workRoot, env: migrateEnv });
+    assert.equal(migrationCheck.status, 0, migrationCheck.stdout + migrationCheck.stderr);
+    const migrated = await runCommand(migrateBinary, ['migrate', '--sha256', migrateDigest, '--yes'], { cwd: workRoot, env: migrateEnv });
+    assert.equal(migrated.status, 0, migrated.stdout + migrated.stderr);
+    const migratedHome = path.join(userHome, '.mcp_worker');
+    const migratedCli = path.join(userHome, '.local', 'bin', 'mcp_worker');
+    t.after(() => {
+      if (fs.existsSync(migratedCli))
+        spawnSync(migratedCli, ['stop'], { cwd: workRoot, env: migrateEnv });
     });
-    assert.equal(uninstallResult.status, 0, `${uninstallResult.stdout}${uninstallResult.stderr}`);
-    assert.match(uninstallResult.stdout, /uninstalled local_state=removed installation=removed/);
     assert.equal(fs.existsSync(workerHome), false);
+    assert.deepEqual(fs.readFileSync(path.join(migratedHome, 'state.json')), identityBefore);
+    assert.deepEqual(fs.readFileSync(path.join(migratedHome, 'config.json')), configBefore);
     assert.equal(fs.existsSync(path.join(userHome, '.local', 'share', 'worker_mcp')), false);
+    const migratedStart = await runCommand(migratedCli, ['start'], { cwd: workRoot, env: migrateEnv });
+    assert.equal(migratedStart.status, 0, migratedStart.stdout + migratedStart.stderr);
+    await waitFor(async () => {
+      const row = await workerRepo.findWorkerByName('Live Worker');
+      return row?.id === worker.id && row.status === 'online' && workerBroker.isOnline(worker.id);
+    });
+    const migrationProbe = await call('workspace_exec', { worker: worker.id, cwd: workRoot, command: 'printf migrated-worker-ok' });
+    assert.equal(migrationProbe.stdout, 'migrated-worker-ok');
+    console.log('MIGRATION LIVE PASS: offline unsigned legacy migration preserved identity and reconnected');
+    const uninstallResult = await runCommand(migratedCli, ['uninstall', '--yes'], { cwd: workRoot, env: migrateEnv });
+    assert.equal(uninstallResult.status, 0, uninstallResult.stdout + uninstallResult.stderr);
+    assert.equal(fs.existsSync(migratedHome), false);
+    assert.equal(fs.existsSync(migratedCli), false);
     assert.equal(fs.existsSync(cliPath), false);
+    await waitFor(() => !workerBroker.isOnline(worker.id));
+
+    // Switch the isolated broker to a real TLS listener while keeping the
+    // original HTTP test client and disposable database for assertions.
+    // Trust only the locally generated fixture certificate in the Go child.
+    const certPath = path.join(dir, 'worker-test.crt');
+    const keyPath = path.join(dir, 'worker-test.key');
+    const certResult = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+      '-days', '1', '-keyout', keyPath, '-out', certPath, '-subj', '/CN=localhost',
+      '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1'], { encoding: 'utf8', timeout: 15000 });
+    assert.equal(certResult.status, 0, 'Test TLS certificate generation failed');
+    workerBroker.close();
+    const tlsServer = https.createServer({ key: fs.readFileSync(keyPath), cert: fs.readFileSync(certPath) }, app);
+    workerBroker.attach(tlsServer);
+    await new Promise<void>(resolve => tlsServer.listen(0, '127.0.0.1', resolve));
+    const tlsBase = `https://127.0.0.1:${(tlsServer.address() as AddressInfo).port}`;
+    t.after(async () => {
+      workerBroker.close();
+      await new Promise<void>(resolve => tlsServer.close(() => resolve()));
+    });
+
+    // Exercise the new Dev installer through real HTTPS enrollment and WSS.
+    const canonicalHome = path.join(dir, 'canonical-user');
+    fs.mkdirSync(canonicalHome, { mode: 0o700 });
+    const canonicalState = path.join(canonicalHome, '.mcp_worker');
+    const canonicalCli = path.join(canonicalHome, '.local', 'bin', 'mcp_worker');
+    const canonicalEnv = {
+      ...cliEnv,
+      HOME: canonicalHome,
+      SSL_CERT_FILE: certPath,
+      MCP_WORKER_WORKER_HOME: '',
+      MCP_WORKER_WORKER_INSTALL_ROOT: '',
+      MCP_WORKER_WORKER_BIN_DIR: '',
+      PATH: path.join(canonicalHome, '.local', 'bin') + ':' + process.env.PATH,
+    };
+    const downloaded = path.resolve(__dirname, '../worker/bin/worker_mcp-linux-amd64');
+    const checksum = crypto.createHash('sha256').update(fs.readFileSync(downloaded)).digest('hex');
+    const installArgs = ['install', '--sha256', checksum];
+    const runNew = async (args: string[], executable = canonicalCli, expectSuccess = true) => {
+      const result = await runCommand(executable, args, { cwd: workRoot, env: canonicalEnv });
+      assert.equal(result.status === 0, expectSuccess, result.stdout + result.stderr);
+      return result;
+    };
+    t.after(() => {
+      if (fs.existsSync(canonicalCli))
+        spawnSync(canonicalCli, ['stop'], { cwd: workRoot, env: canonicalEnv });
+    });
+    await runNew(installArgs, downloaded);
+    const newEnrollment = await submit('/admin/workers/enrollment', {
+      _csrf: csrf(await getPage('/admin/workers')), ttl_seconds: '600',
+    });
+    assert.equal(newEnrollment.status, 302);
+    const newToken = (await getPage('/admin/workers')).match(/br_enroll_[A-Za-z0-9_-]+/)?.[0];
+    assert.ok(newToken);
+    const enrolled = await runNew(['login', '--server', tlsBase, '--token', newToken,
+      '--roots', workRoot, '--name', 'Canonical Dev Worker', '--profile', 'Canonical Dev Profile',
+      '--allow-shell']);
+    assert.match(enrolled.stdout, /connected profile=Canonical Dev Profile/);
+    const canonicalWorker = await waitFor(async () => {
+      const row = await workerRepo.findWorkerByName('Canonical Dev Worker');
+      return row?.status === 'online' && workerBroker.isOnline(row.id) ? row : null;
+    });
+    const canonicalId = canonicalWorker.id;
+    const identityFile = path.join(canonicalState, 'state.json');
+    const configFile = path.join(canonicalState, 'config.json');
+    const identity = fs.readFileSync(identityFile);
+    const configuration = fs.readFileSync(configFile);
+    assert.equal(JSON.parse(identity.toString()).worker_id, canonicalId);
+
+    async function assertRoundTrip() {
+      await waitFor(async () => {
+        const row = await workerRepo.findWorkerByName('Canonical Dev Worker');
+        const report = workerBroker.runtimeReport(canonicalId);
+        return row?.id === canonicalId && row.status === 'online' &&
+          workerBroker.isOnline(canonicalId) && report?.version === '2.4.0' && report.commit;
+      });
+      const nonce = crypto.randomBytes(12).toString('hex');
+      const result = await call('workspace_exec', {
+        worker: canonicalId, cwd: workRoot, command: 'printf %s ' + nonce,
+      });
+      assert.equal(result.exit_code, 0);
+      assert.equal(result.stdout, nonce);
+      assert.deepEqual(fs.readFileSync(identityFile), identity);
+    }
+    await assertRoundTrip();
+    console.log('CANONICAL WSS PASS: verified TLS enrollment, Server Online, heartbeat and MCP nonce round trip');
+    const pidBeforeCheck = fs.readFileSync(path.join(canonicalState, 'worker.pid'), 'utf8');
+    const receiptBeforeCheck = JSON.parse(fs.readFileSync(path.join(canonicalState, 'connection-receipt.json'), 'utf8'));
+    const connectionCheck = await runNew(['connection', 'test']);
+    assert.match(connectionCheck.stdout, /connection: VERIFIED/);
+    assert.ok(connectionCheck.stdout.includes(canonicalId));
+    const receiptAfterCheck = JSON.parse(fs.readFileSync(path.join(canonicalState, 'connection-receipt.json'), 'utf8'));
+    assert.ok(Date.parse(receiptAfterCheck.received_at) > Date.parse(receiptBeforeCheck.received_at));
+    assert.equal(fs.readFileSync(path.join(canonicalState, 'worker.pid'), 'utf8'), pidBeforeCheck);
+    await assertRoundTrip();
+    console.log('CANONICAL LIVE PASS: connection test observes fresh Server ACK without replacing live socket');
+
+
+    await runNew(['stop']);
+    await waitFor(() => !workerBroker.isOnline(canonicalId));
+    assert.match((await runNew(['connection', 'test'], canonicalCli, false)).stderr, /WORKER_NOT_RUNNING/);
+    // An unreachable endpoint must not produce a false CONNECTED result.
+    const badConfig = { ...JSON.parse(configuration.toString()), server_url: 'https://127.0.0.1:1' };
+    fs.writeFileSync(configFile, JSON.stringify(badConfig), { mode: 0o600 });
+    const failed = await runNew(['start'], canonicalCli, false);
+    assert.match(failed.stderr, /WORKER_(CONNECT_TIMEOUT|START_FAILED)/);
+    assert.equal(workerBroker.isOnline(canonicalId), false);
+    fs.writeFileSync(configFile, configuration, { mode: 0o600 });
+    await runNew(['start']);
+    await assertRoundTrip();
+    await runNew(['restart']);
+    await assertRoundTrip();
+    console.log('CANONICAL LIVE PASS: bad endpoint rejected, restore and restart reconnect same identity');
+
+    await runNew(['uninstall', '--yes', '--keep-config']);
+    await waitFor(() => !workerBroker.isOnline(canonicalId));
+    assert.deepEqual(fs.readFileSync(identityFile), identity);
+    assert.deepEqual(fs.readFileSync(configFile), configuration);
+    assert.equal(fs.existsSync(canonicalCli), false);
+    await runNew(installArgs, downloaded);
+    await runNew(['start']);
+    await assertRoundTrip();
+    await runNew(['uninstall', '--yes']);
+    await waitFor(() => !workerBroker.isOnline(canonicalId));
+    assert.equal(fs.existsSync(canonicalState), false);
+    assert.equal(fs.existsSync(canonicalCli), false);
+    console.log('CANONICAL LIVE PASS: uninstall, reinstall retained identity, reconnect and full local removal');
   },
 );

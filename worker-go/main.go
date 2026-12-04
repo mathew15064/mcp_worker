@@ -110,7 +110,12 @@ func workerHome() string {
 		}
 	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".worker_mcp")
+	// Keep existing enrollment state in place; new installations use the canonical name.
+	legacy := filepath.Join(home, ".worker_mcp")
+	if _, err := os.Lstat(legacy); !os.IsNotExist(err) {
+		return legacy
+	}
+	return filepath.Join(home, ".mcp_worker")
 }
 func configPath() string        { return filepath.Join(workerHome(), "config.json") }
 func statePath() string         { return filepath.Join(workerHome(), "state.json") }
@@ -118,7 +123,19 @@ func pidPath() string           { return filepath.Join(workerHome(), "worker.pid
 func logPath() string           { return filepath.Join(workerHome(), "worker.log") }
 func defaultServerPath() string { return filepath.Join(workerHome(), "default-server") }
 func serviceModePath() string   { return filepath.Join(workerHome(), "service-mode") }
-func serviceManaged() bool      { return readText(serviceModePath()) == "systemd" }
+func serviceManaged() bool {
+	return serviceUnitName() != ""
+}
+func serviceUnitName() string {
+	switch readText(serviceModePath()) {
+	case "systemd":
+		return "worker_mcp.service"
+	case "systemd:mcp_worker.service":
+		return "mcp_worker.service"
+	default:
+		return ""
+	}
+}
 
 func ensureWorkerHome() error {
 	if err := os.MkdirAll(workerHome(), 0700); err != nil {
@@ -181,30 +198,34 @@ func parseArgs(args []string) (string, cliOptions, error) {
 		return "help", cliOptions{}, nil
 	}
 	command := args[0]
-	// The service subcommand is the only CLI command accepting a positional action.
+	// Service and connection commands accept one positional action.
 	// Keep every other command's strict argument validation unchanged.
 	serviceAction := ""
-	if command == "service" && len(args) > 1 && !strings.HasPrefix(args[1], "--") {
+	if (command == "service" || command == "connection") && len(args) > 1 && !strings.HasPrefix(args[1], "--") {
 		serviceAction = args[1]
 		args = append([]string{args[0]}, args[2:]...)
 	}
 	if strings.HasPrefix(command, "-") {
-		return "", nil, fail("CLI_COMMAND_UNKNOWN", fmt.Sprintf("Unknown command '%s'. Run worker_mcp help.", command))
+		return "", nil, fail("CLI_COMMAND_UNKNOWN", fmt.Sprintf("Unknown command '%s'. Run mcp_worker help.", command))
 	}
-	if command == "service" && len(args) != 1 {
-		return "", nil, fail("CLI_ARGUMENT_INVALID", "Service requires one action: status, start, stop, restart or logs.")
+	if (command == "service" || command == "connection") && len(args) != 1 {
+		return "", nil, fail("CLI_ARGUMENT_INVALID", "Service and connection require exactly one action.")
 	}
 	options := cliOptions{}
-	if command == "service" {
+	if command == "service" || command == "connection" {
 		options["action"] = serviceAction
 	}
-	flags := map[string]bool{"allow-shell": true, "no-start": true, "insecure-http": true}
+	flags := map[string]bool{"allow-shell": true, "no-start": true, "insecure-http": true,
+		"systemd": true, "keep-config": true, "yes": true, "disable": true, "check": true}
 	for i := 1; i < len(args); i++ {
 		arg := args[i]
 		if !strings.HasPrefix(arg, "--") {
 			return "", nil, fail("CLI_ARGUMENT_INVALID", fmt.Sprintf("Unexpected argument '%s'.", arg))
 		}
 		key := strings.TrimPrefix(arg, "--")
+		if key == "action" {
+			return "", nil, fail("CLI_ARGUMENT_INVALID", "Action must be a positional argument.")
+		}
 		if flags[key] {
 			options[key] = "true"
 			continue
@@ -441,13 +462,13 @@ func tailLog(maxBytes int64) string {
 	return string(result)
 }
 
-func waitForConnected(pid int, timeout time.Duration) error {
+func waitForConnected(pid int, since time.Time, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if !processAlive(pid) {
 			return fail("WORKER_START_FAILED", "Worker exited during startup.\n"+tailLog(12*1024))
 		}
-		if strings.Contains(tailLog(12*1024), fmt.Sprintf("[WORKER] connected pid=%d worker_id=", pid)) {
+		if _, err := readCurrentReceipt(pid, since); err == nil {
 			return nil
 		}
 		time.Sleep(150 * time.Millisecond)
@@ -470,8 +491,7 @@ func startDetached(wait bool) (int, error) {
 		return 0, fail("WORKER_NOT_LOGGED_IN", "Run worker_mcp login first.")
 	}
 	if pid := clearStalePID(); pid != 0 {
-		fmt.Printf("[worker_mcp] already running pid=%d profile=%s\n", pid, cfg.ProfileName)
-		return pid, nil
+		return pid, connectionTest(cliOptions{"action": "test"})
 	}
 	if err := ensureWorkerHome(); err != nil {
 		return 0, err
@@ -493,31 +513,51 @@ func startDetached(wait bool) (int, error) {
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	configureDetachedProcess(cmd)
+	startedAt := time.Now()
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
 		return 0, err
 	}
 	pid := cmd.Process.Pid
-	_ = cmd.Process.Release()
 	_ = logFile.Close()
+	// Keep the actual child handle until startup is confirmed. On failure,
+	// reap it before removing the PID so a corrected config can start at once.
+	abortStartup := func(cause error) (int, error) {
+		done := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(done) }()
+		_ = terminateProcess(cmd.Process, false)
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			_ = terminateProcess(cmd.Process, true)
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				return 0, fail("WORKER_STOP_FAILED", "Startup failed and the child has not exited; inspect the Worker before retrying.")
+			}
+		}
+		if readText(pidPath()) == strconv.Itoa(pid) {
+			_ = os.Remove(pidPath())
+		}
+		return 0, cause
+	}
 	if err := os.WriteFile(pidPath(), []byte(fmt.Sprintf("%d\n", pid)), 0600); err != nil {
-		return 0, err
+		return abortStartup(err)
 	}
 	if wait {
-		if err := waitForConnected(pid, 8*time.Second); err != nil {
-			_ = terminatePID(pid, false)
-			_ = os.Remove(pidPath())
-			return 0, err
+		if err := waitForConnected(pid, startedAt, 12*time.Second); err != nil {
+			return abortStartup(err)
 		}
 	}
-	fmt.Printf("[worker_mcp] connected profile=%s pid=%d\n", cfg.ProfileName, pid)
+	_ = cmd.Process.Release()
+	fmt.Printf("[mcp_worker] connected profile=%s pid=%d\n", cfg.ProfileName, pid)
 	return pid, nil
 }
 
 func stopWorker() error {
 	pid := clearStalePID()
 	if pid == 0 {
-		fmt.Println("[worker_mcp] not running")
+		fmt.Println("[mcp_worker] not running")
 		return nil
 	}
 	_ = terminatePID(pid, false)
@@ -529,7 +569,7 @@ func stopWorker() error {
 		_ = terminatePID(pid, true)
 	}
 	_ = os.Remove(pidPath())
-	fmt.Printf("[worker_mcp] stopped pid=%d\n", pid)
+	fmt.Printf("[mcp_worker] stopped pid=%d\n", pid)
 	return nil
 }
 
@@ -642,11 +682,11 @@ func login(options cliOptions) error {
 	if err := writeJSONAtomic(statePath(), &state); err != nil {
 		return err
 	}
-	fmt.Printf("[worker_mcp] enrolled worker=%s id=%s\n", state.Name, state.WorkerID)
-	fmt.Printf("[worker_mcp] execution profile=%s roots=%s\n", cfg.ProfileName, strings.Join(roots, ","))
-	fmt.Printf("[worker_mcp] shell execution=%s\n", map[bool]string{true: "ENABLED", false: "disabled"}[allowShell])
+	fmt.Printf("[mcp_worker] enrolled worker=%s id=%s\n", state.Name, state.WorkerID)
+	fmt.Printf("[mcp_worker] execution profile=%s roots=%s\n", cfg.ProfileName, strings.Join(roots, ","))
+	fmt.Printf("[mcp_worker] shell execution=%s\n", map[bool]string{true: "ENABLED", false: "disabled"}[allowShell])
 	if options["no-start"] == "true" {
-		fmt.Println("[worker_mcp] enrollment complete; run worker_mcp start to connect.")
+		fmt.Println("[mcp_worker] enrollment complete; run worker_mcp start to connect.")
 		return nil
 	}
 	if serviceManaged() {
@@ -677,6 +717,7 @@ func printStatus() error {
 		status = "RUNNING"
 	}
 	fmt.Println("status:", status)
+	fmt.Println("connection: run mcp_worker connection test for a fresh Server acknowledgement")
 	fmt.Println("worker_id:", state.WorkerID)
 	fmt.Println("worker_name:", state.Name)
 	fmt.Println("profile:", cfg.ProfileName)
@@ -694,7 +735,7 @@ func printStatus() error {
 	fmt.Printf("runtime: go %s (%s/%s)\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
 	fmt.Printf("worker_version: %s commit=%s\n", version, commit)
 	if serviceManaged() {
-		fmt.Println("service: worker_mcp.service")
+		fmt.Println("service:", serviceUnitName())
 	}
 	fmt.Println("workload_isolation:", platformWorkloadIsolationStatus())
 	return nil
@@ -704,17 +745,21 @@ func printHelp() {
 	fmt.Printf(`mcp_worker System Task Daemon %s (standalone Go runtime)
 
 Usage:
-  worker_mcp login [options]
-  worker_mcp start
-  worker_mcp stop
-  worker_mcp restart
-  worker_mcp status
-  worker_mcp logs
-  worker_mcp run
-  worker_mcp service <status|start|stop|restart|logs>
-  worker_mcp uninstall
-  worker_mcp update --version X.Y.Z --commit FULL_SHA --manifest-sha256 FULL_SHA256
-  worker_mcp version
+  mcp_worker login [options]
+  mcp_worker start
+  mcp_worker stop [--disable]
+  mcp_worker restart
+  mcp_worker status
+  mcp_worker connection test
+  mcp_worker logs
+  mcp_worker run
+  mcp_worker service <status|start|stop|restart|logs>
+  mcp_worker install --sha256 SHA256 [--systemd]
+  mcp_worker migrate --check
+  mcp_worker migrate --sha256 SHA256 --yes
+  mcp_worker uninstall [--yes] [--keep-config]
+  mcp_worker update --version X.Y.Z --commit FULL_SHA --manifest-sha256 FULL_SHA256
+  mcp_worker version
 
 Login options:
   --server <url>       mcp_worker base URL (installer provides a default)
@@ -1625,8 +1670,8 @@ func (a *Agent) executeOperationContext(ctx context.Context, operation string, p
 	case "worker.update_check":
 		return workerUpdateCheck(a.cfg, p)
 	case "worker.self_uninstall":
-		if serviceManaged() {
-			return nil, fail("WORKER_SERVICE_MANAGED", "Remote uninstall is refused while worker_mcp.service manages this Worker.")
+		if serviceManaged() || !pathAbsent(filepath.Join(workerHome(), devInstallMarker)) {
+			return nil, fail("WORKER_SERVICE_MANAGED", "Use local mcp_worker uninstall for service-managed or local Dev installations.")
 		}
 		if payloadString(p, "confirm") != "REMOVE_THIS_WORKER" {
 			return nil, fail("WORKER_UNINSTALL_CONFIRMATION_REQUIRED", "Remote uninstall requires the fixed REMOVE_THIS_WORKER confirmation.")
@@ -2123,13 +2168,16 @@ func (a *Agent) connectOnce() (bool, error) {
 		return false, err
 	}
 	ws.SetReadLimit(maxPayloadBytes)
+	_ = os.Remove(connectionReceiptPath())
+	defer os.Remove(connectionReceiptPath())
 	connectionContext, cancelJobs := context.WithCancel(context.Background())
 	defer cancelJobs()
 	socket := &safeSocket{ws: ws}
 	a.activeMu.Lock()
 	a.active = ws
 	a.activeMu.Unlock()
-	fmt.Fprintf(a.logOutput(), "[WORKER] connected pid=%d worker_id=%s server=%s runtime=go version=%s platform=%s/%s\n", os.Getpid(), a.state.WorkerID, a.cfg.ServerURL, version, runtime.GOOS, runtime.GOARCH)
+	// The HTTP upgrade alone is not proof that the broker registered this Worker.
+	confirmed := false
 	_ = socket.sendJSON(runtimeHeartbeat())
 	heartbeatDone := make(chan struct{})
 	resourceGuardDone := make(chan struct{})
@@ -2161,6 +2209,20 @@ func (a *Agent) connectOnce() (bool, error) {
 			continue
 		}
 		switch payloadString(msg, "type") {
+		case "connected":
+			if payloadString(msg, "worker_id") != a.state.WorkerID {
+				connectionError = fail("WORKER_CONNECT_ID_MISMATCH", "Server acknowledged a different Worker identity.")
+				_ = ws.Close()
+				continue
+			}
+			if !confirmed {
+				confirmed = true
+				fmt.Fprintf(a.logOutput(), "[WORKER] connected pid=%d worker_id=%s server=%s runtime=go version=%s platform=%s/%s\n", os.Getpid(), a.state.WorkerID, a.cfg.ServerURL, version, runtime.GOOS, runtime.GOARCH)
+			}
+		case "heartbeat_ack":
+			if confirmed {
+				a.recordConnectionReceipt(payloadString(msg, "server_time"))
+			}
 		case "job":
 			if a.jobCount.Add(1) > 32 {
 				a.jobCount.Add(-1)
@@ -2197,10 +2259,18 @@ func (a *Agent) run() error {
 	fmt.Fprintf(a.logOutput(), "[WORKER] starting name=%s roots=%s shell=%s runtime=go version=%s\n", a.state.Name, strings.Join(a.roots, ","), map[bool]string{true: "enabled", false: "disabled"}[a.cfg.AllowShell], version)
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, platformShutdownSignals()...)
+	defer signal.Stop(signals)
+	done := make(chan struct{})
+	defer close(done)
+	shutdownComplete := make(chan struct{})
 	go func() {
-		sig := <-signals
-		fmt.Fprintf(a.logOutput(), "[WORKER] shutdown %s\n", sig.String())
-		a.shutdown()
+		select {
+		case sig := <-signals:
+			fmt.Fprintf(a.logOutput(), "[WORKER] shutdown %s\n", sig.String())
+			a.shutdown()
+			close(shutdownComplete)
+		case <-done:
+		}
 	}()
 	attempt := 0
 	for !a.shutting.Load() {
@@ -2220,7 +2290,11 @@ func (a *Agent) run() error {
 		}
 		delay := time.Second*time.Duration(1<<power) + time.Duration(time.Now().UnixNano()%500)*time.Millisecond
 		fmt.Fprintf(a.logOutput(), "[WORKER] disconnected; reconnecting in %s\n", delay.Round(time.Millisecond))
-		time.Sleep(delay)
+		select {
+		case <-shutdownComplete:
+			return nil
+		case <-time.After(delay):
+		}
 	}
 	return nil
 }
@@ -2259,18 +2333,18 @@ func uninstallLocal() error {
 	if serviceManaged() {
 		return fail("WORKER_SERVICE_MANAGED", "worker_mcp is managed by worker_mcp.service; service-managed uninstall requires an explicit administrative service removal flow.")
 	}
-	if err := stopWorker(); err != nil {
-		return err
-	}
 	plan, err := buildCleanupPlan()
 	if err != nil {
+		return err
+	}
+	if err := stopWorker(); err != nil {
 		return err
 	}
 	result, err := applyCleanupPlan(plan)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("[worker_mcp] uninstalled local_state=%s installation=%s\n", boolWord(result["local_state_removed"]), boolWord(result["installation_removed"]))
+	fmt.Printf("[mcp_worker] uninstalled local_state=%s installation=%s\n", boolWord(result["local_state_removed"]), boolWord(result["installation_removed"]))
 	return nil
 }
 func boolWord(v any) string {
@@ -2339,7 +2413,7 @@ func runForeground(detached bool) (runErr error) {
 func main() {
 	command, options, err := parseArgs(os.Args[1:])
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[worker_mcp] %s: %s\n", errorCode(err), err.Error())
+		fmt.Fprintf(os.Stderr, "[mcp_worker] %s: %s\n", errorCode(err), err.Error())
 		os.Exit(1)
 	}
 	switch command {
@@ -2358,8 +2432,15 @@ func main() {
 			_, err = startDetached(true)
 		}
 	case "stop":
+		if err = validateLifecycleOptions(options, "disable"); err != nil {
+			break
+		}
+		if options["disable"] == "true" && !serviceManaged() {
+			err = fail("CLI_ARGUMENT_INVALID", "--disable requires a managed service.")
+			break
+		}
 		if serviceManaged() {
-			err = fail("WORKER_SERVICE_MANAGED", "worker_mcp is managed by worker_mcp.service; manual stop is refused to prevent accidental shutdown.")
+			err = stopManagedWorker(options)
 		} else {
 			err = stopWorker()
 		}
@@ -2375,6 +2456,8 @@ func main() {
 		}
 	case "status":
 		err = printStatus()
+	case "connection":
+		err = connectionTest(options)
 	case "service":
 		err = platformManageService(options["action"])
 	case "logs":
@@ -2384,13 +2467,17 @@ func main() {
 		err = runForeground(command == "__agent")
 	case "update":
 		err = updateSignedRelease(options)
+	case "install":
+		err = installLocalDev(options)
+	case "migrate":
+		err = migrateLocalDev(options)
 	case "uninstall":
-		err = uninstallLocal()
+		err = uninstallCommand(options)
 	default:
-		err = fail("CLI_COMMAND_UNKNOWN", fmt.Sprintf("Unknown command '%s'. Run worker_mcp help.", command))
+		err = fail("CLI_COMMAND_UNKNOWN", fmt.Sprintf("Unknown command '%s'. Run mcp_worker help.", command))
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[worker_mcp] %s: %s\n", errorCode(err), err.Error())
+		fmt.Fprintf(os.Stderr, "[mcp_worker] %s: %s\n", errorCode(err), err.Error())
 		os.Exit(1)
 	}
 }

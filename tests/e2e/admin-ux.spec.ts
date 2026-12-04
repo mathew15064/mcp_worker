@@ -753,7 +753,7 @@ test('Mobile Dev install presents the correct authenticated form without reveali
     const response = await route.fetch()
     const body = await response.json()
     if (body.data?.release) {
-      body.data.devWorker = { available: true, code: 'DEV_UNSIGNED', version: '2.3.4', commit,
+      body.data.devWorker = { available: true, code: 'DEV_UNSIGNED', version: '2.4.0', commit,
         manifestSha256: digest, origin: 'https://mcp.locallhost.shop',
         artifacts: [{file:'worker_mcp-linux-amd64',sha256:digest}] }
     }
@@ -766,6 +766,8 @@ test('Mobile Dev install presents the correct authenticated form without reveali
   await expect(dev.getByRole('button', { name: 'Download Dev Worker' })).toBeVisible()
   await expect(dev.getByRole('button', { name: 'Copy verification' })).toBeVisible()
   await expect(dev.getByRole('button', { name: 'Copy Dev login' })).toBeVisible()
+  await expect(dev.locator('pre').nth(0)).toContainText('install --sha256 ' + digest)
+  await expect(dev.locator('pre').nth(1)).toContainText('"$HOME/.local/bin/mcp_worker" login')
   expect((await measureOverflow(page)).scroll).toBeLessThanOrEqual(321)
 })
 

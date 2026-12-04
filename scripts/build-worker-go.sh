@@ -3,7 +3,7 @@ set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 GO_BIN="${GO_BIN:-go}"
-VERSION="${VERSION:-2.3.4}"
+VERSION="${VERSION:-2.4.0}"
 COMMIT="${COMMIT:-$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || printf unknown)}"
 OUT="$ROOT/worker/bin"
 case "${1:-}" in ''|--runtime-only) ;; *) echo 'Usage: build-worker-go.sh [--runtime-only]' >&2; exit 2 ;; esac

@@ -285,13 +285,13 @@ async function main() {
     const unsafeManualUpdate = await run(['sh', installer]);
     assert.notEqual(unsafeManualUpdate.code, 0, 'Manual installer changed a systemd-managed runtime');
     assert.match(unsafeManualUpdate.err + unsafeManualUpdate.out, /managed service detected/i);
-    const unsafeManagedUninstall = await run([current, 'uninstall']);
+    const unsafeManagedUninstall = await run([current, 'uninstall', '--yes']);
     assert.notEqual(unsafeManagedUninstall.code, 0, 'Native uninstall removed a managed service');
     assert.equal(fingerprint(fs.readFileSync(current)), fingerprint(binaryB));
     fs.unlinkSync(serviceMode);
     console.log('PASS systemd-managed identity rejects manual update and uninstall');
 
-    requireSuccess(await run([current, 'uninstall']), 'native worker uninstall');
+    requireSuccess(await run([current, 'uninstall', '--yes']), 'native worker uninstall');
     assert.ok(!fs.existsSync(install), 'Installer-managed binaries not removed');
     assert.ok(!fs.existsSync(state), 'Worker state not removed');
     assert.ok(!fs.existsSync(path.join(bin, 'worker_mcp')), 'CLI symlink not removed');

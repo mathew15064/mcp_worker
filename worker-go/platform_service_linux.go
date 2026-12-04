@@ -11,18 +11,25 @@ import (
 )
 
 func platformStartManagedService() error {
+	if pid := clearStalePID(); pid != 0 {
+		return connectionTest(cliOptions{"action": "test"})
+	}
+	startedAt := time.Now()
 	if err := serviceSystemctl("start"); err != nil {
 		return err
 	}
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		if pid := clearStalePID(); pid != 0 {
-			fmt.Printf("[worker_mcp] service started pid=%d\n", pid)
+			if err := waitForConnected(pid, startedAt, 12*time.Second); err != nil {
+				return err
+			}
+			fmt.Printf("[mcp_worker] service connected pid=%d\n", pid)
 			return nil
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
-	return fail("WORKER_SERVICE_START_FAILED", "worker_mcp.service started but Worker PID was not observed within 8 seconds.")
+	return fail("WORKER_SERVICE_START_FAILED", "Managed service started but Worker PID was not observed within 8 seconds.")
 }
 
 func platformRestartManagedService() error {
@@ -30,6 +37,7 @@ func platformRestartManagedService() error {
 	if oldPID == 0 {
 		return platformStartManagedService()
 	}
+	startedAt := time.Now()
 	if err := serviceSystemctl("restart"); err != nil {
 		return err
 	}
@@ -37,12 +45,15 @@ func platformRestartManagedService() error {
 	for time.Now().Before(deadline) {
 		pid := clearStalePID()
 		if pid != 0 && pid != oldPID {
-			fmt.Printf("[worker_mcp] service restarted old_pid=%d pid=%d\n", oldPID, pid)
+			if err := waitForConnected(pid, startedAt, 12*time.Second); err != nil {
+				return err
+			}
+			fmt.Printf("[mcp_worker] service reconnected old_pid=%d pid=%d\n", oldPID, pid)
 			return nil
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
-	return fail("WORKER_SERVICE_RESTART_FAILED", "worker_mcp.service did not restart with a new PID within 12 seconds.")
+	return fail("WORKER_SERVICE_RESTART_FAILED", "Managed service did not restart with a new PID within 12 seconds.")
 }
 
 // platformManageService deliberately operates only on installer-managed units.
@@ -57,10 +68,10 @@ func platformManageService(action string) error {
 		return platformStartManagedService()
 	case "restart":
 		return platformRestartManagedService()
-	case "stop":
-		return serviceSystemctl("stop")
+	case "stop", "disable":
+		return serviceSystemctl(action)
 	case "status":
-		cmd := exec.Command("systemctl", "show", "worker_mcp.service", "--property=ActiveState,SubState,MainPID,UnitFileState", "--no-pager")
+		cmd := exec.Command("systemctl", "show", serviceUnitName(), "--property=ActiveState,SubState,MainPID,UnitFileState", "--no-pager")
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			return fail("WORKER_SERVICE_STATUS_FAILED", strings.TrimSpace(string(output)))
@@ -68,7 +79,7 @@ func platformManageService(action string) error {
 		fmt.Print(string(output))
 		return nil
 	case "logs":
-		cmd := exec.Command("journalctl", "--unit=worker_mcp.service", "--lines=80", "--no-pager", "--output=short-iso")
+		cmd := exec.Command("journalctl", "--unit="+serviceUnitName(), "--lines=80", "--no-pager", "--output=short-iso")
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			return fail("WORKER_SERVICE_LOGS_FAILED", strings.TrimSpace(string(output)))
@@ -81,7 +92,11 @@ func platformManageService(action string) error {
 }
 
 func serviceSystemctl(action string) error {
-	args := []string{action, "worker_mcp.service"}
+	unit := serviceUnitName()
+	if unit == "" {
+		return fail("WORKER_SERVICE_NOT_INSTALLED", "No managed service is recorded.")
+	}
+	args := []string{action, unit}
 	var cmd *exec.Cmd
 	if os.Geteuid() == 0 {
 		cmd = exec.Command("systemctl", args...)
