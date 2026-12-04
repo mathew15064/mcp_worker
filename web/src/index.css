@@ -190,42 +190,70 @@ button:not(:disabled) { cursor: pointer; }
 /* Mobile visual system. Keep the desktop tokens and application behavior intact. */
 @media (max-width: 767px) {
   :root {
-    --background: #f4f6fa;
+    --background: #f5f5f5;
+    --foreground: #171717;
     --card: #ffffff;
-    --primary: #465acb;
+    --card-foreground: #171717;
+    --popover: #ffffff;
+    --popover-foreground: #171717;
+    --primary: #242424;
     --primary-foreground: #ffffff;
-    --secondary: #edf0f7;
-    --secondary-foreground: #263652;
-    --accent: #e8edff;
-    --accent-foreground: #3449b3;
-    --ring: #5368d9;
-    --mobile-accent-text: #374bb8;
-    --mobile-switch-on: #465acb;
-    --mobile-switch-off: #a7b1c3;
+    --secondary: #eeeeee;
+    --secondary-foreground: #262626;
+    --muted: #ededed;
+    --muted-foreground: #646464;
+    --accent: #e8e8e8;
+    --accent-foreground: #171717;
+    --border: #dddddd;
+    --input: #bdbdbd;
+    --ring: #666666;
+    --sidebar: #ffffff;
+    --sidebar-foreground: #171717;
+    --sidebar-primary: #242424;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #eeeeee;
+    --sidebar-accent-foreground: #171717;
+    --sidebar-border: #dddddd;
+    --sidebar-ring: #666666;
+    --mobile-accent-text: #262626;
+    --mobile-switch-on: #303030;
+    --mobile-switch-off: #949494;
     --mobile-switch-thumb: #ffffff;
+    --mobile-switch-thumb-on: #ffffff;
   }
   .dark {
-    --background: #0d111b;
-    --card: #151b28;
-    --popover: #1b2232;
-    --foreground: #f1f4fa;
-    --card-foreground: #f1f4fa;
-    --primary: #5266d8;
-    --primary-foreground: #ffffff;
-    --secondary: #242e42;
-    --secondary-foreground: #e3e9f7;
-    --muted: #202839;
-    --muted-foreground: #a4afc2;
-    --accent: #283551;
-    --accent-foreground: #c4d0ff;
-    --border: #2a3446;
-    --input: #3b475e;
-    --ring: #91a3fa;
-    --mobile-accent-text: #bac8ff;
-    --mobile-switch-on: #5266d8;
-    --mobile-switch-off: #3c485c;
-    --mobile-switch-thumb: #ffffff;
+    --background: #101010;
+    --card: #191919;
+    --popover: #222222;
+    --foreground: #ededed;
+    --card-foreground: #ededed;
+    --popover-foreground: #ededed;
+    --primary: #e2e2e2;
+    --primary-foreground: #171717;
+    --secondary: #2b2b2b;
+    --secondary-foreground: #e0e0e0;
+    --muted: #252525;
+    --muted-foreground: #aaaaaa;
+    --accent: #303030;
+    --accent-foreground: #ededed;
+    --border: #353535;
+    --input: #626262;
+    --ring: #b5b5b5;
+    --sidebar: #141414;
+    --sidebar-foreground: #ededed;
+    --sidebar-primary: #e2e2e2;
+    --sidebar-primary-foreground: #171717;
+    --sidebar-accent: #2b2b2b;
+    --sidebar-accent-foreground: #ededed;
+    --sidebar-border: #353535;
+    --sidebar-ring: #b5b5b5;
+    --mobile-accent-text: #e0e0e0;
+    --mobile-switch-on: #d4d4d4;
+    --mobile-switch-off: #626262;
+    --mobile-switch-thumb: #ededed;
+    --mobile-switch-thumb-on: #242424;
   }
+  ::selection { background: #80808066; }
   .mobile-header {
     min-height: calc(60px + env(safe-area-inset-top));
     padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
@@ -287,7 +315,7 @@ button:not(:disabled) { cursor: pointer; }
     width: 20px; height: 20px; background: var(--mobile-switch-thumb);
     box-shadow: 0 1px 3px #0003; transform: none; translate: 0;
   }
-  button[data-slot="switch"][data-state="checked"] [data-slot="switch-thumb"] { translate: 22px 0; }
+  button[data-slot="switch"][data-state="checked"] [data-slot="switch-thumb"] { translate: 22px 0; background: var(--mobile-switch-thumb-on); }
   .mobile-bottom-nav {
     padding: 6px max(8px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
     background: var(--card);

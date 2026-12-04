@@ -981,7 +981,16 @@ test('Mobile visual polish preserves touch targets and horizontal policy switche
       expect(heading!.x - main!.x).toBeGreaterThanOrEqual(15)
       expect((await create.boundingBox())!.height).toBeGreaterThanOrEqual(44)
       expect((await save.boundingBox())!.height).toBeGreaterThanOrEqual(44)
-      expect(await create.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe('rgb(248, 250, 252)')
+      const palette = await create.evaluate(el => {
+        const style = getComputedStyle(el)
+        const root = getComputedStyle(document.documentElement)
+        const names = ['--background','--card','--foreground','--primary','--secondary','--accent',
+          '--border','--muted-foreground','--sidebar','--mobile-switch-on','--mobile-switch-off']
+        return { button: style.backgroundColor, tokens: names.map(name => root.getPropertyValue(name).trim()) }
+      })
+      expect(palette.button).toBe(theme === 'dark' ? 'rgb(226, 226, 226)' : 'rgb(36, 36, 36)')
+      for (const token of palette.tokens) expect(token).toMatch(/^#(?:([a-f0-9])\1\1|([a-f0-9]{2})\2\2)$/i)
+      await expect.poll(() => toggle.evaluate(el => getComputedStyle(el, '::before').backgroundColor)).toBe(theme === 'dark' ? 'rgb(212, 212, 212)' : 'rgb(48, 48, 48)')
       expect(await create.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(await save.evaluate(el => getComputedStyle(el).backgroundColor))
       const active = page.getByRole('navigation', {name:'Mobile navigation'}).getByRole('link',{name:'Users'})
       await expect(active).toHaveAttribute('aria-current','page')
