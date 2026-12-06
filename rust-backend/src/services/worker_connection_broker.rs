@@ -420,6 +420,13 @@ impl WorkerConnectionBroker {
         })
     }
 
+    /// A canceled MCP waiter must not authorize a frame that has not been sent.
+    /// Already-sent jobs retain their existing deadline and uncertainty semantics.
+    pub(crate) fn mcp_job_has_waiter(&self,handle:&ConnectionHandle,job_id:&str,now:Instant)->bool {
+        self.job_is_pending(handle,job_id,now) && self.connections.get(handle.worker_id())
+            .and_then(|connection|connection.pending.get(job_id)).is_some_and(|job|!job.sender.is_closed())
+    }
+
     /// complete_job
     ///
     /// @description Only the currently registered generation can settle

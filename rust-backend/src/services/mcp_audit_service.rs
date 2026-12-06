@@ -74,6 +74,24 @@ impl RequestAudit {
     }
 }
 
+/// Record metadata only, including admission before a subcall can have effects.
+/// An admission without a completion is explicitly an unknown outcome.
+pub(crate) async fn code_mode_subcall(
+    connection:&mut SqliteConnection,principal:&AuthenticatedPrincipal,tool:&str,
+    invocation:&str,phase:&str,error:Option<&str>,
+)->Result<(),laravel::db::sqlx::Error> {
+    let id=format!("aud_{}",uuid::Uuid::new_v4());
+    let request_id=format!("req_{}",uuid::Uuid::new_v4());
+    let created_at=DateTime::<Utc>::from(SystemTime::now()).to_rfc3339_opts(SecondsFormat::Millis,true);
+    let request=AuditPayload {json:Some(json!({"invocation":invocation,"phase":phase}).to_string()),truncated:false};
+    let response=AuditPayload {json:Some(json!({"phase":phase,"error_code":error}).to_string()),truncated:false};
+    let audit=McpAudit {id:&id,request_id:&request_id,client_id:&principal.client_id,
+        principal_id:&principal.principal_id,actor_id:&principal.actor_id,method:"code_mode/subcall",
+        tool_name:Some(tool),result:if error.is_some(){AuditResult::Error}else{AuditResult::Success},
+        http_status:200,duration_ms:0,request,response,created_at:&created_at};
+    mcp_audit_repository::record(connection,&audit).await
+}
+
 pub(crate) fn capture_payload(value: &Value,limit:usize,token:&str) -> AuditPayload {
 
     let sanitized = sanitize(value,token,0);

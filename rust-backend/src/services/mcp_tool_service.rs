@@ -10,6 +10,7 @@ use crate::repositories::worker_repository::{self,WorkerScope};
 pub(crate) struct McpToolAuth {
     pub token: Zeroizing<String>,
     pub resource: String,
+    pub strict_worker: bool,
 }
 
 #[derive(Debug)]
@@ -856,6 +857,20 @@ fn default_grace() -> u64 {
 fn default_log_bytes() -> u64 {
 
     64*1024
+}
+
+/// Code Mode never falls back from a Worker UUID to a mutable profile alias.
+pub(crate) async fn resolve_mcp_target(
+    connection:&mut SqliteConnection,scope:&WorkerScope<'_>,target:&str,auth:&McpToolAuth,
+)->Result<ResolvedTarget,ToolFailure> {
+    if !auth.strict_worker {
+        return resolve_target(connection,scope,target).await;
+    }
+    let worker=worker_repository::find_worker_by_id(connection,scope,target).await
+        .map_err(|_|ToolFailure("DATABASE_UNAVAILABLE"))?.ok_or(ToolFailure("PROFILE_NOT_FOUND"))?;
+    if !worker.enabled {return Err(ToolFailure("WORKER_DISABLED"));}
+    check_execution_mode(scope,&worker.execution_mode)?;
+    Ok(ResolvedTarget {worker_id:worker.id,name:worker.name,profile_id:None})
 }
 
 pub(crate) async fn resolve_target(

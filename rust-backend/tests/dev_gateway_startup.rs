@@ -132,6 +132,12 @@ async fn login(client:&Client,origin:&str,username:&str,password:&str,view:&str)
 }
 
 async fn rpc(client:&Client,origin:&str,access:&str,method:&str,params:Value) -> Value {
+    let result=rpc_raw(client,origin,access,method,params).await;
+    assert_ne!(result["isError"],true,"MCP tool must succeed: {result}");
+    result
+}
+
+async fn rpc_raw(client:&Client,origin:&str,access:&str,method:&str,params:Value) -> Value {
 
     let response = client.post(format!("{origin}/mcp")).bearer_auth(access)
         .header("accept","application/json, text/event-stream").header("content-type","application/json")
@@ -143,7 +149,6 @@ async fn rpc(client:&Client,origin:&str,access:&str,method:&str,params:Value) ->
     assert!(media.starts_with("text/event-stream"));
     let result = mcp_response::decode_response(&media,&response.bytes().await.expect("SSE body"));
     assert!(result.get("error").is_none());
-    assert_ne!(result["result"]["isError"],true,"MCP tool must succeed");
 
     result["result"].clone()
 }
@@ -265,6 +270,63 @@ async fn verify_go(client:&Client,origin:&str,owner_session:(&str,&str),access:&
     assert_eq!(result["structuredContent"]["success"],true);
     assert_eq!(fs::read_to_string(&file).expect("actual file"),"actual backend conversion\n");
     println!("PASS: executable HTTPS OAuth -> unchanged Go CLI/WSS -> actual workspace_exec and file_write");
+    let result=rpc(client,origin,access,"tools/call",json!({"name":"code_mode","arguments":{
+        "worker":worker_id,"timeout_ms":10000,
+        "code":format!("const cwd={}; let count=0; for(let i=0;i<2;i++){{const r=tools.workspace_exec({{cwd,command:'printf %s code-mode-ok',timeout_ms:2000}}); if(r.stdout==='code-mode-ok')count++;}} return {{count}};",serde_json::to_string(&workspace).expect("workspace path JSON"))
+    }})).await;
+    assert_eq!(result["structuredContent"],json!({"value":{"count":2},"tool_calls":2}));
+    println!("PASS: Code Mode actual HTTPS -> authorized dispatcher -> two unchanged Go WSS jobs");
+    let denied=rpc_raw(client,origin,access,"tools/call",json!({"name":"code_mode","arguments":{
+        "worker":worker_id,"code":"tools.workspace_exec({worker:'22222222-2222-4222-8222-222222222222',command:'printf fixture'}); return 1;"
+    }})).await;
+    assert_eq!(denied["isError"],true);
+    assert!(denied.to_string().contains("CODE_MODE_TOOL_DENIED"));
+    let denied=rpc_raw(client,origin,access,"tools/call",json!({"name":"code_mode","arguments":{
+        "worker":"22222222-2222-4222-8222-222222222222","code":"return tools.workspace_exec({command:'printf fixture'});"
+    }})).await;
+    assert_eq!(denied["isError"],true);
+    assert!(denied.to_string().contains("PROFILE_NOT_FOUND"));
+    println!("PASS: Code Mode denies cross-Worker argument override and unowned/missing UUID");
+    {
+        use laravel::db::sqlx::{self,Connection,SqliteConnection,sqlite::SqliteConnectOptions};
+        let options=SqliteConnectOptions::new().filename(root.join("mcp_worker.sqlite")).busy_timeout(Duration::from_secs(3));
+        let mut db=SqliteConnection::connect_with(&options).await.expect("disposable alias fixture");
+        let alias="22222222-2222-4222-8222-222222222222";
+        sqlx::query("INSERT INTO worker_profiles (id,name,worker_id,tmux_session,created_at,updated_at) VALUES ('code-mode-alias-fixture',?,?,'fixture','2026-12-04','2026-12-04')").bind(alias).bind(worker_id).execute(&mut db).await.expect("UUID-looking profile alias");
+        let legacy=rpc(client,origin,access,"tools/call",json!({"name":"workspace_exec","arguments":{"profile":alias,"cwd":workspace,"command":"printf %s legacy-ok"}})).await;
+        assert_eq!(legacy["structuredContent"]["stdout"],"legacy-ok");
+        let strict=rpc_raw(client,origin,access,"tools/call",json!({"name":"code_mode","arguments":{"worker":alias,"code":"return tools.workspace_exec({command:'printf fixture'});"}})).await;
+        assert_eq!(strict["isError"],true);
+        assert!(strict.to_string().contains("PROFILE_NOT_FOUND"));
+        assert_eq!(sqlx::query("DELETE FROM worker_profiles WHERE id='code-mode-alias-fixture'").execute(&mut db).await.expect("remove disposable alias").rows_affected(),1);
+        println!("PASS: Code Mode strict UUID lookup denies alias fallback while legacy tools retain it");
+    }
+    let aggregate=rpc_raw(client,origin,access,"tools/call",json!({"name":"code_mode","arguments":{
+        "worker":worker_id,"timeout_ms":10000,
+        "code":format!("const cwd={}; for(let i=0;i<3;i++){{tools.workspace_exec({{cwd,command:'yes x | head -c 200000',timeout_ms:2000}});}} return 1;",serde_json::to_string(&workspace).unwrap())
+    }})).await;
+    assert_eq!(aggregate["isError"],true);
+    assert!(aggregate.to_string().contains("CODE_MODE_LIMIT"),"{aggregate}");
+    println!("PASS: aggregate intermediate output limit across actual WSS jobs");
+
+
+    let marker=workspace.join("code-mode-mutation.txt");
+    let denied=rpc_raw(client,origin,access,"tools/call",json!({"name":"code_mode","arguments":{
+        "worker":worker_id,"timeout_ms":1500,
+        "code":format!("tools.file_write({{path:{},content:'committed once'}}); while(true){{}}",serde_json::to_string(&marker).unwrap())
+    }})).await;
+    assert_eq!(denied["isError"],true);
+    assert!(denied.to_string().contains("CODE_MODE_OUTCOME_UNKNOWN"));
+    assert_eq!(fs::read_to_string(&marker).expect("committed mutation"),"committed once");
+    println!("PASS: workflow timeout after write preserves committed effects and reports uncertainty");
+
+    let result=rpc(client,origin,access,"tools/call",json!({"name":"code_mode","arguments":{
+        "worker":worker_id,"code":"return {ok:true};"
+    }})).await;
+    assert_eq!(result["structuredContent"]["value"]["ok"],true);
+    println!("PASS: canceled/timed-out workflow releases runner admission");
+
+
     let remove = format!("{origin}/account/workers/{worker_id}/remove");
     let response = client.post(&remove).header("cookie",session).form(&[("_csrf","wrong")])
         .send().await.expect("remote remove CSRF");
@@ -438,7 +500,7 @@ async fn actual_dev_executable_serves_existing_ui_and_protected_backend() {
     let started=runtime["startedAt"].as_str().expect("runtime startup time");
     assert!(chrono::DateTime::parse_from_rfc3339(started).is_ok());
     assert_eq!(runtime["nodeEnv"],"development");
-    assert_eq!(runtime["toolCount"],15);
+    assert_eq!(runtime["toolCount"],16);
     assert_eq!(runtime.as_object().expect("runtime metadata").len(),6);
     assert_eq!(ui(&client,&origin,&admin,"/admin/settings/runtime").await["runtime"],*runtime);
 
@@ -515,14 +577,93 @@ async fn actual_dev_executable_serves_existing_ui_and_protected_backend() {
 
     let access = owner_token(&client,&origin,&owner,&owner_csrf).await;
     let catalog = rpc(&client,&origin,&access,"tools/list",json!({})).await;
-    assert_eq!(catalog["tools"].as_array().expect("tool list").len(),15);
+    assert_eq!(catalog["tools"].as_array().expect("tool list").len(),16);
     let result = rpc(&client,&origin,&access,"tools/call",json!({"name":"runtime_info","arguments":{}})).await;
-    assert_eq!(result["structuredContent"]["tool_count"],15);
-    println!("PASS: actual executable admin/user session, browser role checks, PKCE and protected 15-tool catalog");
+    assert_eq!(result["structuredContent"]["tool_count"],16);
+    println!("PASS: actual executable admin/user session, browser role checks, PKCE and protected 16-tool catalog");
+    let result=rpc(&client,&origin,&access,"tools/call",json!({"name":"code_mode","arguments":{
+        "worker":"00000000-0000-0000-0000-000000000000",
+        "code":"const r=tools.runtime_info(); const t=tools.terminal_list(); return {backend:r.backend, tools:r.tool_count, terminals:t.terminals.length};"
+    }})).await;
+    assert_eq!(result["structuredContent"]["value"]["backend"],"rust");
+    assert_eq!(result["structuredContent"]["value"]["tools"],16);
+    assert_eq!(result["structuredContent"]["tool_calls"],2);
+    println!("PASS: actual executable Code Mode discovery and structured output");
+    let worker="00000000-0000-0000-0000-000000000000";
+    for (code,timeout,expected) in [
+        ("while(true){}",150,"CODE_MODE_TIMEOUT"),
+        ("for(let i=0;i<21;i++)tools.terminal_list(); return 1;",10000,"CODE_MODE_LIMIT"),
+        ("return 'x'.repeat(200000);",10000,"CODE_MODE_RUNNER_FAILED"),
+    ] {
+        let result=rpc_raw(&client,&origin,&access,"tools/call",json!({"name":"code_mode","arguments":{
+            "worker":worker,"timeout_ms":timeout,"code":code
+        }})).await;
+        assert_eq!(result["isError"],true);
+        assert!(result.to_string().contains(expected),"{result}");
+    }
+    println!("PASS: real MCP wall deadline, 20-call and output limits");
+    {
+        use laravel::db::sqlx::{self,Connection,SqliteConnection,sqlite::SqliteConnectOptions};
+        let options=SqliteConnectOptions::new().filename(root.join("mcp_worker.sqlite")).busy_timeout(Duration::from_secs(3));
+        let mut db=SqliteConnection::connect_with(&options).await.expect("disposable audit DB");
+        let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM mcp_request_audit WHERE mcp_method='code_mode/subcall' AND json_extract(request_payload,'$.phase')='completed'").fetch_one(&mut db).await.expect("subcall audit");
+        assert!(count>=22,"expected 2 discovery and 20 bounded calls: {count}");
+        let bad:i64=sqlx::query_scalar("SELECT COUNT(*) FROM mcp_request_audit WHERE mcp_method='code_mode/subcall' AND (request_payload LIKE '%terminal_list();%' OR response_payload LIKE '%fixture-admin%')").fetch_one(&mut db).await.expect("metadata only");
+        assert_eq!(bad,0);
+        // Clone only the disposable grant with a distinct token to avoid
+        // revoking the primary fixture credential used by the other tests.
+        let hash=app::auth::oauth_resource_service::hash_token("synthetic-code-mode-revoke");
+        let primary=app::auth::oauth_resource_service::hash_token(&access);
+        sqlx::query("INSERT INTO mcp_oauth_access_tokens (id,token_hash,client_id,principal_id,owner_user_id,resource,scopes_json,expires_at,created_at) SELECT 'code-mode-revoke-fixture',?,client_id,principal_id,owner_user_id,resource,scopes_json,expires_at,created_at FROM mcp_oauth_access_tokens WHERE token_hash=?").bind(hash).bind(primary).execute(&mut db).await.expect("disposable token");
+        let call=rpc_raw(&client,&origin,"synthetic-code-mode-revoke","tools/call",json!({"name":"code_mode","arguments":{
+            "worker":worker,"timeout_ms":5000,"code":"tools.terminal_list(); const end=Date.now()+900; while(Date.now()<end){}; return tools.terminal_list();"
+        }}));
+        tokio::pin!(call);
+        let revoke=async {
+            tokio::time::timeout(Duration::from_secs(3),async {
+                loop {
+                    let seen:i64=sqlx::query_scalar("SELECT COUNT(*) FROM mcp_request_audit WHERE mcp_method='code_mode/subcall' AND json_extract(request_payload,'$.phase')='completed'").fetch_one(&mut db).await.expect("poll audit");
+                    if seen>count {break;}
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.expect("first subcall completed");
+            let concurrent=rpc_raw(&client,&origin,&access,"tools/call",json!({"name":"code_mode","arguments":{
+                "worker":worker,"code":"return 1;"
+            }})).await;
+            assert_eq!(concurrent["isError"],true);
+            assert!(concurrent.to_string().contains("CODE_MODE_BUSY"),"{concurrent}");
+            println!("PASS: one-runner concurrent admission limit");
+            sqlx::query("UPDATE mcp_oauth_access_tokens SET revoked_at='2026-12-04' WHERE id='code-mode-revoke-fixture'").execute(&mut db).await.expect("revoke disposable token");
+        };
+        let (result,())=tokio::join!(call,revoke);
+        assert_eq!(result["isError"],true);
+        assert!(result.to_string().contains("UNAUTHORIZED"),"{result}");
+        let after:i64=sqlx::query_scalar("SELECT COUNT(*) FROM mcp_request_audit WHERE mcp_method='code_mode/subcall' AND json_extract(request_payload,'$.phase')='completed'").fetch_one(&mut db).await.expect("final count");
+        assert_eq!(after,count+1,"second subcall must not dispatch after revocation");
+        assert_eq!(sqlx::query("DELETE FROM mcp_oauth_access_tokens WHERE id='code-mode-revoke-fixture' AND revoked_at IS NOT NULL").execute(&mut db).await.expect("remove revoked disposable token").rows_affected(),1);
+        println!("PASS: per-subcall audit metadata and live token revocation between calls");
+    }
+
+
     if let Some(binary) = std::env::var_os("MCP_WORKER_DEV_GO_TEST_BIN").map(PathBuf::from) {
         assert!(binary.is_file());
         verify_go(&client,&origin,(&owner,&owner_csrf),&access,root,&binary,(&admin,&admin_csrf)).await;
     }
+    // Lower the existing live setting after earlier successful subcalls.
+    // The same OAuth client must retain its budget across requests.
+    let response=client.post(&settings).header("cookie",&admin).form(&[
+        ("_csrf",admin_csrf.as_str()),("enabled","true"),("public_base_url",origin.as_str()),
+        ("access_token_ttl_seconds","123"),("refresh_token_ttl_seconds","7200"),
+        ("auth_code_ttl_seconds","77"),("rate_limit_per_minute","1")
+    ]).send().await.expect("lower subcall budget");
+    assert_eq!(response.status().as_u16(),302);
+    let denied=rpc_raw(&client,&origin,&access,"tools/call",json!({"name":"code_mode","arguments":{
+        "worker":worker,"code":"return tools.terminal_list();"
+    }})).await;
+    assert_eq!(denied["isError"],true);
+    assert!(denied.to_string().contains("CODE_MODE_RATE_LIMIT"),"{denied}");
+    assert_eq!(rpc(&client,&origin,&access,"tools/call",json!({"name":"runtime_info","arguments":{}})).await["structuredContent"]["app_version"],"4.1.0-rc.1");
+    println!("PASS: live rolling client budget retains prior subcalls and legacy tool is unaffected");
     // Change all runtime settings while this same executable is listening.
     let configured_base = "https://conversion.example.invalid";
     let response = client.post(&settings).header("cookie",&admin).form(&[
@@ -877,7 +1018,7 @@ async fn actual_executable_webauthn_registration_assertion_and_revocation() {
     assert_eq!(client.get(format!("{origin}/api/passkeys")).header("cookie",&anon).send().await.expect("old cookie denied").status().as_u16(),401);
     let access=owner_token(&client,&origin,&passkey_user,&passkey_csrf).await;
     let result=rpc(&client,&origin,&access,"tools/list",json!({})).await;
-    assert_eq!(result["tools"].as_array().expect("tools").len(),15);
+    assert_eq!(result["tools"].as_array().expect("tools").len(),16);
     println!("PASS: real signed user assertion, invalid signature/UV/counter/handle/session denied; regenerated cookie and OAuth PKCE");
     let (anon_admin,csrf_admin)=anonymous(&client,&origin).await;
     let options=passkey_options(&client,&origin,&anon_admin,&csrf_admin).await;

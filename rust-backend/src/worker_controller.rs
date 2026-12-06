@@ -583,7 +583,7 @@ impl WorkerEndpoint {
             let mut connection = self.database.connection().ok_or(ToolFailure("DATABASE_UNAVAILABLE"))?.lock().await;
             let principal = mcp_tools::verify_terminal(&mut connection,&auth).await?;
             let scope = mcp_tools::fleet_scope(&principal)?;
-            let target = mcp_tools::resolve_target(&mut connection,&scope,&mutation.target).await?;
+            let target = mcp_tools::resolve_mcp_target(&mut connection,&scope,&mutation.target,&auth).await?;
             let live = state.live.get(&target.worker_id).ok_or(ToolFailure("WORKER_OFFLINE"))?;
             let handle = live.handle.clone();
             // Both capabilities are necessary for a verified mutation. Never
@@ -603,7 +603,7 @@ impl WorkerEndpoint {
             let still_authorized = async {
                 let principal = mcp_tools::verify_terminal(&mut connection,&auth).await?;
                 let scope = mcp_tools::fleet_scope(&principal)?;
-                let target = mcp_tools::resolve_target(&mut connection,&scope,&mutation.target).await?;
+                let target = mcp_tools::resolve_mcp_target(&mut connection,&scope,&mutation.target,&auth).await?;
                 let live = state.live.get(&target.worker_id).ok_or(ToolFailure("WORKER_OFFLINE"))?;
                 if !binding.matches(&principal,&target,&live.handle) {
                     return Err(ToolFailure("WORKER_AUTHORITY_CHANGED"));
@@ -660,7 +660,7 @@ impl WorkerEndpoint {
             let mut connection = self.database.connection().ok_or(ToolFailure("DATABASE_UNAVAILABLE"))?.lock().await;
             let principal = mcp_tools::verify_terminal(&mut connection,&auth).await?;
             let scope = mcp_tools::fleet_scope(&principal)?;
-            let target = mcp_tools::resolve_target(&mut connection,&scope,&request.target).await?;
+            let target = mcp_tools::resolve_mcp_target(&mut connection,&scope,&request.target,&auth).await?;
             let live = state.live.get(&target.worker_id).ok_or(ToolFailure("WORKER_OFFLINE"))?;
             let handle = live.handle.clone();
             if binding.is_some_and(|binding| !binding.matches(&principal,&target,&handle)) {
@@ -727,7 +727,7 @@ impl WorkerEndpoint {
                 return Err(ToolFailure("UNAUTHORIZED"));
             }
             let scope = mcp_tools::fleet_scope(&current)?;
-            let current_target = mcp_tools::resolve_target(&mut connection,&scope,&request.target).await?;
+            let current_target = mcp_tools::resolve_mcp_target(&mut connection,&scope,&request.target,&auth).await?;
             if current_target.worker_id!=target.worker_id || current_target.profile_id!=target.profile_id {
                 return Err(ToolFailure("WORKER_AUTHORITY_CHANGED"));
             }
@@ -1284,8 +1284,8 @@ async fn authorize_queued_frame(context: &WorkerEndpoint,handle: &ConnectionHand
                 && let Ok(scope) = mcp_tools::fleet_scope(&principal)
             {
                 principal.principal_id==*principal_id && principal.client_id==*client_id && principal.owner_user_id==*owner
-                    && mcp_tools::resolve_target(&mut connection,&scope,target).await.is_ok_and(|resolved| resolved.worker_id==handle.worker_id() && resolved.profile_id==*profile_id)
-                    && state.broker.job_is_pending(handle,id,now)
+                    && mcp_tools::resolve_mcp_target(&mut connection,&scope,target,auth).await.is_ok_and(|resolved| resolved.worker_id==handle.worker_id() && resolved.profile_id==*profile_id)
+                    && state.broker.mcp_job_has_waiter(handle,id,now)
             } else {
                 false
             }
@@ -1737,7 +1737,7 @@ mod tests {
             .execute(&mut connection).await.expect("synthetic worker");
         let auth = Arc::new(McpToolAuth {
             token:zeroize::Zeroizing::new("synthetic-bound-mutation".to_owned()),
-            resource:"https://example.invalid/mcp".to_owned(),
+            resource:"https://example.invalid/mcp".to_owned(),strict_worker:false,
         });
         sqlx::query("INSERT INTO mcp_oauth_access_tokens
             (id,token_hash,client_id,principal_id,owner_user_id,resource,scopes_json,expires_at,created_at)
@@ -1949,7 +1949,19 @@ mod tests {
                 .execute(&mut *connection).await.expect("synthetic grant");
         }
         let context = Arc::new(context);
-        let auth = Arc::new(McpToolAuth {token:zeroize::Zeroizing::new(TOKEN.to_owned()),resource:RESOURCE.to_owned()});
+        let auth = Arc::new(McpToolAuth {token:zeroize::Zeroizing::new(TOKEN.to_owned()),resource:RESOURCE.to_owned(),strict_worker:false});
+        let canceled_context=context.clone();
+        let canceled_auth=auth.clone();
+        let canceled_args=json!({"worker":worker_id,"command":"fixture-canceled","timeout_ms":30000});
+        let canceled_request=mcp_tools::validate_workspace(canceled_args.as_object().unwrap().clone()).expect("validated canceled request");
+        let canceled=tokio::spawn(async move {canceled_context.execute_mcp_job(canceled_auth,canceled_request).await});
+        let canceled_frame=tokio::time::timeout(Duration::from_secs(3),queue.recv()).await.expect("queued cancellation").expect("queued frame");
+        canceled.abort();
+        assert!(canceled.await.expect_err("canceled waiter").is_cancelled());
+        assert!(matches!(authorize_queued_frame(&context,&handle,&canceled_frame).await,Ok(false)));
+        drop(canceled_frame);
+        assert!(context.state.lock().await.broker.next_job_deadline(&handle).is_none());
+
         let args = json!({"worker":worker_id,"command":"fixture-only","timeout_ms":30000});
         let request = mcp_tools::validate_workspace(args.as_object().expect("arguments").clone()).expect("validated request");
         let task_context = context.clone();

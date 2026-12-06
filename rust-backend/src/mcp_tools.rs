@@ -17,7 +17,8 @@ use crate::worker_controller::WorkerEndpoint;
 
 const SERVER_INSTRUCTIONS: &str = "mcp_worker is a deterministic MCP-only local development execution harness.\n\nUse runtime_info to verify runtime identity, repo_snapshot near the start of a repository task, git_diff for bounded review, code_search before broad file reads, and file_read for bounded source inspection. Use check_run for finite checks, managed process tools for long-running tasks, artifact_collect for evidence, terminal_list for enrolled Worker targets, and workspace_exec only as the generic fallback.\n\nUse file_write for intentional full replacements and file_patch for exact localized edits. expected_sha256 is an advisory read/check/write guard, not atomic compare-and-swap. If a mutation result is uncertain, read back the file; never retry blindly. Review actual changes and run relevant checks before claiming task completion. Keep execution deterministic and bounded. Do not invent file references, credentials, deployment state, or test results.";
 
-pub(crate) const IMPLEMENTED_TOOLS: [&str;15] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","file_read","file_write","file_patch","process_start","process_status","process_stop","process_logs","repo_snapshot","git_diff","code_search","check_run"];
+pub(crate) const LEGACY_TOOLS: [&str;15] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","file_read","file_write","file_patch","process_start","process_status","process_stop","process_logs","repo_snapshot","git_diff","code_search","check_run"];
+pub(crate) const IMPLEMENTED_TOOLS: [&str;16] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","file_read","file_write","file_patch","process_start","process_status","process_stop","process_logs","repo_snapshot","git_diff","code_search","check_run","code_mode"];
 
 #[derive(Deserialize)]
 struct BaselineCatalog {
@@ -30,6 +31,7 @@ struct McpTools {
     auth: Arc<McpToolAuth>,
     catalog: Arc<Vec<Tool>>,
     legacy_task: bool,
+    subcall_rate: Arc<tokio::sync::Mutex<crate::auth::rate_limiter::SubcallRateLimiter>>,
 }
 
 impl ServerHandler for McpTools {
@@ -54,7 +56,7 @@ impl ServerHandler for McpTools {
         self.catalog.iter().find(|tool| tool.name==name).cloned()
     }
 
-    async fn call_tool(&self,request: CallToolRequestParams,_context: RequestContext<RoleServer>) -> Result<CallToolResponse,ErrorData> {
+    async fn call_tool(&self,request: CallToolRequestParams,context: RequestContext<RoleServer>) -> Result<CallToolResponse,ErrorData> {
 
         // The captured baseline marks every tool taskSupport: forbidden.
         // rmcp's typed request drops the legacy task field. Reject it before
@@ -63,40 +65,43 @@ impl ServerHandler for McpTools {
             return Err(ErrorData::invalid_params("Task execution and request resumption are not supported",None));
         }
 
-        let result = match request.name.as_ref() {
-            "runtime_info" => {
-                let Some(database) = self.worker.database().connection() else {
-                    return Ok(tool_error(ToolFailure("DATABASE_UNAVAILABLE")).into());
-                };
+        let arguments = request.arguments.unwrap_or_default();
+        let result = if request.name.as_ref()=="code_mode" {
+            let authorized = async {
+                let database = self.worker.database().connection().ok_or(ToolFailure("DATABASE_UNAVAILABLE"))?;
                 let mut connection = database.lock().await;
-                crate::services::runtime_info_service::runtime_info(&mut connection,&self.auth,&self.catalog).await
+                mcp_tool_service::verify_terminal(&mut connection,&self.auth).await?;
+                Ok::<(),ToolFailure>(())
+            }.await;
+            match authorized {
+                Ok(()) => {
+                    let mut tools=self.clone();
+                    tools.auth=Arc::new(McpToolAuth {token:self.auth.token.clone(),resource:self.auth.resource.clone(),strict_worker:true});
+                    let result=tokio::select! {
+                        biased;
+                        _=context.ct.cancelled()=>Err(ToolFailure("CODE_MODE_OUTCOME_UNKNOWN")),
+                        result=crate::services::code_mode_service::execute(arguments,|name,args| {
+                            let tools=tools.clone();
+                            async move {tools.dispatch_code_subcall(&name,args).await}
+                        })=>result,
+                    };
+                    if result.is_ok() {
+                        let Some(database)=self.worker.database().connection() else {
+                            return Ok(tool_error(ToolFailure("DATABASE_UNAVAILABLE")).into());
+                        };
+                        let mut connection=database.lock().await;
+                        if let Err(error)=mcp_tool_service::verify_terminal(&mut connection,&self.auth).await {
+                            return Ok(tool_error(error).into());
+                        }
+                    }
+                    result
+                },
+                Err(error)=>Err(error),
             }
-            "terminal_list" => {
-                let Some(database) = self.worker.database().connection() else {
-                    return Ok(tool_error(ToolFailure("DATABASE_UNAVAILABLE")).into());
-                };
-                let mut connection = database.lock().await;
-                mcp_tool_service::list_terminals(&mut connection,&self.auth).await
-            }
-            "workspace_exec" => {
-                match mcp_tool_service::validate_workspace(request.arguments.unwrap_or_default()) {
-                    Ok(arguments) => self.worker.execute_mcp_job(self.auth.clone(),arguments).await,
-                    Err(error) => Err(error),
-                }
-            }
-            name @ ("file_write"|"file_patch") => {
-                match mcp_tool_service::validate_file_mutation(name,request.arguments.unwrap_or_default()) {
-                    Ok(mutation) => self.worker.execute_file_mutation(self.auth.clone(),mutation).await,
-                    Err(error) => Err(error),
-                }
-            }
-            name if IMPLEMENTED_TOOLS.contains(&name) => {
-                match mcp_tool_service::validate_direct_job(name,request.arguments.unwrap_or_default()) {
-                    Ok(arguments) => self.worker.execute_mcp_job(self.auth.clone(),arguments).await,
-                    Err(error) => Err(error),
-                }
-            }
-            _ => return Err(ErrorData::invalid_params("Unknown or unavailable tool",None)),
+        } else if LEGACY_TOOLS.contains(&request.name.as_ref()) {
+            self.dispatch_existing(request.name.as_ref(),arguments).await
+        } else {
+            return Err(ErrorData::invalid_params("Unknown or unavailable tool",None));
         };
 
         let response = match result {
@@ -113,12 +118,87 @@ impl ServerHandler for McpTools {
     }
 }
 
+impl McpTools {
+    async fn dispatch_code_subcall(&self,name:&str,arguments:serde_json::Map<String,serde_json::Value>)->Result<serde_json::Value,ToolFailure> {
+        use crate::services::mcp_audit_service::code_mode_subcall;
+        let invocation=uuid::Uuid::new_v4().to_string();
+        let database=self.worker.database().connection().ok_or(ToolFailure("DATABASE_UNAVAILABLE"))?;
+        let principal={
+            let mut connection=database.lock().await;
+            let principal=mcp_tool_service::verify_terminal(&mut connection,&self.auth).await?;
+            let limit=crate::services::admin_settings_service::runtime_oauth_rate(&mut connection).await
+                .map_err(|_|ToolFailure("DATABASE_UNAVAILABLE"))?;
+            if !self.subcall_rate.lock().await.admit(&principal.client_id,limit,std::time::Instant::now()) {
+                code_mode_subcall(&mut connection,&principal,name,&invocation,"denied",Some("CODE_MODE_RATE_LIMIT")).await
+                    .map_err(|_|ToolFailure("CODE_MODE_AUDIT_UNAVAILABLE"))?;
+                return Err(ToolFailure("CODE_MODE_RATE_LIMIT"));
+            }
+            code_mode_subcall(&mut connection,&principal,name,&invocation,"admitted",None).await
+                .map_err(|_|ToolFailure("CODE_MODE_AUDIT_UNAVAILABLE"))?;
+            principal
+        };
+        let result=self.dispatch_existing(name,arguments).await;
+        let mut connection=database.lock().await;
+        let error=result.as_ref().err().map(|error|error.0);
+        // Admission already records the operation if the waiter is canceled.
+        // Never retry a tool because recording its completion failed.
+        if code_mode_subcall(&mut connection,&principal,name,&invocation,"completed",error).await.is_err() {
+            return Err(ToolFailure("CODE_MODE_OUTCOME_UNKNOWN"));
+        }
+        result
+    }
+
+    async fn dispatch_existing(&self,name:&str,arguments:serde_json::Map<String,serde_json::Value>)->Result<serde_json::Value,ToolFailure> {
+        match name {
+            "runtime_info" => {
+                let Some(database) = self.worker.database().connection() else {
+                    return Err(ToolFailure("DATABASE_UNAVAILABLE"));
+                };
+                let mut connection = database.lock().await;
+                crate::services::runtime_info_service::runtime_info(&mut connection,&self.auth,&self.catalog).await
+            }
+            "terminal_list" => {
+                let Some(database) = self.worker.database().connection() else {
+                    return Err(ToolFailure("DATABASE_UNAVAILABLE"));
+                };
+                let mut connection = database.lock().await;
+                mcp_tool_service::list_terminals(&mut connection,&self.auth).await
+            }
+            "workspace_exec" => {
+                match mcp_tool_service::validate_workspace(arguments) {
+                    Ok(arguments) => self.worker.execute_mcp_job(self.auth.clone(),arguments).await,
+                    Err(error) => Err(error),
+                }
+            }
+            name @ ("file_write"|"file_patch") => {
+                match mcp_tool_service::validate_file_mutation(name,arguments) {
+                    Ok(mutation) => self.worker.execute_file_mutation(self.auth.clone(),mutation).await,
+                    Err(error) => Err(error),
+                }
+            }
+            name if LEGACY_TOOLS.contains(&name) => {
+                match mcp_tool_service::validate_direct_job(name,arguments) {
+                    Ok(arguments) => self.worker.execute_mcp_job(self.auth.clone(),arguments).await,
+                    Err(error) => Err(error),
+                }
+            }
+            _ => Err(ToolFailure("CODE_MODE_TOOL_DENIED")),
+        }
+
+    }
+}
+
 fn tool_error(error: ToolFailure) -> CallToolResult {
 
     // The baseline SDK represents thrown tool failures as text content with
     // isError, not a structured success payload. Retain a stable code without
     // forwarding arbitrary Worker errors or principal identifiers.
     let message = match error.0 {
+        "CODE_MODE_RATE_LIMIT" => "Client subcall budget exhausted in the rolling 60-second window. Prior effects are not rolled back; inspect them before retrying.",
+        "CODE_MODE_OUTCOME_UNKNOWN" => "Workflow stopped after possible tool effects; inspect effects before retrying.",
+        "CODE_MODE_AUDIT_UNAVAILABLE" => "Subcall audit admission failed; no new operation was dispatched.",
+        "CODE_MODE_LIMIT" => "Code Mode resource limit exceeded; prior tool effects are not rolled back.",
+        "CODE_MODE_RUNNER_FAILED" => "Code Mode runner stopped; inspect any completed or uncertain effects before retrying.",
         "WORKER_OFFLINE" => "Worker is not connected.",
         "PROFILE_NOT_FOUND" => "Worker or legacy profile not found or ambiguous.",
         "HOSTED_EXECUTION_DISABLED" => "Per-user isolated execution is not enabled or verified.",
@@ -151,7 +231,7 @@ fn tool_error(error: ToolFailure) -> CallToolResult {
 ///
 /// @description Expose only implemented tools from the captured baseline
 /// through the official SDK and the explicit isolated Worker endpoint.
-pub(crate) async fn handle_request(request: Request,worker: Arc<WorkerEndpoint>,auth: Arc<McpToolAuth>,host: String,legacy_task: bool) -> Response {
+pub(crate) async fn handle_request(request: Request,worker: Arc<WorkerEndpoint>,auth: Arc<McpToolAuth>,host: String,legacy_task: bool,subcall_rate:Arc<tokio::sync::Mutex<crate::auth::rate_limiter::SubcallRateLimiter>>) -> Response {
 
     let Some(catalog) = implemented_catalog() else {
         let response = axum::http::Response::builder().status(503).body(Body::from("Tool catalog unavailable"));
@@ -163,7 +243,7 @@ pub(crate) async fn handle_request(request: Request,worker: Arc<WorkerEndpoint>,
         .with_json_response(false)
         .with_allowed_hosts([host]).enforce_origin_validation();
     let service = StreamableHttpService::new(
-        move || Ok(McpTools {worker:worker.clone(),auth:auth.clone(),catalog:catalog.clone(),legacy_task}),
+        move || Ok(McpTools {worker:worker.clone(),auth:auth.clone(),catalog:catalog.clone(),legacy_task,subcall_rate:subcall_rate.clone()}),
         LocalSessionManager::default().into(),config,
     );
     match service.oneshot(request).await {
@@ -179,8 +259,15 @@ pub(crate) async fn handle_request(request: Request,worker: Arc<WorkerEndpoint>,
 pub(crate) fn implemented_catalog() -> Option<Vec<Tool>> {
 
     let baseline:BaselineCatalog = serde_json::from_str(include_str!("../tests/fixtures/baseline-contracts.json")).ok()?;
-    let catalog:Vec<Tool> = baseline.tools.into_iter()
-        .filter(|tool| IMPLEMENTED_TOOLS.contains(&tool.name.as_ref())).collect();
+    let mut catalog:Vec<Tool> = baseline.tools.into_iter()
+        .filter(|tool| LEGACY_TOOLS.contains(&tool.name.as_ref())).collect();
+    catalog.push(serde_json::from_value(serde_json::json!({
+        "name":"code_mode",
+        "description":"Execute bounded JavaScript orchestration on one explicit Worker. Use synchronous tools.<name>(arguments), omit worker/profile inside calls, and return JSON. Maximum 20 calls. Stops on tool error; completed writes are not rolled back. Never retry uncertain outcomes.",
+        "inputSchema":{"type":"object","properties":{"worker":{"type":"string","format":"uuid"},"code":{"type":"string","minLength":1,"maxLength":32768},"timeout_ms":{"type":"integer","minimum":100,"maximum":120000,"default":30000}},"required":["worker","code"],"additionalProperties":false},
+        "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true},
+        "execution":{"taskSupport":"forbidden"}
+    })).ok()?);
     if catalog.len()!=IMPLEMENTED_TOOLS.len() {
         return None;
     }

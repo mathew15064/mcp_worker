@@ -1388,7 +1388,7 @@ async fn combined_browser_fleet_reports_current_signed_connection_and_never_cros
 
     let (status,offline) = combined_ui_state(&router,&cookie,"/account/workers").await;
     assert_eq!(status,200);
-    assert_eq!(offline["runtime"]["toolCount"],15);
+    assert_eq!(offline["runtime"]["toolCount"],16);
     let fleet = offline["data"]["workers"].as_array().expect("owner fleet");
     assert_eq!(fleet.len(),1);
     assert_eq!(fleet[0]["id"],fixture.id);
@@ -1413,7 +1413,7 @@ async fn combined_browser_fleet_reports_current_signed_connection_and_never_cros
     let (status,tools) = combined_ui_state(&router,&cookie,"/account/tools").await;
     assert_eq!(status,200);
     assert_eq!(tools["data"]["hasWorker"],true);
-    assert_eq!(tools["data"]["tools"].as_array().expect("catalog").len(),15);
+    assert_eq!(tools["data"]["tools"].as_array().expect("catalog").len(),16);
     let (status,denied) = combined_ui_state(&router,&cookie,"/admin/workers").await;
     assert_eq!(status,401);
     assert_eq!(denied["code"],"LOGIN_REQUIRED");

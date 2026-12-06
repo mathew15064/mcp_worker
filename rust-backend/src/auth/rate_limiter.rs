@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap,VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -162,6 +162,42 @@ impl RateLimiter {
     }
 }
 
+// Unlike the IP-based OAuth endpoint windows, Code Mode needs an exact
+// rolling budget keyed by the verified client (not token or script input).
+// Bound global retained timestamps as well as client count.
+const MAX_SUBCALL_TIMESTAMPS:usize=65_536;
+
+#[derive(Default)]
+pub(crate) struct SubcallRateLimiter {
+    events:VecDeque<(Instant,String)>,
+    clients:HashMap<String,usize>,
+}
+
+impl SubcallRateLimiter {
+    pub(crate) fn admit(&mut self,client:&str,limit:u32,now:Instant)->bool {
+        let window=Duration::from_secs(OAUTH_WINDOW_SECONDS);
+        if !(1..=10_000).contains(&limit) {return false;}
+        // One global queue bounds allocated timestamp capacity even when
+        // thousands of clients alternate between active and expired windows.
+        while self.events.front().is_some_and(|(time,_)|now.saturating_duration_since(*time)>=window) {
+            let Some((_,expired_client))=self.events.pop_front() else {break;};
+            if let Some(count)=self.clients.get_mut(&expired_client) {
+                *count-=1;
+                if *count==0 {self.clients.remove(&expired_client);}
+            }
+        }
+        let used=self.clients.get(client).copied().unwrap_or(0);
+        if used>=limit as usize || self.events.len()>=MAX_SUBCALL_TIMESTAMPS
+            || (used==0 && self.clients.len()>=MAX_TRACKED_ADDRESSES)
+        {
+            return false;
+        }
+        self.events.push_back((now,client.to_owned()));
+        *self.clients.entry(client.to_owned()).or_default()+=1;
+        true
+    }
+}
+
 /// enforce
 ///
 /// @description Rate-limit before invoking the handler. Only transport
@@ -236,4 +272,44 @@ async fn enforce_with_limit(limiter:Arc<Mutex<RateLimiter>>,limit:Option<u32>,re
     response.headers_mut().insert("ratelimit-reset", HeaderValue::from(decision.reset_seconds));
 
     response
+}
+
+#[cfg(test)]
+mod subcall_tests {
+    use super::*;
+
+    #[test]
+    fn rolling_limit_is_client_scoped_and_live_changes_do_not_reset() {
+        let mut limiter=SubcallRateLimiter::default();
+        let start=Instant::now();
+        assert!(limiter.admit("a",2,start));
+        assert!(limiter.admit("a",2,start+Duration::from_secs(30)));
+        assert!(!limiter.admit("a",2,start+Duration::from_secs(59)));
+        assert!(limiter.admit("b",2,start+Duration::from_secs(59)));
+        assert!(!limiter.admit("a",1,start+Duration::from_secs(60)));
+        assert!(limiter.admit("a",2,start+Duration::from_secs(60)));
+        assert!(!limiter.admit("a",2,start+Duration::from_secs(89)));
+        assert!(limiter.admit("a",2,start+Duration::from_secs(90)));
+        assert!(limiter.admit("a",3,start+Duration::from_secs(90)));
+        assert!(!limiter.admit("a",1,start+Duration::from_secs(91)));
+    }
+
+    #[test]
+    fn capacity_does_not_evict_active_budgets() {
+        let mut limiter=SubcallRateLimiter::default();
+        let now=Instant::now();
+        for i in 0..MAX_TRACKED_ADDRESSES {assert!(limiter.admit(&i.to_string(),1,now));}
+        assert!(!limiter.admit("new",1,now));
+        assert!(!limiter.admit("0",1,now));
+        assert!(limiter.admit("new",1,now+Duration::from_secs(60)));
+        assert_eq!(limiter.events.len(),1);
+        let mut limiter=SubcallRateLimiter::default();
+        for i in 0..MAX_SUBCALL_TIMESTAMPS {
+            assert!(limiter.admit(&(i/10_000).to_string(),10_000,now));
+        }
+        assert!(!limiter.admit("extra",10_000,now));
+        assert_eq!(limiter.events.len(),MAX_SUBCALL_TIMESTAMPS);
+        assert!(limiter.admit("extra",10_000,now+Duration::from_secs(60)));
+        assert_eq!(limiter.events.len(),1);
+    }
 }

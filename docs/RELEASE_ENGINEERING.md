@@ -24,7 +24,7 @@ docker build --network=none --pull=false -t mcp-worker-local:review /private/rev
 ```
 
 Run isolated fresh init, readiness, stop/restart, Admin login, OAuth PKCE,
-15 MCP tools, Worker identity and distribution gates. Preserve exact source and
+16 MCP tools, Worker identity and distribution gates. Preserve exact source and
 image inventory, gate exits and independent maintenance/rollback artifacts.
 A local dirty workspace fingerprint is not immutable release provenance.
 

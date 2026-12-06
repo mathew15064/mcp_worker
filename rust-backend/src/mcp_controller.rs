@@ -83,6 +83,7 @@ pub fn fixture_router(context: Arc<McpEndpoint>) -> Option<Router> {
     let router = Router::new()
         .route("/mcp", get(transport).post(transport))
         .route_layer(Extension(Arc::new(Semaphore::new(MCP_IN_FLIGHT_LIMIT))))
+        .route_layer(Extension(Arc::new(tokio::sync::Mutex::new(crate::auth::rate_limiter::SubcallRateLimiter::default()))))
         .route("/.well-known/oauth-protected-resource/mcp", get(protected_resource))
         .route("/.well-known/oauth-protected-resource", get(protected_resource))
         .route("/.well-known/oauth-authorization-server", get(authorization_server))
@@ -94,6 +95,7 @@ pub fn fixture_router(context: Arc<McpEndpoint>) -> Option<Router> {
 async fn transport(
     State(context): State<Arc<McpEndpoint>>,
     Extension(slots): Extension<Arc<Semaphore>>,
+    Extension(subcall_rate): Extension<Arc<tokio::sync::Mutex<crate::auth::rate_limiter::SubcallRateLimiter>>>,
     mut request: Request,
 ) -> Response {
 
@@ -133,7 +135,7 @@ async fn transport(
     let started = Instant::now();
     let token = zeroize::Zeroizing::new(token.to_owned());
     let auth = Arc::new(crate::services::mcp_tool_service::McpToolAuth {
-        token:token.clone(),resource:resource.clone(),
+        token:token.clone(),resource:resource.clone(),strict_worker:false,
     });
     drop(connection);
     request.headers_mut().remove(header::AUTHORIZATION);
@@ -180,7 +182,7 @@ async fn transport(
         None => host.to_owned(),
     };
     let response = match &context.worker {
-        Some(worker) => crate::mcp_tools::handle_request(request,worker.clone(),auth,authority,legacy_task).await,
+        Some(worker) => crate::mcp_tools::handle_request(request,worker.clone(),auth,authority,legacy_task,subcall_rate).await,
         None => status_failure(StatusCode::SERVICE_UNAVAILABLE,"MCP runtime unavailable","UNCONFIGURED"),
     };
 

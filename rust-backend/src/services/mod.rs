@@ -27,3 +27,5 @@ pub(crate) mod ui_state_service;
 pub(crate) mod passkey_service;
 
 pub(crate) mod worker_resource_alert_service;
+
+pub mod code_mode_service;

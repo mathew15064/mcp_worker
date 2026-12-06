@@ -1122,7 +1122,7 @@ async fn oauth_issue_mcp_and_revoke_work_through_the_canonical_entry() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = mcp_sse_body(response).await;
     let tools = body["result"]["tools"].as_array().expect("tools catalog");
-    assert_eq!(tools.len(), 15, "canonical entry exposes the implemented catalog");
+    assert_eq!(tools.len(), 16, "canonical entry exposes the implemented catalog");
     assert!(
         tools.iter().any(|tool| tool["name"] == "runtime_info"),
         "the implemented catalog must be present",

@@ -1039,7 +1039,7 @@ async fn combined_router_public_client_login_consent_exchange_refresh_revoke_and
     assert_eq!(response.status(),StatusCode::OK);
     let result = fixture_sse_response(response).await;
     assert_eq!(result["result"]["structuredContent"]["backend"],"rust");
-    assert_eq!(result["result"]["structuredContent"]["tool_count"],15);
+    assert_eq!(result["result"]["structuredContent"]["tool_count"],16);
 
     let refresh_form = serde_urlencoded::to_string([("grant_type","refresh_token"),("client_id",client_id),
         ("refresh_token",refresh),("resource",RESOURCE)]).expect("refresh form");

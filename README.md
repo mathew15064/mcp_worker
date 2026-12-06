@@ -68,7 +68,7 @@ These examples describe *available tool workflows*, not autonomous execution gua
 
 ## Features
 
-**One gateway, many machines.** Connect multiple Workers and target immutable Worker UUIDs. The server exposes 15 MCP tools for discovery, execution, file operations, Git, code search, checks, and process management.
+**One gateway, many machines.** Connect multiple Workers and target immutable Worker UUIDs. The server exposes 16 MCP tools for discovery, execution, file operations, Git, code search, checks, and process management.
 
 **BYO AI client.** The integration boundary is MCP + OAuth rather than a vendor-specific coding-agent protocol. No Codex CLI or Claude Code runtime is required on the managed host. A compatible AI client is still required on the chat side.
 
@@ -148,7 +148,7 @@ Use an AI chat/agent app with **remote MCP** and compatible **OAuth 2.0 + PKCE**
 
 See the detailed [Remote MCP & OAuth guide](docs/REMOTE_MCP.md).
 
-## MCP tools (15)
+## MCP tools (16)
 
 | Category | Tools | What they do |
 | --- | --- | --- |
@@ -158,6 +158,9 @@ See the detailed [Remote MCP & OAuth guide](docs/REMOTE_MCP.md).
 | Repositories | `repo_snapshot`, `git_diff`, `code_search` | Inspect source, changes and code |
 | Checks | `check_run` | Run configured checks/tests |
 | Processes | `process_start`, `process_status`, `process_logs`, `process_stop` | Start, inspect and stop managed tasks |
+| Code Mode | `code_mode` | Bounded synchronous JavaScript orchestration of existing tools (Linux development candidate) |
+
+Code Mode accepts an explicit Worker UUID, a JavaScript function body, and an optional timeout. Call tools synchronously as `tools.repo_snapshot({repo: "/workspace/project"})`, omitting the Worker/profile in subcalls, then return JSON. Each operation retains its existing authorization. No automatic retries or transactional rollback. Limits: 20 calls, 32 KiB script, 120 s wall time, 16 MiB engine heap, 128 KiB returned JSON. Code Mode subcalls share an in-memory per-OAuth-client rolling 60-second budget using the existing MCP rate setting. Token refresh does not reset that budget; process restart does. A global capacity cap fails closed. Legacy standalone tools and OAuth endpoint limits remain unchanged. Candidate is development-only pending release qualification.
 
 Tools accept `worker: "<UUID>"` for explicit Worker selection. Legacy `profile` arguments remain supported for compatible older workflows.
 
@@ -195,7 +198,7 @@ Read the complete [Security Model](docs/SECURITY_MODEL.md) and [Security Reporti
 | Component | Status |
 | --- | --- |
 | Self-hosted Docker MCP Server, SQLite, Admin, OAuth | Available; tested in the project |
-| 15 MCP tools and outbound Go Worker | Available; Linux and integration coverage |
+| 16 MCP tools and outbound Go Worker | Available; Linux and integration coverage |
 | Linux signed standalone Worker v2.0.0 | Published |
 | Linux Quick Install systemd mode | Personal installer available; native systemd acceptance pending |
 | macOS / Windows installers | Personal scripts implemented; native lifecycle acceptance incomplete |
