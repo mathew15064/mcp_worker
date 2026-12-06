@@ -47,13 +47,15 @@ export function serializePayload(value: unknown, limitBytes: number) {
   const serialized = JSON.stringify(sanitized);
   const bounded = truncateUtf8(serialized ?? 'null', limitBytes);
   if (!bounded.truncated) return { payload: bounded.value, truncated: false };
-  return {
-    payload: JSON.stringify({
-      _audit_truncated: true,
-      preview: bounded.value,
-    }),
-    truncated: true,
-  };
+  // The JSON wrapper and escaping also count toward the persisted byte limit.
+  let preview = bounded.value;
+  let payload = JSON.stringify({ _audit_truncated: true, preview });
+  while (Buffer.byteLength(payload, 'utf8') > limitBytes && preview.length > 0) {
+    preview = preview.slice(0, Math.floor(preview.length / 2));
+    payload = JSON.stringify({ _audit_truncated: true, preview });
+  }
+  if (Buffer.byteLength(payload, 'utf8') > limitBytes) payload = 'null';
+  return { payload, truncated: true };
 }
 
 function parseSseBody(body: string): unknown {
@@ -80,16 +82,19 @@ export function normalizeResponseBody(
   wasTruncated = false,
 ): unknown {
   const raw = String(body || '');
-  if (!raw) return null;
-  if (!wasTruncated) {
-    if (String(contentType).includes('text/event-stream')) {
-      const sse = parseSseBody(raw);
-      if (sse !== null) return sse;
-    }
-    try {
-      return JSON.parse(raw);
-    } catch {}
+  // A cut-off JSON or SSE fragment may contain an incomplete credential or
+  // sensitive-key value that cannot be safely parsed. Retain metadata only.
+  if (wasTruncated) {
+    return { content_type: String(contentType || ''), _audit_truncated: true };
   }
+  if (!raw) return null;
+  if (String(contentType).includes('text/event-stream')) {
+    const sse = parseSseBody(raw);
+    if (sse !== null) return sse;
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {}
   return { content_type: String(contentType || ''), body: redactString(raw) };
 }
 
