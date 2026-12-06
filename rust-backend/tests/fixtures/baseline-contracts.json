@@ -1,0 +1,1154 @@
+{
+    "baseline": "702d72bf369e47dfff446fc90a141e0ef2c763da",
+    "tools": [
+        {
+            "name": "runtime_info",
+            "description": "Return sanitized mcp_worker runtime/build identity, tool schema hash, and a fingerprint over package.json plus the complete MCP-only src tree. Use first after deploy, rebuild, or MCP refresh when you need to verify which version is actually running.",
+            "inputSchema": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {}
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "destructiveHint": false
+            },
+            "execution": {
+                "taskSupport": "forbidden"
+            },
+            "requiredScope": "mcp_worker.read"
+        },
+        {
+            "name": "terminal_list",
+            "description": "List enrolled Workers by immutable ID for MCP execution. Use worker UUID with other tools; legacy profile aliases remain accepted. No SSH credentials.",
+            "inputSchema": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {}
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "destructiveHint": false
+            },
+            "execution": {
+                "taskSupport": "forbidden"
+            },
+            "requiredScope": "mcp_worker.terminal"
+        },
+        {
+            "name": "workspace_exec",
+            "description": "Execute a deterministic one-shot shell command on an enrolled Worker over outbound WSS. Use as the generic fallback; prefer specialized file, Git, search and check tools.",
+            "inputSchema": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {
+                    "worker": {
+                        "description": "Worker ID from terminal_list (preferred execution target)",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "profile": {
+                        "description": "Deprecated: existing execution profile alias for older clients",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                    },
+                    "command": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 32000,
+                        "description": "Shell command to execute on the enrolled Worker"
+                    },
+                    "cwd": {
+                        "description": "Optional working directory on the enrolled Worker; absolute or relative paths are accepted",
+                        "type": "string",
+                        "maxLength": 1000
+                    },
+                    "timeout_ms": {
+                        "default": 30000,
+                        "description": "Execution timeout in milliseconds (max 300000ms / 5 min)",
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 300000
+                    }
+                },
+                "required": [
+                    "command"
+                ]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "idempotentHint": false,
+                "destructiveHint": true
+            },
+            "execution": {
+                "taskSupport": "forbidden"
+            },
+            "requiredScope": "mcp_worker.terminal"
+        },
+        {
+            "name": "artifact_collect",
+            "description": "Collect a read-only verification artifact with size, MIME type, SHA-256, and text when applicable. Use after tests/UI/runtime checks for evidence; do not assume binary upload to another connector unless a real file reference is returned.",
+            "inputSchema": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {
+                    "worker": {
+                        "description": "Worker ID from terminal_list (preferred execution target)",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "profile": {
+                        "description": "Deprecated: existing execution profile alias for older clients",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                    },
+                    "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1000,
+                        "description": "Path to the artifact file on the enrolled Worker; absolute or relative paths are accepted"
+                    },
+                    "max_bytes": {
+                        "default": 2097152,
+                        "description": "Maximum allowed artifact size in bytes (default 2 MiB, max 10 MiB)",
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10485760
+                    }
+                },
+                "required": [
+                    "path"
+                ]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "destructiveHint": false
+            },
+            "execution": {
+                "taskSupport": "forbidden"
+            },
+            "requiredScope": "mcp_worker.terminal"
+        },
+        {
+            "name": "file_read",
+            "description": "Read UTF-8 text with SHA-256 metadata, optionally by line range. Use after code_search or when a file is known, and before editing existing files; prefer bounded ranges over broad reads.",
+            "inputSchema": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {
+                    "worker": {
+                        "description": "Worker ID from terminal_list (preferred execution target)",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "profile": {
+                        "description": "Deprecated: existing execution profile alias for older clients",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                    },
+                    "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2000,
+                        "description": "Path on the configured remote host"
+                    },
+                    "run_as": {
+                        "description": "Optional local user to execute as via sudo -n -u",
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+                    },
+                    "max_bytes": {
+                        "default": 524288,
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2097152
+                    },
+                    "start_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                    }
+                },
+                "required": [
+                    "path"
+                ]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "destructiveHint": false
+            },
+            "execution": {
+                "taskSupport": "forbidden"
+            },
+            "requiredScope": "mcp_worker.terminal"
+        },
+        {
+            "name": "file_write",
+            "description": "Atomically create or fully replace a UTF-8 text file. Use for new files or intentional full-file replacement; prefer file_patch for localized edits. Use expected_sha256 when replacing an existing file from a prior read.",
+            "inputSchema": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {
+                    "worker": {
+                        "description": "Worker ID from terminal_list (preferred execution target)",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "profile": {
+                        "description": "Deprecated: existing execution profile alias for older clients",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                    },
+                    "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2000,
+                        "description": "Path on the configured remote host"
+                    },
+                    "run_as": {
+                        "description": "Optional local user to execute as via sudo -n -u",
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+                    },
+                    "content": {
+                        "type": "string",
+                        "maxLength": 2097152
+                    },
+                    "create_dirs": {
+                        "default": false,
+                        "type": "boolean"
+                    },
+                    "expected_sha256": {
+                        "type": "string",
+                        "pattern": "^[a-fA-F0-9]{64}$"
+                    }
+                },
+                "required": [
+                    "path",
+                    "content"
+                ]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "idempotentHint": false,
+                "destructiveHint": true
+            },
+            "execution": {
+                "taskSupport": "forbidden"
+            },
+            "requiredScope": "mcp_worker.terminal"
+        },
+        {
+            "name": "file_patch",
+            "description": "Apply a deterministic exact-text replacement to a UTF-8 file. Use for localized edits after file_read; pass file_read.sha256 as expected_sha256 whenever available so stale edits fail closed.",
+            "inputSchema": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {
+                    "worker": {
+                        "description": "Worker ID from terminal_list (preferred execution target)",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "profile": {
+                        "description": "Deprecated: existing execution profile alias for older clients",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                    },
+                    "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2000,
+                        "description": "Path on the configured remote host"
+                    },
+                    "run_as": {
+                        "description": "Optional local user to execute as via sudo -n -u",
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+                    },
+                    "old_text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1048576
+                    },
+                    "new_text": {
+                        "type": "string",
+                        "maxLength": 1048576
+                    },
+                    "expected_count": {
+                        "default": 1,
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1000
+                    },
+                    "expected_sha256": {
+                        "description": "Optional SHA-256 guard from a prior file_read; patch fails if the file changed",
+                        "type": "string",
+                        "pattern": "^[a-fA-F0-9]{64}$"
+                    },
+                    "max_bytes": {
+                        "default": 2097152,
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2097152
+                    }
+                },
+                "required": [
+                    "path",
+                    "old_text",
+                    "new_text"
+                ]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "idempotentHint": false,
+                "destructiveHint": true
+            },
+            "execution": {
+                "taskSupport": "forbidden"
+            },
+            "requiredScope": "mcp_worker.terminal"
+        },
+        {
+            "name": "process_start",
+            "description": "Start a long-running command in a managed detached tmux session. Use for servers, watchers, workers, or E2E support processes that outlive one call; use check_run or workspace_exec for finite commands.",
+            "inputSchema": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {
+                    "worker": {
+                        "description": "Worker ID from terminal_list (preferred execution target)",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "profile": {
+                        "description": "Deprecated: existing execution profile alias for older clients",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                    },
+                    "command": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 32000
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "maxLength": 2000
+                    },
+                    "run_as": {
+                        "description": "Optional local user to execute as via sudo -n -u",
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+                    }
+                },
+                "required": [
+                    "command"
+                ]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "idempotentHint": false,
+                "destructiveHint": true
+            },
+            "execution": {
+                "taskSupport": "forbidden"
+            },
+            "requiredScope": "mcp_worker.terminal"
+        },
+        {
+            "name": "process_status",
+            "description": "Inspect state, exit code, PID, and recent output for a process_start process. Use for lifecycle/state checks; use process_logs with a cursor for repeated incremental output reads.",
+            "inputSchema": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {
+                    "worker": {
+                        "description": "Worker ID from terminal_list (preferred execution target)",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "profile": {
+                        "description": "Deprecated: existing execution profile alias for older clients",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                    },
+                    "process_id": {
+                        "type": "string",
+                        "pattern": "^brproc-[a-f0-9]{16}$",
+                        "description": "Managed process identifier returned by process_start"
+                    },
+                    "lines": {
+                        "default": 200,
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1000
+                    }
+                },
+                "required": [
+                    "process_id"
+                ]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "destructiveHint": false
+            },
+            "execution": {
+                "taskSupport": "forbidden"
+            },
+            "requiredScope": "mcp_worker.terminal"
+        },
+        {
+            "name": "process_stop",
+            "description": "Stop and clean up a managed process. Use when a process_start workload is finished or must be cancelled; sends Ctrl-C first and force-cleans after the grace period when requested.",
+            "inputSchema": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {
+                    "worker": {
+                        "description": "Worker ID from terminal_list (preferred execution target)",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "profile": {
+                        "description": "Deprecated: existing execution profile alias for older clients",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                    },
+                    "process_id": {
+                        "type": "string",
+                        "pattern": "^brproc-[a-f0-9]{16}$",
+                        "description": "Managed process identifier returned by process_start"
+                    },
+                    "force": {
+                        "default": true,
+                        "type": "boolean"
+                    },
+                    "grace_ms": {
+                        "default": 1000,
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 5000
+                    },
+                    "lines": {
+                        "default": 200,
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1000
+                    }
+                },
+                "required": [
+                    "process_id"
+                ]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "idempotentHint": false,
+                "destructiveHint": true
+            },
+            "execution": {
+                "taskSupport": "forbidden"
+            },
+            "requiredScope": "mcp_worker.terminal"
+        },
+        {
+            "name": "process_logs",
+            "description": "Read only new output from a process_start process using a byte cursor. Prefer this for repeated polling so prior log output is not resent; use process_status for lifecycle/state checks.",
+            "inputSchema": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {
+                    "worker": {
+                        "description": "Worker ID from terminal_list (preferred execution target)",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "profile": {
+                        "description": "Deprecated: existing execution profile alias for older clients",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                    },
+                    "process_id": {
+                        "type": "string",
+                        "pattern": "^brproc-[a-f0-9]{16}$",
+                        "description": "Managed process identifier returned by process_start"
+                    },
+                    "cursor": {
+                        "default": 0,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                    },
+                    "max_bytes": {
+                        "default": 65536,
+                        "type": "integer",
+                        "minimum": 1024,
+                        "maximum": 524288
+                    }
+                },
+                "required": [
+                    "process_id"
+                ]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "destructiveHint": false
+            },
+            "execution": {
+                "taskSupport": "forbidden"
+            },
+            "requiredScope": "mcp_worker.terminal"
+        },
+        {
+            "name": "repo_snapshot",
+            "description": "Return branch, HEAD, upstream, dirty state, ahead/behind counts, changed files, and optional merge-base in one structured call. Use near the start of a repository task before modifying source.",
+            "inputSchema": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {
+                    "worker": {
+                        "description": "Worker ID from terminal_list (preferred execution target)",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "profile": {
+                        "description": "Deprecated: existing execution profile alias for older clients",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                    },
+                    "repo": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2000,
+                        "description": "Path on the configured remote host"
+                    },
+                    "run_as": {
+                        "description": "Optional local user to execute as via sudo -n -u",
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+                    },
+                    "base": {
+                        "description": "Optional Git base ref such as origin/main",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                    }
+                },
+                "required": [
+                    "repo"
+                ]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "destructiveHint": false
+            },
+            "execution": {
+                "taskSupport": "forbidden"
+            },
+            "requiredScope": "mcp_worker.terminal"
+        },
+        {
+            "name": "git_diff",
+            "description": "Return a bounded structured Git diff with changed-file status, additions/deletions, and unified diff text. Prefer this for pre/post-change review instead of workspace_exec with raw git diff.",
+            "inputSchema": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {
+                    "worker": {
+                        "description": "Worker ID from terminal_list (preferred execution target)",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "profile": {
+                        "description": "Deprecated: existing execution profile alias for older clients",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                    },
+                    "repo": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2000,
+                        "description": "Path on the configured remote host"
+                    },
+                    "run_as": {
+                        "description": "Optional local user to execute as via sudo -n -u",
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+                    },
+                    "base": {
+                        "default": "HEAD",
+                        "description": "Git base ref; defaults to HEAD",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 500
+                    },
+                    "paths": {
+                        "maxItems": 100,
+                        "type": "array",
+                        "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 2000
+                        }
+                    },
+                    "context_lines": {
+                        "default": 5,
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 50
+                    },
+                    "max_diff_bytes": {
+                        "default": 524288,
+                        "type": "integer",
+                        "minimum": 1024,
+                        "maximum": 2097152
+                    }
+                },
+                "required": [
+                    "repo"
+                ]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "destructiveHint": false
+            },
+            "execution": {
+                "taskSupport": "forbidden"
+            },
+            "requiredScope": "mcp_worker.terminal"
+        },
+        {
+            "name": "code_search",
+            "description": "Search source code with ripgrep and return bounded structured file/line/column matches. Use when the relevant file or location is unknown, preferably before broad file_read calls; this is exact/regex search, not semantic similarity search.",
+            "inputSchema": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {
+                    "worker": {
+                        "description": "Worker ID from terminal_list (preferred execution target)",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "profile": {
+                        "description": "Deprecated: existing execution profile alias for older clients",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2000,
+                        "description": "Path on the configured remote host"
+                    },
+                    "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4000
+                    },
+                    "run_as": {
+                        "description": "Optional local user to execute as via sudo -n -u",
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+                    },
+                    "glob": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1000
+                    },
+                    "regex": {
+                        "default": false,
+                        "type": "boolean"
+                    },
+                    "case_sensitive": {
+                        "default": true,
+                        "type": "boolean"
+                    },
+                    "hidden": {
+                        "default": false,
+                        "type": "boolean"
+                    },
+                    "max_results": {
+                        "default": 50,
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 500
+                    }
+                },
+                "required": [
+                    "cwd",
+                    "query"
+                ]
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "destructiveHint": false
+            },
+            "execution": {
+                "taskSupport": "forbidden"
+            },
+            "requiredScope": "mcp_worker.terminal"
+        },
+        {
+            "name": "check_run",
+            "description": "Run a finite test, lint, typecheck, formatter-check, or build command and return compact structured results. Prefer this over workspace_exec for checks where pass/fail and bounded failure context matter.",
+            "inputSchema": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {
+                    "worker": {
+                        "description": "Worker ID from terminal_list (preferred execution target)",
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "profile": {
+                        "description": "Deprecated: existing execution profile alias for older clients",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                    },
+                    "command": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 32000
+                    },
+                    "cwd": {
+                        "type": "string",
+                        "maxLength": 2000
+                    },
+                    "run_as": {
+                        "description": "Optional local user to execute as via sudo -n -u",
+                        "type": "string",
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$"
+                    },
+                    "timeout_ms": {
+                        "default": 120000,
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 300000
+                    },
+                    "tail_lines": {
+                        "default": 200,
+                        "type": "integer",
+                        "minimum": 10,
+                        "maximum": 1000
+                    }
+                },
+                "required": [
+                    "command"
+                ]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "idempotentHint": false,
+                "destructiveHint": false
+            },
+            "execution": {
+                "taskSupport": "forbidden"
+            },
+            "requiredScope": "mcp_worker.terminal"
+        }
+    ],
+    "probes": [
+        {
+            "route": "/healthz",
+            "method": "GET",
+            "status": 200,
+            "contentType": "application/json",
+            "bodyKeys": [
+                "database",
+                "mode",
+                "ok",
+                "service"
+            ]
+        },
+        {
+            "route": "/readyz",
+            "method": "GET",
+            "status": 200,
+            "contentType": "application/json",
+            "bodyKeys": [
+                "database",
+                "ready"
+            ],
+            "ready": true
+        },
+        {
+            "route": "/missing-v4-fixture",
+            "method": "GET",
+            "status": 404,
+            "contentType": "application/json",
+            "bodyKeys": [
+                "code",
+                "error"
+            ],
+            "code": "NOT_FOUND"
+        },
+        {
+            "route": "/api/ui/state",
+            "method": "GET",
+            "status": 200,
+            "contentType": "application/json",
+            "bodyKeys": [
+                "csrfToken",
+                "data",
+                "endpoint",
+                "identity",
+                "registrationEnabled",
+                "role",
+                "runtime",
+                "storage",
+                "turnstile"
+            ]
+        },
+        {
+            "route": "/api/passkeys/config",
+            "method": "GET",
+            "status": 200,
+            "contentType": "application/json",
+            "bodyKeys": [
+                "enabled",
+                "origin",
+                "rpId"
+            ]
+        },
+        {
+            "route": "/.well-known/oauth-protected-resource/mcp",
+            "method": "GET",
+            "status": 200,
+            "contentType": "application/json",
+            "bodyKeys": [
+                "authorization_servers",
+                "bearer_methods_supported",
+                "resource",
+                "resource_name",
+                "scopes_supported"
+            ]
+        },
+        {
+            "route": "/.well-known/oauth-authorization-server",
+            "method": "GET",
+            "status": 200,
+            "contentType": "application/json",
+            "bodyKeys": [
+                "authorization_endpoint",
+                "authorization_response_iss_parameter_supported",
+                "client_id_metadata_document_supported",
+                "code_challenge_methods_supported",
+                "grant_types_supported",
+                "issuer",
+                "registration_endpoint",
+                "response_types_supported",
+                "revocation_endpoint",
+                "scopes_supported",
+                "token_endpoint",
+                "token_endpoint_auth_methods_supported"
+            ]
+        },
+        {
+            "route": "/mcp",
+            "method": "GET",
+            "status": 401,
+            "contentType": "application/json",
+            "bodyKeys": [
+                "code",
+                "error",
+                "message"
+            ],
+            "code": "MISSING_AUTHORIZATION_HEADER"
+        },
+        {
+            "route": "/admin",
+            "method": "GET",
+            "status": 302,
+            "contentType": "text/plain",
+            "bodyKeys": []
+        },
+        {
+            "route": "/account",
+            "method": "GET",
+            "status": 302,
+            "contentType": "text/plain",
+            "bodyKeys": []
+        }
+    ],
+    "schema": [
+        {
+            "type": "index",
+            "name": "idx_mcp_access_tokens_client",
+            "tbl_name": "mcp_oauth_access_tokens",
+            "sql": "CREATE INDEX idx_mcp_access_tokens_client ON mcp_oauth_access_tokens(client_id)"
+        },
+        {
+            "type": "index",
+            "name": "idx_mcp_audit_client",
+            "tbl_name": "mcp_request_audit",
+            "sql": "CREATE INDEX idx_mcp_audit_client ON mcp_request_audit(client_id)"
+        },
+        {
+            "type": "index",
+            "name": "idx_mcp_audit_created",
+            "tbl_name": "mcp_request_audit",
+            "sql": "CREATE INDEX idx_mcp_audit_created ON mcp_request_audit(created_at DESC)"
+        },
+        {
+            "type": "index",
+            "name": "idx_mcp_audit_result",
+            "tbl_name": "mcp_request_audit",
+            "sql": "CREATE INDEX idx_mcp_audit_result ON mcp_request_audit(result)"
+        },
+        {
+            "type": "index",
+            "name": "idx_mcp_audit_tool",
+            "tbl_name": "mcp_request_audit",
+            "sql": "CREATE INDEX idx_mcp_audit_tool ON mcp_request_audit(tool_name)"
+        },
+        {
+            "type": "index",
+            "name": "idx_mcp_auth_codes_client",
+            "tbl_name": "mcp_oauth_authorization_codes",
+            "sql": "CREATE INDEX idx_mcp_auth_codes_client ON mcp_oauth_authorization_codes(client_id)"
+        },
+        {
+            "type": "index",
+            "name": "idx_mcp_clients_owner_user",
+            "tbl_name": "mcp_oauth_clients",
+            "sql": "CREATE INDEX idx_mcp_clients_owner_user ON mcp_oauth_clients(owner_user_id)"
+        },
+        {
+            "type": "index",
+            "name": "idx_mcp_clients_status",
+            "tbl_name": "mcp_oauth_clients",
+            "sql": "CREATE INDEX idx_mcp_clients_status ON mcp_oauth_clients(status)"
+        },
+        {
+            "type": "index",
+            "name": "idx_mcp_refresh_tokens_client",
+            "tbl_name": "mcp_oauth_refresh_tokens",
+            "sql": "CREATE INDEX idx_mcp_refresh_tokens_client ON mcp_oauth_refresh_tokens(client_id)"
+        },
+        {
+            "type": "index",
+            "name": "idx_mcp_refresh_tokens_family",
+            "tbl_name": "mcp_oauth_refresh_tokens",
+            "sql": "CREATE INDEX idx_mcp_refresh_tokens_family ON mcp_oauth_refresh_tokens(token_family_id)"
+        },
+        {
+            "type": "index",
+            "name": "idx_passkey_challenge_expiry",
+            "tbl_name": "passkey_challenges",
+            "sql": "CREATE INDEX idx_passkey_challenge_expiry ON passkey_challenges(expires_at)"
+        },
+        {
+            "type": "index",
+            "name": "idx_passkeys_owner",
+            "tbl_name": "passkeys",
+            "sql": "CREATE INDEX idx_passkeys_owner ON passkeys(owner_id)"
+        },
+        {
+            "type": "index",
+            "name": "idx_terminal_audit_profile",
+            "tbl_name": "terminal_connection_audit",
+            "sql": "CREATE INDEX idx_terminal_audit_profile ON terminal_connection_audit(terminal_profile_id, created_at DESC)"
+        },
+        {
+            "type": "index",
+            "name": "idx_terminal_profiles_name_nocase",
+            "tbl_name": "terminal_profiles",
+            "sql": "CREATE UNIQUE INDEX idx_terminal_profiles_name_nocase ON terminal_profiles(name COLLATE NOCASE)"
+        },
+        {
+            "type": "index",
+            "name": "idx_users_email_unique",
+            "tbl_name": "users",
+            "sql": "CREATE UNIQUE INDEX idx_users_email_unique ON users(email) WHERE email IS NOT NULL"
+        },
+        {
+            "type": "index",
+            "name": "idx_users_principal_unique",
+            "tbl_name": "users",
+            "sql": "CREATE UNIQUE INDEX idx_users_principal_unique ON users(principal_id) WHERE principal_id IS NOT NULL"
+        },
+        {
+            "type": "index",
+            "name": "idx_users_profile_unique",
+            "tbl_name": "users",
+            "sql": "CREATE UNIQUE INDEX idx_users_profile_unique ON users(profile_id) WHERE profile_id IS NOT NULL"
+        },
+        {
+            "type": "index",
+            "name": "idx_worker_enrollment_expires",
+            "tbl_name": "worker_enrollment_tokens",
+            "sql": "CREATE INDEX idx_worker_enrollment_expires ON worker_enrollment_tokens(expires_at)"
+        },
+        {
+            "type": "index",
+            "name": "idx_worker_enrollment_owner_user",
+            "tbl_name": "worker_enrollment_tokens",
+            "sql": "CREATE INDEX idx_worker_enrollment_owner_user ON worker_enrollment_tokens(owner_user_id)"
+        },
+        {
+            "type": "index",
+            "name": "idx_worker_profiles_name_nocase",
+            "tbl_name": "worker_profiles",
+            "sql": "CREATE UNIQUE INDEX idx_worker_profiles_name_nocase ON worker_profiles(name COLLATE NOCASE)"
+        },
+        {
+            "type": "index",
+            "name": "idx_worker_profiles_worker",
+            "tbl_name": "worker_profiles",
+            "sql": "CREATE INDEX idx_worker_profiles_worker ON worker_profiles(worker_id)"
+        },
+        {
+            "type": "index",
+            "name": "idx_workers_admin_name_nocase",
+            "tbl_name": "workers",
+            "sql": "CREATE UNIQUE INDEX idx_workers_admin_name_nocase ON workers(name COLLATE NOCASE) WHERE owner_user_id IS NULL"
+        },
+        {
+            "type": "index",
+            "name": "idx_workers_owner_name_nocase",
+            "tbl_name": "workers",
+            "sql": "CREATE UNIQUE INDEX idx_workers_owner_name_nocase ON workers(owner_user_id, name COLLATE NOCASE) WHERE owner_user_id IS NOT NULL"
+        },
+        {
+            "type": "index",
+            "name": "idx_workers_owner_user",
+            "tbl_name": "workers",
+            "sql": "CREATE INDEX idx_workers_owner_user ON workers(owner_user_id)"
+        },
+        {
+            "type": "index",
+            "name": "idx_workers_status",
+            "tbl_name": "workers",
+            "sql": "CREATE INDEX idx_workers_status ON workers(status)"
+        },
+        {
+            "type": "table",
+            "name": "mcp_oauth_access_tokens",
+            "tbl_name": "mcp_oauth_access_tokens",
+            "sql": "CREATE TABLE mcp_oauth_access_tokens (\n  id TEXT PRIMARY KEY,\n  owner_user_id TEXT REFERENCES users(id) ON DELETE CASCADE,\n  token_hash TEXT NOT NULL UNIQUE,\n  client_id TEXT NOT NULL,\n  principal_id TEXT NOT NULL,\n  resource TEXT NOT NULL,\n  scopes_json TEXT NOT NULL,\n  expires_at TEXT NOT NULL,\n  revoked_at TEXT,\n  created_at TEXT NOT NULL,\n  last_used_at TEXT\n)"
+        },
+        {
+            "type": "table",
+            "name": "mcp_oauth_authorization_codes",
+            "tbl_name": "mcp_oauth_authorization_codes",
+            "sql": "CREATE TABLE mcp_oauth_authorization_codes (\n  id TEXT PRIMARY KEY,\n  code_hash TEXT NOT NULL UNIQUE,\n  client_id TEXT NOT NULL,\n  user_id TEXT NOT NULL,\n  principal_id TEXT NOT NULL,\n  redirect_uri TEXT NOT NULL,\n  resource TEXT NOT NULL,\n  scopes_json TEXT NOT NULL,\n  code_challenge TEXT NOT NULL,\n  code_challenge_method TEXT NOT NULL CHECK(code_challenge_method = 'S256'),\n  expires_at TEXT NOT NULL,\n  used_at TEXT,\n  created_at TEXT NOT NULL\n)"
+        },
+        {
+            "type": "table",
+            "name": "mcp_oauth_clients",
+            "tbl_name": "mcp_oauth_clients",
+            "sql": "CREATE TABLE mcp_oauth_clients (\n  id TEXT PRIMARY KEY,\n  client_id TEXT NOT NULL UNIQUE,\n  client_secret_hash TEXT NOT NULL,\n  is_public INTEGER NOT NULL DEFAULT 0 CHECK(is_public IN (0, 1)),\n  display_name TEXT NOT NULL,\n  principal_id TEXT NOT NULL,\n  profile_id TEXT NOT NULL,\n  owner_user_id TEXT REFERENCES users(id) ON DELETE CASCADE,\n  redirect_uris_json TEXT NOT NULL,\n  allowed_scopes_json TEXT NOT NULL,\n  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'disabled', 'revoked')),\n  created_at TEXT NOT NULL,\n  updated_at TEXT NOT NULL,\n  last_authorized_at TEXT\n)"
+        },
+        {
+            "type": "table",
+            "name": "mcp_oauth_refresh_tokens",
+            "tbl_name": "mcp_oauth_refresh_tokens",
+            "sql": "CREATE TABLE mcp_oauth_refresh_tokens (\n  id TEXT PRIMARY KEY,\n  owner_user_id TEXT REFERENCES users(id) ON DELETE CASCADE,\n  token_hash TEXT NOT NULL UNIQUE,\n  token_family_id TEXT NOT NULL,\n  client_id TEXT NOT NULL,\n  principal_id TEXT NOT NULL,\n  resource TEXT NOT NULL,\n  scopes_json TEXT NOT NULL,\n  expires_at TEXT NOT NULL,\n  revoked_at TEXT,\n  replaced_by_hash TEXT,\n  created_at TEXT NOT NULL,\n  last_used_at TEXT\n)"
+        },
+        {
+            "type": "table",
+            "name": "mcp_request_audit",
+            "tbl_name": "mcp_request_audit",
+            "sql": "CREATE TABLE mcp_request_audit (\n  id TEXT PRIMARY KEY,\n  request_id TEXT NOT NULL,\n  client_id TEXT,\n  principal_id TEXT,\n  actor_id TEXT,\n  mcp_method TEXT NOT NULL,\n  tool_name TEXT,\n  result TEXT NOT NULL CHECK(result IN ('SUCCESS', 'DENIED', 'ERROR')),\n  http_status INTEGER NOT NULL,\n  duration_ms INTEGER NOT NULL,\n  request_payload TEXT,\n  response_payload TEXT,\n  request_truncated INTEGER NOT NULL DEFAULT 0,\n  response_truncated INTEGER NOT NULL DEFAULT 0,\n  created_at TEXT NOT NULL\n)"
+        },
+        {
+            "type": "table",
+            "name": "passkey_challenges",
+            "tbl_name": "passkey_challenges",
+            "sql": "CREATE TABLE passkey_challenges (\n  request_id TEXT PRIMARY KEY NOT NULL,\n  session_binding TEXT NOT NULL,\n  operation TEXT NOT NULL CHECK(operation IN ('register','login')),\n  owner_id TEXT,\n  owner_binding TEXT,\n  user_handle TEXT,\n  challenge TEXT NOT NULL,\n  origin TEXT NOT NULL,\n  rp_id TEXT NOT NULL,\n  expires_at INTEGER NOT NULL,\n  UNIQUE(session_binding, operation)\n)"
+        },
+        {
+            "type": "table",
+            "name": "passkeys",
+            "tbl_name": "passkeys",
+            "sql": "CREATE TABLE passkeys (\n  id TEXT PRIMARY KEY NOT NULL,\n  owner_id TEXT NOT NULL,\n  owner_user_id TEXT REFERENCES users(id) ON DELETE CASCADE,\n  owner_binding TEXT NOT NULL,\n  user_handle TEXT NOT NULL,\n  rp_id TEXT NOT NULL,\n  credential_id TEXT NOT NULL UNIQUE,\n  public_key BLOB NOT NULL,\n  counter INTEGER NOT NULL CHECK(counter >= 0),\n  transports TEXT NOT NULL,\n  name TEXT NOT NULL,\n  created_at TEXT NOT NULL,\n  last_used_at TEXT,\n  CHECK ((owner_user_id IS NULL AND owner_id = 'env-admin') OR\n         (owner_user_id IS NOT NULL AND owner_id = owner_user_id AND owner_id <> 'env-admin'))\n)"
+        },
+        {
+            "type": "table",
+            "name": "sessions",
+            "tbl_name": "sessions",
+            "sql": "CREATE TABLE sessions (\n  sid TEXT PRIMARY KEY,\n  sess TEXT NOT NULL,\n  expired INTEGER NOT NULL\n)"
+        },
+        {
+            "type": "table",
+            "name": "system_settings",
+            "tbl_name": "system_settings",
+            "sql": "CREATE TABLE system_settings (\n  key TEXT PRIMARY KEY,\n  value TEXT NOT NULL,\n  updated_at TEXT NOT NULL\n)"
+        },
+        {
+            "type": "table",
+            "name": "terminal_connection_audit",
+            "tbl_name": "terminal_connection_audit",
+            "sql": "CREATE TABLE terminal_connection_audit (\n  id TEXT PRIMARY KEY,\n  terminal_profile_id TEXT REFERENCES terminal_profiles(id) ON DELETE SET NULL,\n  profile_name_snapshot TEXT NOT NULL,\n  actor_id TEXT,\n  event_type TEXT NOT NULL,\n  outcome TEXT NOT NULL,\n  detail_code TEXT,\n  created_at TEXT NOT NULL\n)"
+        },
+        {
+            "type": "table",
+            "name": "terminal_profiles",
+            "tbl_name": "terminal_profiles",
+            "sql": "CREATE TABLE terminal_profiles (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  description TEXT,\n  host TEXT NOT NULL,\n  port INTEGER NOT NULL CHECK(port BETWEEN 1 AND 65535),\n  username TEXT NOT NULL,\n  credential_envelope TEXT NOT NULL,\n  host_key_fingerprint TEXT,\n  tmux_session TEXT NOT NULL,\n  enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),\n  created_at TEXT NOT NULL,\n  updated_at TEXT NOT NULL\n)"
+        },
+        {
+            "type": "table",
+            "name": "users",
+            "tbl_name": "users",
+            "sql": "CREATE TABLE users (\n  id TEXT PRIMARY KEY,\n  username TEXT UNIQUE NOT NULL,\n  email TEXT UNIQUE,\n  display_name TEXT,\n  password_hash TEXT NOT NULL,\n  role TEXT NOT NULL DEFAULT 'user',\n  status TEXT NOT NULL DEFAULT 'active',\n  principal_id TEXT UNIQUE,\n  profile_id TEXT UNIQUE,\n  session_version INTEGER NOT NULL DEFAULT 1,\n  last_login_at TEXT,\n  created_at TEXT NOT NULL,\n  updated_at TEXT NOT NULL\n)"
+        },
+        {
+            "type": "table",
+            "name": "worker_enrollment_tokens",
+            "tbl_name": "worker_enrollment_tokens",
+            "sql": "CREATE TABLE worker_enrollment_tokens (\n  id TEXT PRIMARY KEY,\n  token_hash TEXT NOT NULL UNIQUE,\n  owner_user_id TEXT,\n  enrollment_type TEXT NOT NULL DEFAULT 'legacy' CHECK(enrollment_type IN ('legacy', 'personal', 'hosted')),\n  expires_at TEXT NOT NULL,\n  used_at TEXT,\n  created_at TEXT NOT NULL\n)"
+        },
+        {
+            "type": "table",
+            "name": "worker_profiles",
+            "tbl_name": "worker_profiles",
+            "sql": "CREATE TABLE worker_profiles (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  description TEXT,\n  worker_id TEXT NOT NULL REFERENCES workers(id) ON DELETE CASCADE,\n  tmux_session TEXT NOT NULL,\n  enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),\n  created_at TEXT NOT NULL,\n  updated_at TEXT NOT NULL\n)"
+        },
+        {
+            "type": "table",
+            "name": "workers",
+            "tbl_name": "workers",
+            "sql": "CREATE TABLE workers (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  public_key TEXT NOT NULL,\n  capabilities_json TEXT NOT NULL,\n  owner_user_id TEXT,\n  hosted_isolated INTEGER NOT NULL DEFAULT 0 CHECK(hosted_isolated IN (0, 1)),\n  execution_mode TEXT NOT NULL DEFAULT 'legacy' CHECK(execution_mode IN ('legacy', 'personal', 'hosted')),\n  enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),\n  status TEXT NOT NULL DEFAULT 'offline',\n  last_seen_at TEXT,\n  created_at TEXT NOT NULL,\n  updated_at TEXT NOT NULL\n)"
+        }
+    ]
+}

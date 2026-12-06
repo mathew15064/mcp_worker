@@ -203,7 +203,6 @@ export function AdminUsers() {
   const users = state?.data.users || [];
   const [filter, setFilter] = useState('');
   const [registration, setRegistration] = useState(state?.data.registrationEnabled || false);
-  const [execution, setExecution] = useState(state?.data.hostedExecutionEnabled || false);
   const [personalEnrollment, setPersonalEnrollment] = useState(
     state?.data.personalEnrollmentEnabled ?? true,
   );
@@ -221,7 +220,7 @@ export function AdminUsers() {
         action={
           <FormDialog
             title="Create user"
-            description="Create an active user account for the hosted platform."
+            description="Create an active user account for this gateway."
             action="/admin/users"
             trigger={
               <Button>
@@ -296,31 +295,6 @@ export function AdminUsers() {
           >
             <Save className="size-4 md:hidden" />
             Save personal enrollment policy
-          </Button>
-        </Section>
-        <Section
-          title="Hosted execution"
-          icon={<ShieldCheck className="size-4"/>}
-          description="Terminal use requires attested, isolated per-user Workers."
-        >
-          <div className="mobile-policy-row flex min-h-10 items-center justify-between gap-5">
-            <div className="min-w-0"><span className="mobile-policy-label text-sm">Enable verified execution</span>
-              <span className="mobile-policy-state block md:hidden" data-enabled={execution}>{execution ? 'Enabled' : 'Disabled'}</span></div>
-            <Switch
-              aria-label="Enable verified execution"
-              checked={execution}
-              onCheckedChange={setExecution}
-            />
-          </div>
-          <Button
-            className="mobile-policy-save mt-5"
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() => void submit('/admin/hosted', { enabled: execution })}
-          >
-            <Save className="size-4 md:hidden" />
-            Save execution policy
           </Button>
         </Section>
       </div>

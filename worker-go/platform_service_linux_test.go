@@ -33,6 +33,12 @@ func TestManagedServiceStatusAndLogsUseSystemToolsWithoutModification(t *testing
 			t.Fatal(err)
 		}
 	}
+	// The service controller invokes sudo -n when the test runner is non-root.
+	// Forward only this expected command to the fixture systemctl.
+	sudoScript := "#!/bin/sh\n[ \"$1\" = -n ] && [ \"$2\" = systemctl ] || exit 1\nshift\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(binDir, "sudo"), []byte(sudoScript), 0700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if err := platformManageService("status"); err != nil {
 		t.Fatalf("status: %v", err)

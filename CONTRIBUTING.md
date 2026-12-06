@@ -1,30 +1,20 @@
 # Contributing
 
-This repository is the V2 source release candidate. Project source is
+This repository is the Rust 4.0 source candidate. Project source is
 licensed under MIT (see LICENSE); third-party license and distribution
 obligations remain separate. Stable signed releases require owner approval.
 
-Keep changes focused on the 15-tool V2 coding gateway. Do not add V3
+Keep changes focused on the 15-tool coding gateway. Do not add unrelated
 business modules, private deployments, operational data or credentials.
 Use a feature branch and a small reviewable change. Explain motivation,
 compatibility, risks and test evidence; include a regression test for fixes.
 
-Development prerequisites: Node 22, npm, Go 1.26.10, Docker/Compose
-and browser dependencies. In an isolated checkout:
-
-    npm ci
-    npm test
-    (cd worker-go && go test -race ./... && go vet ./...)
-    npx playwright install chromium
-    npm run test:e2e
-
-Use disposable databases/Workers only. For additional local release
-verification, run:
-
-    bash scripts/local-verify-quickstart.sh --targeted
-
-The [release engineering guide](docs/RELEASE_ENGINEERING.md) describes the
-opt-in Docker, MySQL, security scan and full PC test gates.
+Use the locked Rust toolchain, Node 22/npm for React build, Go 1.26.10,
+Docker/Compose and existing browser fixtures. Follow AGENTS.md and
+[release engineering](docs/RELEASE_ENGINEERING.md) for locked builds,
+strict Clippy, React checks, Go regression and isolated runtime verification.
+Use only disposable databases and Workers; the retired Node baseline is
+an independent migration/rollback artifact, not the active application.
 Never run installer tests on an enrolled host Worker or production DB.
 Do not commit generated binaries, env files, private keys, backup files,
 reports, screenshots containing credentials or local identity metadata.

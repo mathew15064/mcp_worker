@@ -65,7 +65,7 @@ export function UserHome() {
       </div>
       <Section
         title="Your MCP endpoint"
-        description="Connect ChatGPT once using the shared hosted URL."
+        description="Connect ChatGPT once using the gateway URL."
       >
         <CopyValue value={state?.endpoint || '/mcp'} label="Copy MCP URL" />
         <div className="mt-4 flex flex-wrap gap-2">
@@ -82,8 +82,8 @@ export function UserHome() {
       </Section>
       <div className="mt-5">
         <SecurityNote>
-          Tool execution is restricted to your own identity and approved execution profiles. Hosted
-          terminal access is disabled unless a verified, isolated Worker is provisioned.
+          Tool execution is restricted to your own identity and approved execution profiles. Terminal
+          access requires an authorized Personal Worker.
         </SecurityNote>
       </div>
     </div>
@@ -93,7 +93,7 @@ export function UserHome() {
 export function ConnectChatGPT() {
   const { state } = useApp();
   const steps = [
-    { title: 'Copy MCP URL', description: 'Use this same hosted URL for every approved account.' },
+    { title: 'Copy MCP URL', description: 'Use this same gateway URL for every approved account.' },
     {
       title: 'Add MCP connector in ChatGPT',
       description: 'Enter the URL in your workspace’s connector settings.',
@@ -111,7 +111,7 @@ export function ConnectChatGPT() {
     <div>
       <PageHeading
         title="Connect ChatGPT"
-        description="Add the hosted MCP gateway with no self-hosted infrastructure."
+        description="Connect to this MCP gateway using OAuth."
       />
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(260px,1fr)]">
         <Section
@@ -187,12 +187,12 @@ export function MyTools() {
         >
           <div className="flex items-center gap-2">
             <LockKeyhole className="size-5 text-muted-foreground" />
-            <StatusBadge status={enabled ? 'Isolated' : 'Disabled'} />
+            <StatusBadge status={enabled ? 'Personal' : 'Disabled'} />
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
             {enabled
-              ? 'An authorized Personal Worker or attested Hosted Worker is configured. Your OAuth client must still have terminal scope.'
-              : 'Your host operator must provision and attest an isolated Worker before execution is allowed.'}
+              ? 'An authorized Personal Worker is configured. Your OAuth client must still have terminal scope.'
+              : 'Enroll an authorized Personal Worker before execution is allowed.'}
           </p>
         </Section>
       </div>

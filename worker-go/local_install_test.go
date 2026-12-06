@@ -105,3 +105,26 @@ func TestMigrationPreservesSignedTrustGuard(t *testing.T) {
 		t.Fatal("Read-only check changed signed record")
 	}
 }
+
+func TestPersonalLoginTransportGuards(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MCP_WORKER_WORKER_HOME", "")
+	t.Setenv("MCP_WORKER_WORKER_ALLOW_INSECURE_HTTP", "")
+	t.Setenv("MCP_WORKER_WORKER_ENROLLMENT_TOKEN", "")
+	command, options, err := parseArgs([]string{"login", "--server", "https://fixture.invalid", "--personal-install"})
+	if err != nil || command != "login" || options["personal-install"] != "true" {
+		t.Fatalf("personal installer CLI parse failed: %v", err)
+	}
+	for _, server := range []string{"http://fixture.invalid", "https://fixture.invalid/path", "https://user@fixture.invalid", "https://fixture.invalid?query=1"} {
+		if err := login(cliOptions{"personal-install": "true", "server": server}); err == nil {
+			t.Fatalf("unsafe personal enrollment origin accepted: %s", server)
+		}
+	}
+	if err := login(cliOptions{"personal-install": "true", "server": "https://fixture.invalid", "token": "synthetic"}); errorCode(err) != "WORKER_ENROLLMENT_INVALID" {
+		t.Fatalf("personal installer accepted command-line grant: %v", err)
+	}
+	t.Setenv("MCP_WORKER_WORKER_ENROLLMENT_TOKEN", "synthetic")
+	if err := login(options); errorCode(err) != "WORKER_ENROLLMENT_INVALID" {
+		t.Fatalf("personal installer accepted environment grant: %v", err)
+	}
+}

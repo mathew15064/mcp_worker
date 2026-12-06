@@ -132,9 +132,18 @@ func serviceUnitName() string {
 		return "worker_mcp.service"
 	case "systemd:mcp_worker.service":
 		return "mcp_worker.service"
+	case "personal-launchagent":
+		if runtime.GOOS == "darwin" {
+			return "org.mcp-worker.personal"
+		}
+	case "personal-scheduled-task":
+		if runtime.GOOS == "windows" {
+			return "personal-scheduled-task"
+		}
 	default:
 		return ""
 	}
+	return ""
 }
 
 func ensureWorkerHome() error {
@@ -216,7 +225,7 @@ func parseArgs(args []string) (string, cliOptions, error) {
 		options["action"] = serviceAction
 	}
 	flags := map[string]bool{"allow-shell": true, "no-start": true, "insecure-http": true,
-		"systemd": true, "keep-config": true, "yes": true, "disable": true, "check": true}
+		"systemd": true, "keep-config": true, "yes": true, "disable": true, "check": true, "personal-install": true}
 	for i := 1; i < len(args); i++ {
 		arg := args[i]
 		if !strings.HasPrefix(arg, "--") {
@@ -339,22 +348,6 @@ func hiddenPrompt(question string) (string, error) {
 	return strings.TrimSpace(string(value)), err
 }
 
-func yesNo(reader *bufio.Reader, question string, def bool) (bool, error) {
-	suffix := " [y/N]"
-	if def {
-		suffix = " [Y/n]"
-	}
-	value, err := prompt(reader, question+suffix, "")
-	if err != nil {
-		return false, err
-	}
-	value = strings.ToLower(strings.TrimSpace(value))
-	if value == "" {
-		return def, nil
-	}
-	return value == "y" || value == "yes", nil
-}
-
 func generateIdentity() (string, string, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -387,23 +380,6 @@ func parsePrivateKey(text string) (ed25519.PrivateKey, error) {
 		return nil, fail("WORKER_PRIVATE_KEY_INVALID", "Worker private key is not Ed25519.")
 	}
 	return priv, nil
-}
-
-func commandExists(name string) bool { _, err := exec.LookPath(name); return err == nil }
-
-func ensureTmuxSession(session, cwd string) (bool, bool, error) {
-	if !commandExists("tmux") {
-		return false, false, nil
-	}
-	if exec.Command("tmux", "has-session", "-t", "="+session).Run() == nil {
-		return true, false, nil
-	}
-	cmd := exec.Command("tmux", "new-session", "-d", "-s", session, "-c", cwd)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return true, false, fail("TMUX_CREATE_FAILED", strings.TrimSpace(string(out)))
-	}
-	return true, true, nil
 }
 
 func processAlive(pid int) bool {
@@ -580,6 +556,10 @@ func login(options cliOptions) error {
 	}
 	reader := bufio.NewReader(os.Stdin)
 	insecure := options["insecure-http"] == "true" || os.Getenv("MCP_WORKER_WORKER_ALLOW_INSECURE_HTTP") == "true"
+	personalInstall := options["personal-install"] == "true"
+	if personalInstall && (insecure || options["server"] == "") {
+		return fail("WORKER_TLS_REQUIRED", "Personal installer requires an explicit HTTPS server without insecure overrides.")
+	}
 	serverInput := options["server"]
 	if serverInput == "" {
 		serverInput = os.Getenv("MCP_WORKER_WORKER_SERVER_URL")
@@ -598,14 +578,37 @@ func login(options cliOptions) error {
 	if err != nil {
 		return err
 	}
-	token := options["token"]
-	if token == "" {
-		token = os.Getenv("MCP_WORKER_WORKER_ENROLLMENT_TOKEN")
+	if personalInstall {
+		origin, parseErr := url.Parse(serverInput)
+		if parseErr != nil || origin.User != nil || origin.Opaque != "" || origin.ForceQuery ||
+			origin.RawPath != "" || origin.RawQuery != "" || origin.Fragment != "" || serverInput != serverURL {
+			return fail("WORKER_SERVER_URL_INVALID", "Personal installation requires the exact HTTPS origin.")
+		}
 	}
-	if token == "" {
-		token, err = hiddenPrompt("One-time enrollment token")
-		if err != nil {
-			return err
+	token := options["token"]
+	if personalInstall {
+		// The installer supplies the hidden prompt result through stdin only.
+		// No token argument or inherited environment reaches the detached Worker.
+		if token != "" || os.Getenv("MCP_WORKER_WORKER_ENROLLMENT_TOKEN") != "" {
+			return fail("WORKER_ENROLLMENT_INVALID", "Personal installer accepts the grant on stdin only.")
+		}
+		line, readErr := reader.ReadSlice('\n')
+		if readErr != nil {
+			return fail("WORKER_ENROLLMENT_INVALID", "Personal installer requires a complete grant line.")
+		}
+		token = strings.TrimSuffix(string(line), "\n")
+		if runtime.GOOS == "windows" {
+			token = strings.TrimSuffix(token, "\r")
+		}
+	} else {
+		if token == "" {
+			token = os.Getenv("MCP_WORKER_WORKER_ENROLLMENT_TOKEN")
+		}
+		if token == "" {
+			token, err = hiddenPrompt("One-time enrollment token")
+			if err != nil {
+				return err
+			}
 		}
 	}
 	if !strings.HasPrefix(token, "br_enroll_") {
@@ -653,6 +656,10 @@ func login(options cliOptions) error {
 	req, _ := http.NewRequest(http.MethodPost, serverURL+"/worker/v1/enroll", bytes.NewReader(body))
 	req.Header.Set("content-type", "application/json")
 	client := &http.Client{Timeout: 20 * time.Second}
+	if personalInstall {
+		// A redirect must never forward the one-time enrollment body.
+		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -759,6 +766,7 @@ Usage:
   mcp_worker migrate --sha256 SHA256 --yes
   mcp_worker uninstall [--yes] [--keep-config]
   mcp_worker update --version X.Y.Z --commit FULL_SHA --manifest-sha256 FULL_SHA256
+  mcp_worker personal-update --version X.Y.Z --commit FULL_SHA --manifest-sha256 FULL_SHA256 (Linux unsigned local install only)
   mcp_worker version
 
 Login options:
@@ -1036,9 +1044,6 @@ func clamp(v, min, max int) int {
 	return v
 }
 
-func inspectTmux(session string) (map[string]any, error) {
-	return inspectTmuxContext(context.Background(), session)
-}
 func inspectTmuxContext(ctx context.Context, session string) (map[string]any, error) {
 	if _, err := validateTmuxSession(session); err != nil {
 		return nil, err
@@ -1251,9 +1256,6 @@ func (a *Agent) getOrCreateShellContext(ctx context.Context, key string, cols, r
 	return session, nil
 }
 
-func (a *Agent) shellInspect(p map[string]any) (any, error) {
-	return a.shellInspectContext(context.Background(), p)
-}
 func (a *Agent) shellInspectContext(ctx context.Context, p map[string]any) (any, error) {
 	session, err := a.getOrCreateShellContext(ctx, payloadString(p, "session_key"), 80, 24)
 	if err != nil {
@@ -1262,9 +1264,6 @@ func (a *Agent) shellInspectContext(ctx context.Context, p map[string]any) (any,
 	return session.info(), nil
 }
 
-func (a *Agent) shellSend(p map[string]any) (any, error) {
-	return a.shellSendContext(context.Background(), p)
-}
 func (a *Agent) shellSendContext(ctx context.Context, p map[string]any) (any, error) {
 	session, err := a.getOrCreateShellContext(ctx, payloadString(p, "session_key"), 80, 24)
 	if err != nil {
@@ -1290,9 +1289,6 @@ func (a *Agent) shellSendContext(ctx context.Context, p map[string]any) (any, er
 	return map[string]any{"code": "INPUT_SENT", "target_pane": "shell", "pane_current_command": filepath.Base(session.shell)}, nil
 }
 
-func (a *Agent) shellRead(p map[string]any) (any, error) {
-	return a.shellReadContext(context.Background(), p)
-}
 func (a *Agent) shellReadContext(ctx context.Context, p map[string]any) (any, error) {
 	session, err := a.getOrCreateShellContext(ctx, payloadString(p, "session_key"), 80, 24)
 	if err != nil {
@@ -1316,9 +1312,6 @@ func (a *Agent) shellReadContext(ctx context.Context, p map[string]any) (any, er
 	return map[string]any{"text": strings.Join(rows[start:], "\n"), "lines": minInt(count, lines), "truncated": count > lines, "target_pane": "shell", "pane_current_command": filepath.Base(session.shell)}, nil
 }
 
-func (a *Agent) shellInterrupt(p map[string]any) (any, error) {
-	return a.shellInterruptContext(context.Background(), p)
-}
 func (a *Agent) shellInterruptContext(ctx context.Context, p map[string]any) (any, error) {
 	session, err := a.getOrCreateShellContext(ctx, payloadString(p, "session_key"), 80, 24)
 	if err != nil {
@@ -2467,6 +2460,10 @@ func main() {
 		err = runForeground(command == "__agent")
 	case "update":
 		err = updateSignedRelease(options)
+	case "personal-update":
+		err = updatePersonal(options)
+	case "personal-stage":
+		err = stagePersonalUpdate(options)
 	case "install":
 		err = installLocalDev(options)
 	case "migrate":

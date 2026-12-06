@@ -3,7 +3,6 @@ import { useSearchParams } from 'react-router-dom';
 import { Activity, Ban, CircleCheck, Copy, KeyRound, Pencil, Plus, RefreshCw, ScanSearch, Server, ShieldCheck, ShieldX, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { WorkerInstallGuide } from '@/components/worker-install-guide';
-import { DevWorkerInstall } from '@/components/dev-worker-install';
 import { RowActions } from '@/components/row-actions';
 import { useIsMobile } from '@/hooks/use-mobile';
 import type { Worker } from '@/types';
@@ -365,7 +364,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                           </TableCell>
                         )}
                         <TableCell data-label="Isolation">
-                          <StatusBadge status={worker.hosted_isolated ? 'Isolated' : worker.execution_mode === 'personal' ? 'Personal' : 'Unattested'} />
+                          <StatusBadge status={worker.execution_mode === 'hosted' ? 'Retired' : worker.execution_mode === 'personal' ? 'Personal' : 'Legacy'} />
                         </TableCell>
                         <TableCell data-label="Last seen" className="text-xs text-muted-foreground">
                           {worker.last_seen_at
@@ -456,7 +455,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
               <ShieldCheck className="size-4" />
               <AlertTitle>Public Worker distribution gated</AlertTitle>
               <AlertDescription>
-                Public signed binary downloads remain disabled. The separate authenticated Dev channel does not change this gate.
+                Public signed binary downloads remain disabled. Personal and Dev channels do not change this gate.
                 {' '}Existing Workers can log in directly to this server without a new release.
                 {personal ? ' Personal Workers run on your own machine.' : ' Admin development enrollment remains separate.'}
               </AlertDescription>
@@ -486,24 +485,21 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
             {personal && !canEnroll ? (
               <p className="text-sm text-muted-foreground" role="status">
                 Personal enrollment has been disabled by your administrator. Contact your host
-                operator to request access or an isolated Hosted Worker.
+                operator to request access.
               </p>
             ) : (
               <SecurityNote>
                 Generate the token, copy it from the one-time dialog, and paste it at the hidden
-                prompt when you run <code className="font-mono">mcp_worker login</code>. Never put
-                the token directly in a command or share it with others. Keep the installed Worker and its identity; use a reviewed signed installer or the explicitly enabled Dev channel only for a new machine.
+                prompt in the Personal installer or when you run <code className="font-mono">mcp_worker login</code>. Never put
+                the token directly in a command or share it with others. Keep the installed Worker and its identity; use an enabled Personal installer or a reviewed signed installer only for a new machine.
               </SecurityNote>
             )}
           </Section>
           <Section
             title="Connect or install Worker"
-            description="Log in directly by server address. Existing Workers do not need a reinstall; new installations use an approved signed package or the explicitly enabled Dev channel for approved accounts from this server."
+            description="Log in directly by server address. Existing Workers do not need a reinstall; new installations use an enabled Personal installer or an approved signed package."
           >
-            <div className="flex flex-col gap-4">
-              <div className="order-2 md:order-1"><WorkerInstallGuide mcpEndpoint={state?.endpoint || ''} distributionApproved={releaseApproved} /></div>
-              <div className="order-1 md:order-2"><DevWorkerInstall personal={personal} status={state?.data.devWorker} csrfToken={state?.csrfToken || ''} /></div>
-            </div>
+            <WorkerInstallGuide mcpEndpoint={state?.endpoint || ''} distributionApproved={releaseApproved} personalDistribution={state?.data.personalDistribution} />
           </Section>
         </TabsContent>
       </Tabs>

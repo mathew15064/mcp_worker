@@ -4,40 +4,29 @@ This branch builds **one application image and one SQLite app-data volume**. The
 
 ## Source checks
 
-Run from the reviewed, clean branch with Node 22:
+Use locked Rust build/test and strict Clippy, locked React build/lint and Go
+module verification, tests, vet and reviewed cross-builds. Run actual HTTPS,
+MCP, browser, Worker and SQLite migration/rollback gates using synthetic
+fixtures. Keep the historical Node baseline separate from the active checkout.
+No root npm server package or Node runtime build is required.
+
+## Package an isolated candidate
+
+Build the optimized Rust binary and React assets independently. Prepare a new
+private context containing exactly the reviewed root Dockerfile, mcp-worker,
+ui/ (web/dist contents) and worker-personal/ (the reviewed manifest and eight
+binaries). Verify hashes before and after the Docker build. Use a new local tag
+and the pinned local base image; never send the full source checkout or a
+database to Docker. Example:
 
 ```sh
-npm ci
-npm run typecheck
-npm run lint:typed
-npm run format:check
-npm test
+docker build --network=none --pull=false -t mcp-worker-local:review /private/reviewed-context
 ```
 
-The source must match the exact Git commit being reviewed. Node TAP skips are not release evidence for the skipped scenario. Execute targeted native/Worker/browser tests in disposable environments when their prerequisites are available:
-
-```sh
-bash scripts/local-verify-quickstart.sh --targeted
-T5_BROWSER_SANDBOX=1 bash scripts/local-verify-quickstart.sh --full
-```
-
-The full runner records PASS / FAIL / NOT_TESTED. A missing required gate returns a **NO_GO**, not an implicit pass. The optional isolated outbound Go Worker test uses fresh SQLite in a disposable Docker container, never an external database.
-
-## Build a candidate, never overwrite an existing tag
-
-```sh
-sha="$(git rev-parse HEAD)"
-tree="$(git rev-parse 'HEAD^{tree}')"
-test -z "$(git status --porcelain)"
-docker build --pull=false -f Dockerfile \
-  --build-arg "MCP_WORKER_GIT_SHA=$sha" \
-  --build-arg "MCP_WORKER_TREE_SHA=$tree" \
-  --build-arg "MCP_WORKER_BUILD_TIME=$(git show -s --format=%cI HEAD)" \
-  -t mcp-worker-local:review .
-bash scripts/verify-oci-image-local.sh mcp-worker-local:review standalone
-```
-
-Test a new Compose project with `MCP_WORKER_SETUP_PROJECT` and `MCP_WORKER_SETUP_PORT` on an unused loopback port. Check `./setup.sh --init`, Admin login, readiness, OAuth PKCE, 15 MCP tools, Worker identity, stop/restart persistence, and the Worker installer 503 gate. Keep user volumes out of tests.
+Run isolated fresh init, readiness, stop/restart, Admin login, OAuth PKCE,
+15 MCP tools, Worker identity and distribution gates. Preserve exact source and
+image inventory, gate exits and independent maintenance/rollback artifacts.
+A local dirty workspace fingerprint is not immutable release provenance.
 
 The separately approved offline Trivy / CycloneDX gate now accepts only the application image:
 

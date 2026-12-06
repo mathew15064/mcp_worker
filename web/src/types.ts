@@ -50,7 +50,6 @@ export interface Worker {
   enabled: boolean;
   connected: boolean;
   capabilities?: string[];
-  hosted_isolated?: boolean;
   execution_mode?: 'legacy' | 'personal' | 'hosted';
   last_seen_at?: string | null;
   runtime_report?: WorkerRuntimeReport | null;
@@ -62,7 +61,6 @@ export interface Profile {
   worker_name?: string;
   description?: string | null;
   enabled: boolean | number;
-  hosted_isolated?: boolean;
   execution_mode?: 'legacy' | 'personal' | 'hosted';
   worker_status?: string;
 }
@@ -139,7 +137,6 @@ export interface PageData {
   telegram?: TelegramSettings;
   turnstile?: TurnstileSettings;
   registrationEnabled?: boolean;
-  hostedExecutionEnabled?: boolean;
   personalEnrollmentEnabled?: boolean;
   hasWorker?: boolean;
   clientCount?: number;
@@ -150,10 +147,8 @@ export interface PageData {
   filters?: { query: string; clientId: string; toolName: string; result: string };
   consent?: Consent;
   release?: { productionDistributionApproved: boolean; decision: string };
-  devWorker?: { available: false; code: string } | {
-    available: true; code: 'DEV_UNSIGNED'; version: string; commit: string;
-    manifestSha256: string; origin: string; artifacts: Array<{ file: string; sha256: string }>;
-  };
+  personalDistribution?: { available: true; origin: string; version: string; commit: string; manifestSha256: string; platforms?: Array<'linux' | 'macos' | 'windows'> };
+
 }
 export interface UiState {
   role: Role;

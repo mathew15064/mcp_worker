@@ -1,0 +1,2156 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use axum::{Router, extract::{State, ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade}}, http::{HeaderMap, StatusCode}, response::{IntoResponse, Response}, routing::get};
+use chrono::{DateTime, SecondsFormat, Utc};
+use tokio::sync::{Mutex, watch, mpsc, oneshot, Semaphore, OwnedSemaphorePermit};
+
+use crate::database::runtime::DatabaseRuntime;
+use crate::repositories::worker_repository::{self, WorkerScope};
+use crate::services::worker_execution_service::{self, ExecutionError};
+use crate::services::worker_action_service::{RemoteUninstallAuthorization,AuthorizedMutationError,WorkerActionError};
+use crate::services::mcp_tool_service::{self as mcp_tools,McpToolAuth,ToolFailure,McpJobRequest,FileMutationRequest,McpJobKind,ResolvedTarget};
+use crate::auth::oauth_resource_service::AuthenticatedPrincipal;
+use crate::services::worker_auth_service::{self, AuthenticatedWorker, ConnectRequest, WorkerAuthError, WorkerAuthService};
+use crate::services::worker_connection_broker::{BrokerError, ConnectionHandle, JobOutcome, JobRequest, WorkerConnectionBroker};
+use crate::services::worker_protocol::{self, InboundMessage, OutboundMessage};
+use crate::services::worker_stream_service::{self as streams, FixtureStream, StreamHandle, StreamRequest, StreamCommand, StreamError, StreamEvent, StreamOutput, StreamRecord, StreamState};
+
+const REVALIDATE_INTERVAL: Duration = Duration::from_secs(20);
+const SEND_TIMEOUT: Duration = Duration::from_secs(2);
+const OUTBOUND_QUEUE_SLOTS: usize = 2;
+const CONTROL_QUEUE_SLOTS: usize = 1;
+const CONNECTION_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+const CONNECTION_PROBE_NONCE_BYTES: usize = 12;
+const MAX_ALERT_DELIVERIES: usize = 8;
+const CONTROL_GLOBAL_BYTES: usize = 64 * 1024;
+const OUTBOUND_GLOBAL_BYTES: usize = 8 * 1024 * 1024;
+const STREAM_OUTPUT_GLOBAL_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PRESENCE_REPAIRS: usize = 1024;
+const MAX_SOCKET_TASKS: u32 = 1024;
+const SOCKET_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy)]
+struct SocketClose {
+    code: u16,
+    reason: &'static str,
+}
+
+impl SocketClose {
+    const NORMAL: Self = Self { code: 1000, reason: "" };
+    const SHUTDOWN: Self = Self { code: 1001, reason: "server-shutdown" };
+    const REPLACED: Self = Self { code: 4001, reason: "replaced" };
+    const EXPIRED: Self = Self { code: 4002, reason: "heartbeat-expired" };
+    const OWNER_DISABLED: Self = Self { code: 4003, reason: "owner-disabled" };
+    const WORKER_DISABLED: Self = Self { code: 4003, reason: "worker-disabled" };
+    const IDENTITY_CHANGED: Self = Self { code: 4003, reason: "worker-identity-changed" };
+    const CAPABILITY_REVOKED: Self = Self { code: 4003, reason: "worker-capability-revoked" };
+    const UNAVAILABLE: Self = Self { code: 4003, reason: "worker-status-unavailable" };
+    const REMOVED: Self = Self { code: 4004, reason: "worker-removed" };
+    const STREAM_FAILURE: Self = Self { code: 1011, reason: "stream-failed" };
+}
+
+/// WorkerDisconnect
+///
+/// @description Business reason for an administrative disconnect, mapped to
+/// the baseline authoritative close code. Callers must pass the reason that
+/// matches the committed database change; the socket is never closed with a
+/// generic code when a specific one is known.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WorkerDisconnect {
+    Disabled,
+    Removed,
+}
+
+impl WorkerDisconnect {
+
+    fn socket_close(self) -> SocketClose {
+
+        match self {
+            Self::Disabled => SocketClose::WORKER_DISABLED,
+            Self::Removed => SocketClose::REMOVED,
+        }
+    }
+}
+
+/// GenerationLease
+///
+/// @description A live transport-state guard bound to one exact generation.
+/// The holder is the only actor that can observe and then act on that
+/// generation without a reconnect interleaving. It must acquire the database
+/// lock after this lease, never before, to preserve the transport -> database
+/// order used by socket registration.
+pub struct GenerationLease<'a> {
+    _state: tokio::sync::MutexGuard<'a, TransportState>,
+    handle: ConnectionHandle,
+}
+
+impl GenerationLease<'_> {
+
+    /// handle
+    ///
+    /// @description Return the exact generation this lease observed. Callers
+    /// may clone it and later pass it to `disconnect_generation`.
+    pub fn handle(&self) -> &ConnectionHandle {
+
+        (&self.handle) as _
+    }
+}
+
+/// MutationLease
+///
+/// @description A transport-state guard that a lifecycle mutation holds for
+/// its whole database transaction, whether or not a socket is registered. It
+/// is distinct from `GenerationLease`: that online lease refuses to exist for
+/// an offline or expired Worker, which would leave the transport lock
+/// unheld and let a registration interleave with the committed write. This
+/// lease is always returned and carries the exact registered generation, or
+/// None when no socket is registered. It captures a registered but
+/// heartbeat-expired generation too, because that socket still exists and is
+/// owned by this Worker: a disable or removal must be able to close precisely
+/// it (and nothing else). It must still be acquired before the database lock
+/// (sessions -> transport -> database), and its acquisition never waits on
+/// database or network work.
+pub struct MutationLease<'a> {
+    _state: tokio::sync::MutexGuard<'a, TransportState>,
+    handle: Option<ConnectionHandle>,
+}
+
+impl MutationLease<'_> {
+
+    /// handle
+    ///
+    /// @description Return the exact generation registered while the lease was
+    /// acquired, or None when no socket was registered. Callers may clone it
+    /// and later pass it to `disconnect_generation`, which is a no-op once a
+    /// replacement generation owns the socket.
+    pub fn handle(&self) -> Option<&ConnectionHandle> {
+
+        self.handle.as_ref()
+    }
+}
+
+struct PendingConnectionProbe {
+    nonce: Vec<u8>,
+    started: Instant,
+    deadline: Instant,
+    reply: oneshot::Sender<u64>,
+}
+
+struct LiveConnection {
+    handle: ConnectionHandle,
+    stop: watch::Sender<SocketClose>,
+    outbound: mpsc::Sender<QueuedJob>,
+    control: mpsc::Sender<QueuedJob>,
+    streams: HashMap<String, StreamRecord>,
+    probe: Option<PendingConnectionProbe>,
+}
+
+
+enum FrameTarget {
+    ConnectionProbe,
+    Job(String),
+    McpJob { id:String, auth:Arc<McpToolAuth>, target:String, principal_id:String, client_id:String, owner:Option<String>, profile_id:Option<String> },
+    UpdateCheck(String),
+    RemoteUninstall {id:String,authorization:Arc<RemoteUninstallAuthorization>},
+    Stream { id: String, closing: bool },
+}
+
+struct QueuedJob {
+    target: FrameTarget,
+    frame: Vec<u8>,
+    deadline: Instant,
+    // Count bytes until the socket send finishes, including dequeued frames.
+    _budget: OwnedSemaphorePermit,
+}
+
+pub struct FixtureJob {
+    pub job_id: String,
+    pub outcome: oneshot::Receiver<JobOutcome>,
+}
+
+#[derive(Debug)]
+pub enum EnqueueError {
+    Offline,
+    Backpressure,
+    Execution(ExecutionError),
+}
+
+#[derive(Default)]
+struct TransportState {
+    closed: bool,
+    presence_repairs: HashSet<String>,
+    auth: WorkerAuthService,
+    broker: WorkerConnectionBroker,
+    live: HashMap<String, LiveConnection>,
+}
+
+/// MutationBinding
+///
+/// @description Pin multi-step file mutations to the original principal, scoped target
+/// and signed socket generation. This is not a filesystem lock.
+struct MutationBinding {
+    principal: AuthenticatedPrincipal,
+    target: ResolvedTarget,
+    handle: ConnectionHandle,
+}
+
+impl MutationBinding {
+
+    fn matches(&self,principal:&AuthenticatedPrincipal,target:&ResolvedTarget,handle:&ConnectionHandle) -> bool {
+
+        self.handle==*handle && self.target.worker_id==target.worker_id
+            && self.target.profile_id==target.profile_id
+            && self.principal.principal_id==principal.principal_id
+            && self.principal.client_id==principal.client_id
+            && self.principal.owner_user_id==principal.owner_user_id
+    }
+}
+
+/// WorkerEndpoint
+///
+/// @description Explicit disposable WebSocket transport. No default routes,
+/// TLS configuration or enrollment HTTP are exposed. Internal fixture enqueue
+/// requires an already authorized caller scope; no dispatch HTTP route.
+/// All lifecycle paths lock transport state before the database connection.
+pub struct WorkerEndpoint {
+    database: Arc<DatabaseRuntime>,
+    state: Mutex<TransportState>,
+    outbound_budget: Arc<Semaphore>,
+    control_budget: Arc<Semaphore>,
+    stream_output_budget: Arc<Semaphore>,
+    socket_tasks: Arc<Semaphore>,
+    alert_slots: Arc<Semaphore>,
+    alert_application_key: Option<zeroize::Zeroizing<String>>,
+}
+
+impl WorkerEndpoint {
+
+    /// new
+    ///
+    /// @description Consume an exclusive disposable database and clear stale
+    /// presence before any socket can register. Refuse startup on write failure.
+    pub async fn new(database: DatabaseRuntime) -> Option<Arc<Self>> {
+
+        Self::new_with_application_key(database,None).await
+    }
+
+    pub(crate) async fn new_with_application_key(database:DatabaseRuntime,application_key:Option<String>) -> Option<Arc<Self>> {
+
+        if !database.accepts_gateway() {
+            return None;
+        }
+
+        {
+            let mut connection = database.connection()?.lock().await;
+            worker_repository::reset_stale_presence(&mut connection,&wall_time()).await.ok()?;
+        }
+
+        let context = Arc::new(Self { database:Arc::new(database), state: Mutex::new(TransportState::default()), outbound_budget: Arc::new(Semaphore::new(OUTBOUND_GLOBAL_BYTES)), stream_output_budget: Arc::new(Semaphore::new(STREAM_OUTPUT_GLOBAL_BYTES)), control_budget: Arc::new(Semaphore::new(CONTROL_GLOBAL_BYTES)), socket_tasks: Arc::new(Semaphore::new(MAX_SOCKET_TASKS as usize)), alert_slots:Arc::new(Semaphore::new(MAX_ALERT_DELIVERIES)),alert_application_key:application_key.map(zeroize::Zeroizing::new) });
+
+        Some(context)
+    }
+
+    pub fn router(self: &Arc<Self>) -> Router {
+
+        Router::new()
+            .route(worker_auth_service::CONNECT_PATH, get(upgrade))
+            .with_state(self.clone())
+    }
+
+
+
+    /// shutdown
+    ///
+    /// @description Permanently stop admission, release all local jobs and
+    /// streams, request normal server shutdown on live sockets, and persist
+    /// offline presence. Unresolved database repairs can be retried.
+    /// A normal shutdown is not an authoritative remote workload revocation.
+    pub async fn shutdown(&self) -> Result<(),usize> {
+
+        let mut state = self.state.lock().await;
+        state.closed = true;
+        let live_connections = std::mem::take(&mut state.live);
+        for (worker_id,live) in live_connections {
+            let _ = live.stop.send(SocketClose::SHUTDOWN);
+            state.broker.disconnect(&live.handle);
+            state.presence_repairs.insert(worker_id);
+        }
+        state.broker = WorkerConnectionBroker::default();
+        repair_presence(self,&mut state).await;
+
+        if !state.presence_repairs.is_empty() {
+            return Err(state.presence_repairs.len());
+        }
+
+        Ok(())
+    }
+
+    /// wait_for_socket_drain
+    ///
+    /// @description After closing admission, wait for all admitted upgrade
+    /// callbacks (including replaced generations) to release their permits.
+    /// Never hold the transport lock while waiting for socket completion.
+    /// False means admission is still open or the bounded drain timed out.
+    pub async fn wait_for_socket_drain(&self) -> bool {
+
+        if !self.state.lock().await.closed {
+            return false;
+        }
+        let drained = matches!(tokio::time::timeout(SOCKET_DRAIN_TIMEOUT,
+            self.socket_tasks.acquire_many(MAX_SOCKET_TASKS)).await,Ok(Ok(_)));
+
+        drained
+    }
+
+    /// reconcile_presence
+    ///
+    /// @description Retry failed offline writes without touching a newer
+    /// authenticated generation. Returns unresolved repair count.
+    pub async fn reconcile_presence(&self) -> usize {
+
+        let mut state = self.state.lock().await;
+        repair_presence(self,&mut state).await;
+        state.presence_repairs.len()
+    }
+
+    /// transport_lock_is_held
+    ///
+    /// @description Fixture observation seam. Report whether the transport
+    /// lock is currently held by someone else, without waiting for it. The race
+    /// tests use this to observe that a business mutation holds the transport
+    /// lock while parked on its database write, which is the exclusion property
+    /// registration depends on. It observes a lock and grants no authority; it
+    /// exists only on this disposable fixture endpoint, which the default
+    /// application never constructs.
+    pub fn transport_lock_is_held(&self) -> bool {
+
+        self.state.try_lock().is_err()
+    }
+
+    /// probe_connection
+    ///
+    /// @description Send a real WebSocket Ping through the existing bounded
+    /// control queue, then wait for its exact Pong on the same generation.
+    /// No job/capability or Worker protocol change, and no lock across I/O.
+    pub(crate) async fn probe_connection(&self,worker_id:&str,scope:&WorkerScope<'_>) -> serde_json::Value {
+
+        let pending = self.begin_connection_probe(worker_id,scope).await;
+        let (nonce,handle,receiver,deadline) = match pending {
+            Ok(pending) => pending,
+            Err(reason) => return probe_result(None,reason),
+        };
+        let result = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline),receiver).await;
+        let mut state = self.state.lock().await;
+        let live = state.live.get_mut(worker_id).filter(|live| live.handle==handle);
+        if let Some(live) = live
+            && live.probe.as_ref().is_some_and(|probe|probe.nonce==nonce) {
+                live.probe=None;
+            }
+        match result {
+            Ok(Ok(latency)) if state.live.get(worker_id).is_some_and(|live|live.handle==handle) => probe_result(Some(latency),""),
+            Ok(_) => probe_result(None,"worker_disconnected"),
+            Err(_) => probe_result(None,"probe_timeout"),
+        }
+    }
+
+    async fn begin_connection_probe(&self,worker_id:&str,scope:&WorkerScope<'_>)
+        -> Result<(Vec<u8>,ConnectionHandle,oneshot::Receiver<u64>,Instant),&'static str> {
+
+        use ring::rand::{SecureRandom,SystemRandom};
+        let mut nonce=vec![0;CONNECTION_PROBE_NONCE_BYTES];
+        SystemRandom::new().fill(&mut nonce).map_err(|_|"probe_failed")?;
+        let mut state=self.state.lock().await;
+        if state.closed {return Err("worker_offline");}
+        let live=state.live.get(worker_id).ok_or("worker_offline")?;
+        let handle=live.handle.clone();
+        let mut connection=self.database.connection().ok_or("probe_failed")?.lock().await;
+        let (worker,owner_status)=worker_repository::find_connect_identity(&mut connection,worker_id).await
+            .map_err(|_|"probe_failed")?.ok_or("worker_offline")?;
+        let allowed=match scope {
+            WorkerScope::Admin=>worker.owner_user_id.is_none(),
+            WorkerScope::Owner(owner)=>worker.owner_user_id.as_deref()==Some(*owner),
+        };
+        let now=Instant::now();
+        if !allowed || state.broker.verify_current_identity(&handle,&worker,owner_status.as_deref(),now).is_err() {
+            return Err("worker_offline");
+        }
+        let live=state.live.get_mut(worker_id).ok_or("worker_offline")?;
+        if live.probe.as_ref().is_some_and(|probe|probe.deadline>now && !probe.reply.is_closed()) {
+            return Err("probe_failed");
+        }
+        let slot=live.control.clone().try_reserve_owned().map_err(|_|"probe_failed")?;
+        let budget=self.control_budget.clone().try_acquire_many_owned(CONNECTION_PROBE_NONCE_BYTES as u32)
+            .map_err(|_|"probe_failed")?;
+        let deadline=now+CONNECTION_PROBE_TIMEOUT;
+        let (reply,receiver)=oneshot::channel();
+        live.probe=Some(PendingConnectionProbe {nonce:nonce.clone(),started:now,deadline,reply});
+        slot.send(QueuedJob {target:FrameTarget::ConnectionProbe,frame:nonce.clone(),deadline,_budget:budget});
+
+        Ok((nonce,handle,receiver,deadline))
+    }
+
+    /// worker_online
+    ///
+    /// @description Report whether an enabled generation currently holds a
+    /// live socket. Used only by the isolated browser lifecycle controller to
+    /// enforce the baseline "enabled and online" prerequisite. Reads the same
+    /// transport state lock as registration, so a concurrent disconnect cannot
+    /// interleave between the check and the caller's next action.
+    pub async fn worker_online(&self, worker_id: &str) -> bool {
+
+        let state = self.state.lock().await;
+        !state.closed && state.broker.is_online(worker_id, Instant::now())
+    }
+
+    /// runtime_report
+    ///
+    /// @description Copy the current generation's self-reported runtime
+    /// metadata for the read-only admin update check. Returns None when no
+    /// live generation is registered. The report is observation only; it never
+    /// authorizes a release or an installation.
+    pub async fn runtime_report(&self, worker_id: &str) -> Option<crate::services::worker_protocol::RuntimeReport> {
+
+        let state = self.state.lock().await;
+        let handle = state.broker.current_handle(worker_id)?;
+        state.broker.runtime_report(handle, Instant::now()).cloned()
+    }
+
+    /// mutation_lease
+    ///
+    /// @description Hold the transport-state lock for a lifecycle mutation and
+    /// capture the exact registered generation, if any. Unlike
+    /// `generation_lease`, this never returns None for an offline, expired or
+    /// closed Worker: the caller still needs the transport lock to span its
+    /// database transaction, otherwise a socket that registers after the write
+    /// but before the disconnect could be closed with a stale reason. The
+    /// captured handle is the registered socket even when its heartbeat has
+    /// expired; that socket still exists and is the only one a disable or
+    /// removal may close. A later registration is refused by the write's own
+    /// committed enabled/removed state, never by closing a replacement id.
+    /// A closed transport still returns the lease (the mutex stays held for
+    /// the caller's transaction) but captures no handle: shutdown already
+    /// signalled every socket, and a leftover broker entry can no longer be
+    /// closed meaningfully. Registration cannot reappear while closed because
+    /// `register` refuses once `closed` is set.
+    pub async fn mutation_lease(&self, worker_id: &str) -> MutationLease<'_> {
+
+        let state = self.state.lock().await;
+        let closed = state.closed;
+        if closed {
+            let lease = MutationLease { _state: state, handle: None };
+            return lease;
+        }
+        let handle = state.broker.current_handle(worker_id).cloned();
+        MutationLease { _state: state, handle }
+    }
+
+    /// generation_lease
+    ///
+    /// @description Hold the transport-state lock together with the exact live
+    /// generation observed for one Worker. While the lease is alive no
+    /// registration can replace that generation, so a caller may take the
+    /// database lock afterwards (the established transport -> database order)
+    /// and commit a write that is bound to the generation it observed. Returns
+    /// None when the Worker is closed or has no live generation.
+    pub async fn generation_lease(&self, worker_id: &str) -> Option<GenerationLease<'_>> {
+
+        let state = self.state.lock().await;
+        if state.closed {
+            return None;
+        }
+        let handle = state.broker.current_handle(worker_id)?.clone();
+        let expires_at = Instant::now();
+        if !state.broker.is_online(worker_id, expires_at) {
+            return None;
+        }
+        let lease = GenerationLease { _state: state, handle };
+
+        Some(lease)
+    }
+
+    /// current_generation
+    ///
+    /// @description Copy the exact live generation identity for one Worker, or
+    /// None when it is closed, offline or expired. Callers capture this at
+    /// admission and later pass it to `disconnect_generation` so a reconnect
+    /// that replaced the socket is never closed with the old business reason.
+    /// This reads only broker state under the transport lock; it performs no
+    /// write and grants no authority.
+    pub async fn current_generation(&self, worker_id: &str) -> Option<ConnectionHandle> {
+
+        let state = self.state.lock().await;
+        let closed = state.closed;
+        if closed {
+            return None;
+        }
+        state.broker.current_handle(worker_id).cloned()
+    }
+
+    /// disconnect_generation
+    ///
+    /// @description Close only the exact generation captured at admission. If
+    /// the Worker reconnected and a replacement generation now owns the socket,
+    /// the replacement is left untouched and this is a no-op returning false.
+    /// Returns true only when that captured generation was actually removed.
+    /// The caller persists first and must not hold a database or session lock:
+    /// this takes the transport lock and then the database lock, matching the
+    /// established order.
+    pub async fn disconnect_generation(&self, handle: &ConnectionHandle, close: WorkerDisconnect) -> bool {
+
+        let mut state = self.state.lock().await;
+        let Some(live) = state.live.get(handle.worker_id()).filter(|live| &live.handle==handle) else {
+            return false;
+        };
+
+        // Signal and remove the exact generation under the same lock.
+        // A replacement cannot interleave between those operations.
+        let _ = live.stop.send(close.socket_close());
+        disconnect_locked(self,&mut state,handle).await;
+
+        true
+    }
+
+    /// enqueue_authorized_job
+    ///
+    /// @description Internal fixture boundary only. The caller must derive
+    /// the scope from an authenticated principal and authorize the operation.
+    /// Prepare and enqueue under the same state/database lock order.
+    pub async fn enqueue_authorized_job(
+        &self,
+        worker_id: &str,
+        scope: &WorkerScope<'_>,
+        request: JobRequest<'_>,
+    ) -> Result<FixtureJob, EnqueueError> {
+
+        let mut state = self.state.lock().await;
+        let live = state.live.get(worker_id).ok_or(EnqueueError::Offline)?;
+        let handle = live.handle.clone();
+        let outbound = live.outbound.clone();
+        let slot = outbound.try_reserve_owned().map_err(|error| {
+            match error {
+                mpsc::error::TrySendError::Full(_) => EnqueueError::Backpressure,
+                mpsc::error::TrySendError::Closed(_) => EnqueueError::Offline,
+            }
+        })?;
+
+        let mut connection = self.database.connection().ok_or(EnqueueError::Offline)?.lock().await;
+        let prepared = worker_execution_service::prepare_authorized_job(
+            &mut connection, &mut state.broker, &handle, scope, request, Instant::now(),
+        ).await.map_err(EnqueueError::Execution)?;
+
+        let budget = match self.outbound_budget.clone().try_acquire_many_owned(prepared.frame.len() as u32) {
+            Ok(budget) => budget,
+            Err(_) => {
+                state.broker.cancel_unsent_job(&handle, &prepared.job_id);
+                return Err(EnqueueError::Backpressure);
+            }
+        };
+
+        let queued = QueuedJob {
+            target: FrameTarget::Job(prepared.job_id.clone()), frame: prepared.frame,
+            deadline: prepared.deadline, _budget: budget,
+        };
+        slot.send(queued);
+
+        let job = FixtureJob { job_id: prepared.job_id, outcome: prepared.outcome };
+
+        Ok(job)
+    }
+
+
+
+
+    /// execute_mcp_job
+    ///
+    /// @description Authenticate and authorize the selected target while
+    /// holding the same database and generation locks through admission.
+    /// No generic operation is accepted from the MCP caller.
+    pub(crate) async fn execute_mcp_job(&self,auth: Arc<McpToolAuth>,request: McpJobRequest) -> Result<serde_json::Value,ToolFailure> {
+
+        self.execute_mcp_stage(auth,request,None).await
+    }
+
+    /// execute_file_mutation
+    ///
+    /// @description One logical file mutation, with per-stage authorization
+    /// and a single terminal audit. No lock is held across remote I/O.
+    pub(crate) async fn execute_file_mutation(&self,auth:Arc<McpToolAuth>,mutation:FileMutationRequest) -> Result<serde_json::Value,ToolFailure> {
+
+        let binding = {
+            let state = self.state.lock().await;
+            let mut connection = self.database.connection().ok_or(ToolFailure("DATABASE_UNAVAILABLE"))?.lock().await;
+            let principal = mcp_tools::verify_terminal(&mut connection,&auth).await?;
+            let scope = mcp_tools::fleet_scope(&principal)?;
+            let target = mcp_tools::resolve_target(&mut connection,&scope,&mutation.target).await?;
+            let live = state.live.get(&target.worker_id).ok_or(ToolFailure("WORKER_OFFLINE"))?;
+            let handle = live.handle.clone();
+            // Both capabilities are necessary for a verified mutation. Never
+            // send a write whose required readback is already unavailable.
+            let capabilities = state.broker.available_capabilities(&handle,Instant::now())
+                .ok_or(ToolFailure("WORKER_OFFLINE"))?;
+            if !["file.write","artifact.collect"].iter().all(|required| capabilities.iter().any(|capability| capability==required)) {
+                return Err(ToolFailure("WORKER_CAPABILITY_DENIED"));
+            }
+            MutationBinding {principal,target,handle}
+        };
+        let kind = mutation.write_kind();
+        let result = self.run_file_mutation(&auth,&binding,&mutation).await;
+        let state = self.state.lock().await;
+        let mut connection = self.database.connection().ok_or(ToolFailure("DATABASE_UNAVAILABLE"))?.lock().await;
+        let result = if result.is_ok() {
+            let still_authorized = async {
+                let principal = mcp_tools::verify_terminal(&mut connection,&auth).await?;
+                let scope = mcp_tools::fleet_scope(&principal)?;
+                let target = mcp_tools::resolve_target(&mut connection,&scope,&mutation.target).await?;
+                let live = state.live.get(&target.worker_id).ok_or(ToolFailure("WORKER_OFFLINE"))?;
+                if !binding.matches(&principal,&target,&live.handle) {
+                    return Err(ToolFailure("WORKER_AUTHORITY_CHANGED"));
+                }
+
+                Ok(())
+            }.await;
+            if still_authorized.is_err() {
+                Err(ToolFailure("FILE_MUTATION_OUTCOME_UNKNOWN"))
+            } else {
+                result
+            }
+        } else {
+            result
+        };
+        mcp_tools::audit_job(&mut connection,&binding.principal,&binding.target,&kind,&result).await;
+
+        result
+    }
+
+    /// run_file_mutation
+    ///
+    /// @description Read/check/write/readback on the same signed generation.
+    /// Advisory check only: another writer can change the file between jobs.
+    async fn run_file_mutation(&self,auth:&Arc<McpToolAuth>,binding:&MutationBinding,mutation:&FileMutationRequest) -> Result<serde_json::Value,ToolFailure> {
+
+        let current = if mutation.needs_pre_read() {
+            let artifact = self.execute_mcp_stage(auth.clone(),mutation.read_request(),Some(binding)).await?;
+            Some(artifact)
+        } else {
+            None
+        };
+        let (job,prepared) = mutation.prepare_write(current)?;
+        self.execute_mcp_stage(auth.clone(),job,Some(binding)).await?;
+        let written = self.execute_mcp_stage(auth.clone(),mutation.read_request(),Some(binding)).await
+            .map_err(|_| ToolFailure("FILE_MUTATION_OUTCOME_UNKNOWN"))?;
+        let result = mutation.readback_result(&prepared,written,&binding.target.name)
+            .map_err(|error| {
+                if error.0=="FILE_MUTATION_READBACK_MISMATCH" { error } else { ToolFailure("FILE_MUTATION_OUTCOME_UNKNOWN") }
+            })?;
+
+        Ok(result)
+    }
+
+    /// execute_mcp_stage
+    ///
+    /// @description Reuse the normal authorized dispatch for direct jobs
+    /// and for each bound mutation stage. Bound jobs are audited as one
+    /// logical operation by execute_file_mutation.
+    async fn execute_mcp_stage(&self,auth: Arc<McpToolAuth>,request: McpJobRequest,binding:Option<&MutationBinding>) -> Result<serde_json::Value,ToolFailure> {
+
+        let (job,target,principal) = {
+            let mut state = self.state.lock().await;
+            let mut connection = self.database.connection().ok_or(ToolFailure("DATABASE_UNAVAILABLE"))?.lock().await;
+            let principal = mcp_tools::verify_terminal(&mut connection,&auth).await?;
+            let scope = mcp_tools::fleet_scope(&principal)?;
+            let target = mcp_tools::resolve_target(&mut connection,&scope,&request.target).await?;
+            let live = state.live.get(&target.worker_id).ok_or(ToolFailure("WORKER_OFFLINE"))?;
+            let handle = live.handle.clone();
+            if binding.is_some_and(|binding| !binding.matches(&principal,&target,&handle)) {
+                return Err(ToolFailure("WORKER_AUTHORITY_CHANGED"));
+            }
+            if matches!(request.kind,McpJobKind::FileMutation {..}) {
+                let can_read_back = state.broker.available_capabilities(&handle,Instant::now())
+                    .is_some_and(|capabilities| capabilities.iter().any(|capability| capability=="artifact.collect"));
+                if !can_read_back {
+                    return Err(ToolFailure("WORKER_CAPABILITY_DENIED"));
+                }
+            }
+            let slot = live.outbound.clone().try_reserve_owned().map_err(|_| ToolFailure("WORKER_BACKPRESSURE"))?;
+            let prepared = worker_execution_service::prepare_authorized_job(
+                &mut connection,&mut state.broker,&handle,&scope,
+                JobRequest {operation:request.kind.operation(),payload:request.payload,timeout_ms:request.timeout_ms},Instant::now(),
+            ).await.map_err(|error| match error {
+                ExecutionError::WorkerNotFound => ToolFailure("WORKER_OFFLINE"),
+                ExecutionError::Database(_) => ToolFailure("DATABASE_UNAVAILABLE"),
+                ExecutionError::Broker(BrokerError::CapabilityDenied) => ToolFailure("WORKER_CAPABILITY_DENIED"),
+                ExecutionError::Broker(BrokerError::JobCapacity) => ToolFailure("WORKER_BUSY"),
+                _ => ToolFailure("WORKER_AUTHORITY_CHANGED"),
+            })?;
+            let budget = match self.outbound_budget.clone().try_acquire_many_owned(prepared.frame.len() as u32) {
+                Ok(budget) => budget,
+                Err(_) => {
+                    state.broker.cancel_unsent_job(&handle,&prepared.job_id);
+                    return Err(ToolFailure("WORKER_BACKPRESSURE"));
+                }
+            };
+            let queued = QueuedJob {
+                target:FrameTarget::McpJob { id:prepared.job_id.clone(), auth:auth.clone(), target:request.target.clone(),
+                    principal_id:principal.principal_id.clone(), client_id:principal.client_id.clone(), owner:principal.owner_user_id.clone(), profile_id:target.profile_id.clone() },frame:prepared.frame,
+                deadline:prepared.deadline,_budget:budget,
+            };
+            slot.send(queued);
+            (prepared.outcome,target,principal)
+        };
+
+        let mutation_write = matches!(request.kind,McpJobKind::FileMutation {..});
+        let result = match tokio::time::timeout(Duration::from_millis(request.timeout_ms+3000),job).await {
+            Ok(Ok(JobOutcome::Success(value))) => mcp_tools::job_result(&request.kind,&target,value),
+            Ok(Ok(JobOutcome::Failure(_))) => Err(ToolFailure("WORKER_EXECUTION_FAILED")),
+            Ok(Ok(JobOutcome::NotDispatched)) => Err(ToolFailure("WORKER_AUTHORITY_CHANGED")),
+            Ok(Ok(JobOutcome::TimedOut))|Err(_) => Err(ToolFailure("WORKER_JOB_TIMEOUT")),
+            Ok(Err(_)) => Err(ToolFailure("WORKER_DISCONNECTED")),
+        };
+
+        let result = match result {
+            Err(error) if mutation_write && matches!(error.0,"WORKER_JOB_TIMEOUT"|"WORKER_DISCONNECTED"|"WORKER_INVALID_RESULT"|"WORKER_EXECUTION_FAILED") => {
+                Err(ToolFailure("FILE_MUTATION_OUTCOME_UNKNOWN"))
+            }
+            result => result,
+        };
+        let authority = async {
+            let state = if binding.is_some() { Some(self.state.lock().await) } else { None };
+            let mut connection = self.database.connection().ok_or(ToolFailure("DATABASE_UNAVAILABLE"))?.lock().await;
+            if binding.is_none() {
+                mcp_tools::audit_job(&mut connection,&principal,&target,&request.kind,&result).await;
+            }
+            let current = mcp_tools::verify_terminal(&mut connection,&auth).await?;
+            if current.owner_user_id!=principal.owner_user_id || current.principal_id!=principal.principal_id
+                || current.client_id!=principal.client_id {
+                return Err(ToolFailure("UNAUTHORIZED"));
+            }
+            let scope = mcp_tools::fleet_scope(&current)?;
+            let current_target = mcp_tools::resolve_target(&mut connection,&scope,&request.target).await?;
+            if current_target.worker_id!=target.worker_id || current_target.profile_id!=target.profile_id {
+                return Err(ToolFailure("WORKER_AUTHORITY_CHANGED"));
+            }
+            if let Some(binding) = binding {
+                let live = state.as_ref().and_then(|state| state.live.get(&current_target.worker_id))
+                    .ok_or(ToolFailure("WORKER_OFFLINE"))?;
+                if !binding.matches(&current,&current_target,&live.handle) {
+                    return Err(ToolFailure("WORKER_AUTHORITY_CHANGED"));
+                }
+            }
+
+            Ok(())
+        }.await;
+        if let Err(error) = authority {
+            // A dispatched write may already have committed. Never imply
+            // that a failed authority/result check rolled it back.
+            if mutation_write {
+                return Err(ToolFailure("FILE_MUTATION_OUTCOME_UNKNOWN"));
+            }
+            return Err(error);
+        }
+
+        result
+    }
+
+    /// enqueue_authorized_update_check
+    ///
+    /// @description A separate bounded reserve for the explicit admin-only
+    /// read-only check. Not a general control or signed-release operation.
+    pub async fn enqueue_authorized_update_check(
+        &self,
+        worker_id: &str,
+        scope: &WorkerScope<'_>,
+    ) -> Result<FixtureJob,EnqueueError> {
+
+        let mut state = self.state.lock().await;
+        let live = state.live.get(worker_id).ok_or(EnqueueError::Offline)?;
+        let handle = live.handle.clone();
+        let slot = live.control.clone().try_reserve_owned().map_err(|_| EnqueueError::Backpressure)?;
+        let mut connection = self.database.connection().ok_or(EnqueueError::Offline)?.lock().await;
+        let prepared = worker_execution_service::prepare_authorized_update_check(
+            &mut connection,&mut state.broker,&handle,scope,Instant::now(),
+        ).await.map_err(EnqueueError::Execution)?;
+
+        let budget = match self.control_budget.clone().try_acquire_many_owned(prepared.frame.len() as u32) {
+            Ok(budget) => budget,
+            Err(_) => {
+                state.broker.cancel_unsent_job(&handle,&prepared.job_id);
+                return Err(EnqueueError::Backpressure);
+            }
+        };
+        let queued = QueuedJob {
+            target:FrameTarget::UpdateCheck(prepared.job_id.clone()),frame:prepared.frame,
+            deadline:prepared.deadline,_budget:budget,
+        };
+        slot.send(queued);
+        let job = FixtureJob {job_id:prepared.job_id,outcome:prepared.outcome};
+
+        Ok(job)
+    }
+
+    /// enqueue_remote_uninstall
+    ///
+    /// @description Admit only the fixed owner/admin lifecycle control into
+    /// the existing reserved queue, preserving session -> transport -> DB.
+    /// The socket rechecks the same session and scope before sending it.
+    pub(crate) async fn enqueue_remote_uninstall(
+        &self,authorization:Arc<RemoteUninstallAuthorization>,worker_id:&str,expected_public_key:&str,
+    ) -> Result<(ConnectionHandle,FixtureJob),AuthorizedMutationError> {
+
+        if !Arc::ptr_eq(&self.database,&authorization.shared.database) {
+            return Err(AuthorizedMutationError::Unavailable);
+        }
+        let mut sessions = authorization.shared.sessions.lock().await;
+        let session = authorization.current_session(&mut sessions)?;
+        let mut state = self.state.lock().await;
+        let live = state.live.get(worker_id).ok_or(AuthorizedMutationError::Action(WorkerActionError::WorkerNotOnline))?;
+        let handle = live.handle.clone();
+        let slot = live.control.clone().try_reserve_owned()
+            .map_err(|_| AuthorizedMutationError::Action(WorkerActionError::RemoteUninstallRejected))?;
+        let mut connection = self.database.connection().ok_or(AuthorizedMutationError::Unavailable)?.lock().await;
+        authorization.current_authority(&session,&mut connection).await?;
+        let (worker,owner_status) = worker_repository::find_connect_identity(&mut connection,worker_id).await
+            .map_err(|_| AuthorizedMutationError::Unavailable)?.ok_or(AuthorizedMutationError::Action(WorkerActionError::WorkerNotFound))?;
+        if worker.public_key!=expected_public_key {
+            return Err(AuthorizedMutationError::Action(WorkerActionError::RemoteUninstallRejected));
+        }
+        authorization.current_session(&mut sessions)?;
+        let prepared = state.broker.prepare_self_uninstall(&handle,&worker,owner_status.as_deref(),
+            &authorization.admission.worker_scope(),Instant::now())
+            .map_err(|_| AuthorizedMutationError::Action(WorkerActionError::RemoteUninstallRejected))?;
+        let budget = match self.control_budget.clone().try_acquire_many_owned(prepared.frame.len() as u32) {
+            Ok(budget) => budget,
+            Err(_) => {
+                state.broker.cancel_unsent_job(&handle,&prepared.job_id);
+                return Err(AuthorizedMutationError::Action(WorkerActionError::RemoteUninstallRejected));
+            }
+        };
+        let queued = QueuedJob {target:FrameTarget::RemoteUninstall {id:prepared.job_id.clone(),authorization:authorization.clone()},
+            frame:prepared.frame,deadline:prepared.deadline,_budget:budget};
+        slot.send(queued);
+        let job = FixtureJob {job_id:prepared.job_id,outcome:prepared.outcome};
+
+        Ok((handle,job))
+    }
+
+    /// open_authorized_stream
+    ///
+    /// @description Open one scoped, generation-bound shell attachment. The
+    /// caller must derive the session key and scope from a verified principal.
+    pub async fn open_authorized_stream(
+        &self,
+        worker_id: &str,
+        scope: &WorkerScope<'_>,
+        request: StreamRequest<'_>,
+    ) -> Result<FixtureStream, StreamError> {
+
+        let (id,message) = streams::open_message(request)?;
+        let mut state = self.state.lock().await;
+        let live = state.live.get(worker_id).ok_or(StreamError::Offline)?;
+        let handle = live.handle.clone();
+        let mut connection = self.database.connection().ok_or(StreamError::Offline)?.lock().await;
+        authorize_stream(&state.broker,&mut connection,&handle,scope,true).await?;
+
+        let total: usize = state.live.values().map(|live| live.streams.len()).sum();
+        if total >= streams::MAX_STREAMS_GLOBAL || live.streams.len() >= streams::MAX_STREAMS_PER_WORKER {
+            return Err(StreamError::Capacity);
+        }
+
+        let deadline = Instant::now() + streams::STREAM_ACK_TIMEOUT;
+        let slot = live.outbound.clone().try_reserve_owned().map_err(|_| StreamError::Backpressure)?;
+        let frame = self.prepare_stream_frame(&id,&message,deadline,false)?;
+        let (sender,events) = mpsc::channel(streams::STREAM_EVENT_SLOTS);
+        let live = state.live.get_mut(worker_id).ok_or(StreamError::Offline)?;
+        live.streams.insert(id.clone(),StreamRecord {state:StreamState::Opening,deadline:Some(deadline),events:sender});
+        slot.send(frame);
+
+        let stream = FixtureStream {handle:StreamHandle {connection:handle,id},events};
+
+        Ok(stream)
+    }
+
+    /// send_stream_command
+    ///
+    /// @description Recheck the same owner and connection on every input,
+    /// resize or close. Backpressure does not mutate the stream state.
+    pub async fn send_stream_command(
+        &self,
+        stream: &StreamHandle,
+        scope: &WorkerScope<'_>,
+        command: StreamCommand,
+    ) -> Result<(),StreamError> {
+
+        let closing = matches!(&command,StreamCommand::Close);
+        let message = streams::command_message(&stream.id,command)?;
+        let mut state = self.state.lock().await;
+        let live = state.live.get(stream.connection.worker_id()).ok_or(StreamError::Offline)?;
+        if live.handle != stream.connection {
+            return Err(StreamError::Offline);
+        }
+
+        let record = live.streams.get(&stream.id).ok_or(StreamError::UnknownStream)?;
+        if !matches!(record.state,StreamState::Connected) {
+            return Err(StreamError::InvalidState);
+        }
+
+        let mut connection = self.database.connection().ok_or(StreamError::Offline)?.lock().await;
+        authorize_stream(&state.broker,&mut connection,&stream.connection,scope,!closing).await?;
+        let deadline = Instant::now() + streams::STREAM_ACK_TIMEOUT;
+        let slot = live.outbound.clone().try_reserve_owned().map_err(|_| StreamError::Backpressure)?;
+        let frame = self.prepare_stream_frame(&stream.id,&message,deadline,closing)?;
+
+        if closing {
+            let live = state.live.get_mut(stream.connection.worker_id()).ok_or(StreamError::Offline)?;
+            let record = live.streams.get_mut(&stream.id).ok_or(StreamError::UnknownStream)?;
+            record.state = StreamState::Closing;
+            record.deadline = Some(deadline);
+        }
+
+        slot.send(frame);
+
+        Ok(())
+    }
+
+    fn prepare_stream_frame(&self,id: &str,message: &OutboundMessage,deadline: Instant,closing: bool) -> Result<QueuedJob,StreamError> {
+
+        let frame = worker_protocol::encode_message(message).map_err(|_| StreamError::InvalidInput)?;
+        let budget = self.outbound_budget.clone().try_acquire_many_owned(frame.len() as u32)
+            .map_err(|_| StreamError::Backpressure)?;
+        let queued = QueuedJob {target:FrameTarget::Stream {id:id.to_owned(),closing},frame,deadline,_budget:budget};
+
+        Ok(queued)
+    }
+
+    // Tests and future services may read the disposable database state.
+    /// read_browser_page
+    ///
+    /// @description Caller holds the browser session lock. Maintain the
+    /// sessions -> broker -> database ordering and use the same current
+    /// Worker generation and identity snapshot for the page.
+    pub(crate) async fn read_browser_page(
+        &self,session:&crate::auth::memory_session_store::SessionPayload,
+        admin:Option<&crate::auth::admin_identity_service::AdminIdentity>,view:&url::Url,
+        policy:&crate::auth::oauth_consent_service::ConsentPolicy<'_>,application_key:Option<&str>,
+    ) -> Result<crate::services::ui_state_service::BrowserPage,crate::services::ui_state_service::UiError> {
+
+        let state = self.state.lock().await;
+        let mut connection = self.database.connection().ok_or(crate::services::ui_state_service::UiError::Database)?.lock().await;
+        let page = crate::services::ui_state_service::read_page(&mut connection,Some(&state.broker),session,admin,view,policy,application_key).await?;
+
+        Ok(page)
+    }
+
+    /// database_arc
+    ///
+    /// @description Return the shared disposable database handle so an
+    /// external fixture test can construct its own context over the exact same
+    /// database. This exposes no authority; the runtime is already caller-owned.
+    pub fn database_arc(&self) -> Arc<DatabaseRuntime> {
+
+        self.database.clone()
+    }
+
+    pub(crate) fn shared_database(&self) -> Arc<DatabaseRuntime> {
+
+        self.database.clone()
+    }
+
+    pub fn database(&self) -> &DatabaseRuntime {
+
+        &self.database
+    }
+}
+
+async fn upgrade(
+    State(context): State<Arc<WorkerEndpoint>>,
+    headers: HeaderMap,
+    websocket: WebSocketUpgrade,
+) -> Response {
+
+    if headers.contains_key("origin") {
+        return failure(StatusCode::FORBIDDEN, "WORKER_AUTH_INVALID");
+    }
+
+    let Some(worker_id) = single_header(&headers, "x-br-worker-id") else {
+        return failure(StatusCode::UNAUTHORIZED, "WORKER_AUTH_INVALID");
+    };
+    let Some(timestamp) = single_header(&headers, "x-br-worker-timestamp") else {
+        return failure(StatusCode::UNAUTHORIZED, "WORKER_AUTH_INVALID");
+    };
+    let Some(nonce) = single_header(&headers, "x-br-worker-nonce") else {
+        return failure(StatusCode::UNAUTHORIZED, "WORKER_AUTH_INVALID");
+    };
+    let Some(signature) = single_header(&headers, "x-br-worker-signature") else {
+        return failure(StatusCode::UNAUTHORIZED, "WORKER_AUTH_INVALID");
+    };
+    let request = ConnectRequest { worker_id, timestamp, nonce, signature };
+
+    let mut state = context.state.lock().await;
+    if state.closed {
+        return failure(StatusCode::SERVICE_UNAVAILABLE,"WORKER_BROKER_CLOSED");
+    }
+    let Some(database) = context.database.connection() else {
+        return failure(StatusCode::SERVICE_UNAVAILABLE, "WORKER_OWNER_UNAVAILABLE");
+    };
+    let mut connection = database.lock().await;
+    let now = DateTime::<Utc>::from(SystemTime::now());
+    let proof = match state.auth.authenticate_connect(&mut connection, &request, now.timestamp_millis(), Instant::now()).await {
+        Ok(proof) => proof,
+        Err(error) => return auth_failure(error),
+    };
+    // Reserve before releasing admission lock: shutdown cannot overlook an
+    // accepted upgrade whose callback has not yet started.
+    let Ok(slot) = context.socket_tasks.clone().try_acquire_owned() else {
+        return failure(StatusCode::SERVICE_UNAVAILABLE,"WORKER_BROKER_BUSY");
+    };
+    drop(connection);
+    drop(state);
+
+    websocket
+        .max_message_size(worker_protocol::MAX_MESSAGE_BYTES)
+        .max_frame_size(worker_protocol::MAX_MESSAGE_BYTES)
+        .on_upgrade(move |socket| async move {
+            let _slot = slot;
+            run_socket(context, proof, socket).await;
+        })
+}
+
+async fn run_socket(context: Arc<WorkerEndpoint>, proof: AuthenticatedWorker, mut socket: WebSocket) {
+
+    let Some(RegisteredSocket {handle, mut stop, mut outbound, mut control, mut cleanup}) = register(&context, proof).await else {
+        let _ = tokio::time::timeout(SEND_TIMEOUT, socket.send(Message::Close(None))).await;
+        return;
+    };
+
+    let connected = OutboundMessage::Connected {
+        worker_id: handle.worker_id().to_owned(), server_time: wall_time(),
+    };
+
+    let mut deliveries = tokio::task::JoinSet::new();
+    let mut close = SocketClose::NORMAL;
+    if send_message(&mut socket, &connected).await {
+        let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + REVALIDATE_INTERVAL, REVALIDATE_INTERVAL);
+
+        loop {
+            let deadline = {
+                let state = context.state.lock().await;
+                let job_deadline = state.broker.next_job_deadline(&handle);
+                let stream_deadline = state.live.get(handle.worker_id())
+                    .filter(|live| live.handle == handle)
+                    .and_then(|live| live.streams.values().filter_map(|record| record.deadline).min());
+                job_deadline.into_iter().chain(stream_deadline).min()
+            };
+
+            // Prefer replacement/shutdown over accepting another old frame.
+            tokio::select! {
+                biased;
+                _ = stop.changed() => { close = *stop.borrow(); break; },
+                _ = deliveries.join_next(), if !deliveries.is_empty() => {}
+
+                _ = interval.tick() => {
+                    if let Err(reason) = revalidate(&context, &handle).await {
+                        close = reason;
+                        break;
+                    }
+                    let state = context.state.lock().await;
+                    if stream_failed(&state,&handle,Instant::now()) { close = SocketClose::STREAM_FAILURE; break; }
+                }
+                _ = wait_for_deadline(deadline) => {
+                    let mut state = context.state.lock().await;
+                    let now = Instant::now();
+                    state.broker.expire_generation_jobs(&handle, now);
+                    if stream_failed(&state,&handle,now) { close = SocketClose::STREAM_FAILURE; break; }
+                }
+                queued = control.recv() => {
+                    let Some(queued) = queued else { break; };
+                    if let Err(reason) = send_queued_frame(&context,&handle,&mut socket,queued).await { close = reason; break; }
+                }
+                queued = outbound.recv() => {
+                    let Some(queued) = queued else { break; };
+                    if let Err(reason) = send_queued_frame(&context,&handle,&mut socket,queued).await { close = reason; break; }
+                }
+                incoming = socket.recv() => {
+                    let Some(Ok(message)) = incoming else {
+                        break;
+                    };
+                    let bytes = match message {
+                        Message::Text(text) => text.as_bytes().to_vec(),
+                        Message::Binary(bytes) => bytes.to_vec(),
+                        Message::Close(_) => break,
+                        Message::Ping(_) => continue,
+                        Message::Pong(bytes) => {
+                            settle_connection_probe(&context,&handle,&bytes).await;
+                            continue;
+                        }
+                    };
+                    let Ok(message) = worker_protocol::decode_message(&bytes) else {
+                        break;
+                    };
+                    match message {
+                        InboundMessage::Heartbeat { capabilities, runtime } => {
+                            if let Err(reason) = heartbeat(&context, &handle, &capabilities, &runtime).await {
+                                close = reason;
+                                break;
+                            }
+
+                            let ack = OutboundMessage::HeartbeatAck { server_time: wall_time() };
+                            if !send_message(&mut socket, &ack).await {
+                                break;
+                            }
+                        }
+                        event @ InboundMessage::ResourceAlert {..} => {
+                            if matches!(context.database.as_ref(),DatabaseRuntime::DevGateway(_)) {
+                                if let Ok(slot)=context.alert_slots.clone().try_acquire_owned() {
+                                    let endpoint=context.clone();
+                                    let generation=handle.clone();
+                                    deliveries.spawn(async move {
+                                        let _slot=slot;
+                                        if deliver_resource_alert(&endpoint,&generation,&event).await.is_err() {
+                                            eprintln!("[WORKER_ALERT] Telegram delivery failed");
+                                        }
+                                    });
+                                } else {
+                                    eprintln!("[WORKER_ALERT] Telegram delivery busy");
+                                }
+                            }
+                        }
+                        InboundMessage::Result { job_id, ok, result, error } => {
+                            let outcome = if ok { JobOutcome::Success(result) } else { JobOutcome::Failure(error) };
+                            if let Err(reason) = settle_result(&context, &handle, &job_id, outcome).await {
+                                close = reason;
+                                break;
+                            }
+                        }
+                        InboundMessage::StreamState {stream_id,state} => {
+                            if let Err(reason) = deliver_stream_event(&context,&handle,&stream_id,IncomingStreamEvent::State(state)).await { close = reason; break; }
+                        }
+                        InboundMessage::StreamOutput {stream_id,data} => {
+                            if let Err(reason) = deliver_stream_event(&context,&handle,&stream_id,IncomingStreamEvent::Output(data)).await { close = reason; break; }
+                        }
+                        InboundMessage::StreamError {stream_id,error} => {
+                            if let Err(reason) = deliver_stream_event(&context,&handle,&stream_id,IncomingStreamEvent::Error(error)).await { close = reason; break; }
+                        }
+                        InboundMessage::StreamClosed {stream_id,reason} => {
+                            if let Err(reason) = deliver_stream_event(&context,&handle,&stream_id,IncomingStreamEvent::Closed(reason)).await { close = reason; break; }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    deliveries.shutdown().await;
+    disconnect(&context, &handle).await;
+    cleanup.handle = None;
+    let close = final_close_reason(close,&stop);
+    let frame = CloseFrame { code: close.code, reason: close.reason.into() };
+    let _ = tokio::time::timeout(SEND_TIMEOUT, socket.send(Message::Close(Some(frame)))).await;
+}
+
+/// deliver_resource_alert
+///
+/// @description Recheck the exact authenticated generation and resolve
+/// current admin configuration before releasing locks for provider I/O.
+/// No alert payload or credential is written to logs.
+async fn deliver_resource_alert(context:&WorkerEndpoint,handle:&ConnectionHandle,event:&InboundMessage) -> Result<(),()> {
+
+    let (delivery,text)={
+        let state=context.state.lock().await;
+        if state.closed {return Ok(());}
+        let mut connection=context.database.connection().ok_or(())?.lock().await;
+        let (worker,owner_status)=worker_repository::find_connect_identity(&mut connection,handle.worker_id()).await
+            .map_err(|_|())?.ok_or(())?;
+        if state.broker.verify_current_identity(handle,&worker,owner_status.as_deref(),Instant::now()).is_err() {
+            return Ok(());
+        }
+        let Some(text)=crate::services::worker_resource_alert_service::message(event,&worker.name) else {return Ok(());};
+        let keys=crate::services::telegram_secret_service::TelegramKeys {
+            application_key:context.alert_application_key.as_deref().map(String::as_str),
+            terminal_key:None,legacy_telegram_key:None,session_secret:None
+        };
+        let Some(delivery)=crate::services::worker_resource_alert_service::prepare_delivery(&mut connection,&keys).await? else {return Ok(());};
+        (delivery,text)
+    };
+    delivery.send_message(&text).await.map_err(|_| ())
+}
+
+/// final_close_reason
+///
+/// @description A closed outbound queue can win select after stop.changed
+/// was polled. After generation cleanup, retain the authoritative watch
+/// value even if all watch senders have already been dropped.
+fn final_close_reason(close: SocketClose, stop: &watch::Receiver<SocketClose>) -> SocketClose {
+
+    let signalled = *stop.borrow();
+    if signalled.code!=SocketClose::NORMAL.code {signalled} else {close}
+}
+
+async fn wait_for_deadline(deadline: Option<Instant>) {
+
+    if let Some(deadline) = deadline {
+        tokio::time::sleep_until(deadline.into()).await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
+
+async fn send_queued_frame(
+    context: &WorkerEndpoint,
+    handle: &ConnectionHandle,
+    socket: &mut WebSocket,
+    queued: QueuedJob,
+) -> Result<(),SocketClose> {
+
+    if !authorize_queued_frame(context,handle,&queued).await? {
+        return Ok(());
+    }
+
+    let remaining = queued.deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        let mut state = context.state.lock().await;
+        state.broker.expire_generation_jobs(handle,Instant::now());
+        if matches!(queued.target,FrameTarget::Stream {..}) {
+            return Err(SocketClose::STREAM_FAILURE);
+        }
+        return Ok(());
+    }
+
+    let message = if matches!(queued.target,FrameTarget::ConnectionProbe) {
+        Message::Ping(queued.frame.into())
+    } else {
+        let text=String::from_utf8(queued.frame).map_err(|_|SocketClose::NORMAL)?;
+        Message::Text(text.into())
+    };
+    let timeout = SEND_TIMEOUT.min(remaining);
+    if !matches!(tokio::time::timeout(timeout,socket.send(message)).await,Ok(Ok(()))) {
+        // A partial send is ambiguous; close without retry.
+        return Err(SocketClose::NORMAL);
+    }
+
+    Ok(())
+}
+
+/// settle_connection_probe
+///
+/// @description Only the nonce on the current socket can settle its probe;
+/// unsolicited Pong, a late Pong or a replacement generation cannot.
+async fn settle_connection_probe(context:&WorkerEndpoint,handle:&ConnectionHandle,nonce:&[u8]) {
+
+    let mut state=context.state.lock().await;
+    let Some(live)=state.live.get_mut(handle.worker_id()).filter(|live|live.handle==*handle) else {return;};
+    let now=Instant::now();
+    if live.probe.as_ref().is_some_and(|probe|probe.nonce==nonce && probe.deadline>now)
+        && let Some(probe)=live.probe.take() {
+            let latency=now.duration_since(probe.started).as_millis() as u64;
+            let _=probe.reply.send(latency);
+        }
+}
+
+fn probe_result(latency:Option<u64>,reason:&str)->serde_json::Value {
+
+    let reason=if latency.is_some() {None}else{Some(reason)};
+    let result=serde_json::json!({"ok":latency.is_some(),"reason":reason,"latency_ms":latency});
+
+    result
+}
+
+/// authorize_queued_frame
+///
+/// @description Recheck authority and settle an explicitly unsent denial
+/// while the generation and database locks are still held. No retry.
+async fn authorize_queued_frame(context: &WorkerEndpoint,handle: &ConnectionHandle,queued: &QueuedJob) -> Result<bool,SocketClose> {
+
+    if let FrameTarget::RemoteUninstall {id,authorization} = &queued.target {
+        return authorize_remote_uninstall_frame(context,handle,id,authorization,queued.deadline).await;
+    }
+    let mut state = context.state.lock().await;
+    if state.closed {
+        return Err(SocketClose::SHUTDOWN);
+    }
+    let mut connection = context.database.connection().ok_or(SocketClose::UNAVAILABLE)?.lock().await;
+    verify_current(&state.broker,&mut connection,handle).await?;
+    let now = Instant::now();
+    let authorized = match &queued.target {
+        FrameTarget::ConnectionProbe => state.live.get(handle.worker_id()).is_some_and(|live|
+            live.handle==*handle && live.probe.as_ref().is_some_and(|probe|
+                probe.nonce==queued.frame && probe.deadline>now && !probe.reply.is_closed())),
+        FrameTarget::Job(id) => state.broker.job_is_pending(handle,id,now),
+        FrameTarget::McpJob {id,auth,target,principal_id,client_id,owner,profile_id} => {
+            let verified = mcp_tools::verify_terminal(&mut connection,auth).await;
+            if let Ok(principal) = verified
+                && let Ok(scope) = mcp_tools::fleet_scope(&principal)
+            {
+                principal.principal_id==*principal_id && principal.client_id==*client_id && principal.owner_user_id==*owner
+                    && mcp_tools::resolve_target(&mut connection,&scope,target).await.is_ok_and(|resolved| resolved.worker_id==handle.worker_id() && resolved.profile_id==*profile_id)
+                    && state.broker.job_is_pending(handle,id,now)
+            } else {
+                false
+            }
+        }
+        FrameTarget::UpdateCheck(id) => {
+            let (worker,owner_status) = worker_repository::find_connect_identity(&mut connection,handle.worker_id())
+                .await.map_err(|_| SocketClose::UNAVAILABLE)?.ok_or(SocketClose::REMOVED)?;
+            state.broker.job_is_pending(handle,id,now)
+                && state.broker.verify_update_check(handle,&worker,owner_status.as_deref(),&WorkerScope::Admin,now).is_ok()
+        }
+        FrameTarget::RemoteUninstall {..} => false,
+        FrameTarget::Stream {id,closing} => state.live.get(handle.worker_id())
+            .is_some_and(|live| live.handle==*handle && live.streams.contains_key(id))
+            && (*closing || stream_capability_available(&state.broker,handle,now)),
+    };
+    if !authorized || Instant::now()>=queued.deadline {
+        match &queued.target {
+            FrameTarget::Job(id)|FrameTarget::McpJob {id,..}|FrameTarget::UpdateCheck(id)|FrameTarget::RemoteUninstall {id,..} => {
+                state.broker.reject_unsent_job(handle,id,Instant::now());
+            }
+            FrameTarget::ConnectionProbe => {},
+            FrameTarget::Stream {..} => return Err(SocketClose::STREAM_FAILURE),
+        }
+
+        return Ok(false);
+    }
+
+    Ok(true)
+}
+
+/// authorize_remote_uninstall_frame
+///
+/// @description Check browser mutation authority before the fixed control
+/// leaves the queue. Never invert session, transport and database lock order.
+async fn authorize_remote_uninstall_frame(context:&WorkerEndpoint,handle:&ConnectionHandle,id:&str,
+    authorization:&RemoteUninstallAuthorization,deadline:Instant) -> Result<bool,SocketClose> {
+
+    let mut sessions = authorization.shared.sessions.lock().await;
+    let session = authorization.current_session(&mut sessions);
+    let mut state = context.state.lock().await;
+    if state.closed {
+        return Err(SocketClose::SHUTDOWN);
+    }
+    let mut connection = context.database.connection().ok_or(SocketClose::UNAVAILABLE)?.lock().await;
+    let (worker,owner_status) = worker_repository::find_connect_identity(&mut connection,handle.worker_id()).await
+        .map_err(|_| SocketClose::UNAVAILABLE)?.ok_or(SocketClose::REMOVED)?;
+    let now = Instant::now();
+    let authorized = if let Ok(session) = session {
+        authorization.current_authority(&session,&mut connection).await.is_ok()
+            && authorization.current_session(&mut sessions).is_ok()
+            && state.broker.verify_self_uninstall(handle,&worker,owner_status.as_deref(),
+                &authorization.admission.worker_scope(),now).is_ok()
+            && state.broker.job_is_pending(handle,id,now)
+            && Instant::now()<deadline
+    } else { false };
+    if !authorized {
+        state.broker.reject_unsent_job(handle,id,Instant::now());
+    }
+
+    Ok(authorized)
+}
+
+// A canceled socket future cannot await cleanup in Drop. Schedule only the
+// generation-bound local disconnect on the still-running fixture runtime.
+struct SocketCleanup {
+    context: Arc<WorkerEndpoint>,
+    handle: Option<ConnectionHandle>,
+}
+
+impl Drop for SocketCleanup {
+
+    fn drop(&mut self) {
+
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let context = self.context.clone();
+            runtime.spawn(async move {
+                disconnect(&context,&handle).await;
+            });
+        }
+    }
+}
+
+struct RegisteredSocket {
+    handle: ConnectionHandle,
+    stop: watch::Receiver<SocketClose>,
+    outbound: mpsc::Receiver<QueuedJob>,
+    control: mpsc::Receiver<QueuedJob>,
+    cleanup: SocketCleanup,
+}
+
+async fn register(context: &Arc<WorkerEndpoint>, proof: AuthenticatedWorker) -> Option<RegisteredSocket> {
+
+    let mut state = context.state.lock().await;
+    if state.closed {
+        return None;
+    }
+    // Keep live identities plus failed presence writes bounded even under
+    // repeated database errors. Existing identities may reconnect.
+    if state.live.len()+state.presence_repairs.len()>=MAX_PRESENCE_REPAIRS
+        && !state.live.contains_key(proof.worker_id())
+        && !state.presence_repairs.contains(proof.worker_id())
+    {
+        return None;
+    }
+
+    let mut connection = context.database.connection()?.lock().await;
+    worker_auth_service::revalidate_authenticated(&mut connection,&proof).await.ok()?;
+    let registration = state.broker.register(proof,Instant::now()).ok()?;
+    let handle = registration.current;
+    let cleanup = SocketCleanup {context:context.clone(),handle:Some(handle.clone())};
+
+    if let Some(previous) = state.live.remove(handle.worker_id()) {
+        let _ = previous.stop.send(SocketClose::REPLACED);
+    }
+
+    state.presence_repairs.insert(handle.worker_id().to_owned());
+    let updated = worker_repository::update_worker_presence(&mut connection,handle.worker_id(),true,&wall_time()).await;
+    if !matches!(updated,Ok(1)) {
+        return None;
+    }
+
+    state.presence_repairs.remove(handle.worker_id());
+    let (stop,receiver) = watch::channel(SocketClose::NORMAL);
+    let (outbound,queue) = mpsc::channel(OUTBOUND_QUEUE_SLOTS);
+    let (control,control_queue) = mpsc::channel(CONTROL_QUEUE_SLOTS);
+    state.live.insert(handle.worker_id().to_owned(),LiveConnection {
+        handle:handle.clone(),stop,outbound,control,streams:HashMap::new(),probe:None,
+    });
+    let registered = RegisteredSocket {handle,stop:receiver,outbound:queue,control:control_queue,cleanup};
+
+    Some(registered)
+}
+
+
+async fn authorize_stream(
+    broker: &WorkerConnectionBroker,
+    connection: &mut laravel::db::sqlx::SqliteConnection,
+    handle: &ConnectionHandle,
+    scope: &WorkerScope<'_>,
+    require_capability: bool,
+) -> Result<(),StreamError> {
+
+    let (worker,owner_status) = worker_repository::find_connect_identity(connection,handle.worker_id())
+        .await.map_err(|_| StreamError::Offline)?.ok_or(StreamError::Offline)?;
+    let now = Instant::now();
+    broker.verify_current_identity(handle,&worker,owner_status.as_deref(),now)
+        .map_err(|_| StreamError::Forbidden)?;
+    let allowed = match scope {
+        WorkerScope::Admin => worker.owner_user_id.is_none(),
+        WorkerScope::Owner(owner) => worker.owner_user_id.as_deref()==Some(*owner),
+    };
+    if !allowed {
+        return Err(StreamError::Forbidden);
+    }
+
+    if require_capability && !stream_capability_available(broker,handle,now)
+    {
+        return Err(StreamError::Forbidden);
+    }
+
+    Ok(())
+}
+
+fn stream_capability_available(broker: &WorkerConnectionBroker,handle: &ConnectionHandle,now: Instant) -> bool {
+
+    broker.available_capabilities(handle,now)
+        .is_some_and(|capabilities| capabilities.iter().any(|capability| capability=="shell.attach"))
+}
+
+enum IncomingStreamEvent {
+    State(Option<String>),
+    Output(String),
+    Error(Option<worker_protocol::WorkerError>),
+    Closed(Option<String>),
+}
+
+fn stream_failed(state: &TransportState,handle: &ConnectionHandle,now: Instant) -> bool {
+
+    state.live.get(handle.worker_id()).filter(|live| live.handle==*handle)
+        .is_some_and(|live| live.streams.values().any(|record| {
+            record.events.is_closed() || record.deadline.is_some_and(|deadline| now>=deadline)
+        }))
+}
+
+async fn deliver_stream_event(
+    context: &WorkerEndpoint,
+    handle: &ConnectionHandle,
+    id: &str,
+    incoming: IncomingStreamEvent,
+) -> Result<(),SocketClose> {
+
+    let mut state = context.state.lock().await;
+    let mut connection = context.database.connection().ok_or(SocketClose::UNAVAILABLE)?.lock().await;
+    verify_current(&state.broker,&mut connection,handle).await?;
+    if !stream_capability_available(&state.broker,handle,Instant::now()) {
+        return Err(SocketClose::STREAM_FAILURE);
+    }
+    let live = state.live.get_mut(handle.worker_id()).filter(|live| live.handle==*handle)
+        .ok_or(SocketClose::REPLACED)?;
+    let Some(record) = live.streams.get_mut(id) else {
+        return Ok(());
+    };
+
+    let terminal = matches!(&incoming,IncomingStreamEvent::Error(_)|IncomingStreamEvent::Closed(_));
+    let event = match incoming {
+        IncomingStreamEvent::State(value) => {
+            if value.as_deref()!=Some("CONNECTED") || !matches!(record.state,StreamState::Opening) {
+                return Err(SocketClose::STREAM_FAILURE);
+            }
+            record.state = StreamState::Connected;
+            record.deadline = None;
+            StreamEvent::Connected
+        }
+        IncomingStreamEvent::Output(data) => {
+            let bytes = streams::decode_output(&data).map_err(|_| SocketClose::STREAM_FAILURE)?;
+            let budget = context.stream_output_budget.clone().try_acquire_many_owned(bytes.len() as u32)
+                .map_err(|_| SocketClose::STREAM_FAILURE)?;
+            StreamEvent::Output(StreamOutput {bytes,_budget:budget})
+        }
+        IncomingStreamEvent::Error(error) => {
+            if error.as_ref().is_some_and(|error| error.code.as_ref().is_some_and(|code| code.len()>256)
+                || error.message.as_ref().is_some_and(|message| message.len()>2048)) {
+                return Err(SocketClose::STREAM_FAILURE);
+            }
+            StreamEvent::Error(error)
+        }
+        IncomingStreamEvent::Closed(reason) => {
+            if reason.as_ref().is_some_and(|reason| reason.len()>256) {
+                return Err(SocketClose::STREAM_FAILURE);
+            }
+            StreamEvent::Closed(reason)
+        }
+    };
+
+    // Never silently lose terminal output or block all sockets on a slow reader.
+    record.events.try_send(event).map_err(|_| SocketClose::STREAM_FAILURE)?;
+    if terminal {
+        live.streams.remove(id);
+    }
+
+    Ok(())
+}
+
+async fn revalidate(context: &WorkerEndpoint, handle: &ConnectionHandle) -> Result<(), SocketClose> {
+
+    let state = context.state.lock().await;
+    let mut connection = context.database.connection().ok_or(SocketClose::UNAVAILABLE)?.lock().await;
+    verify_current(&state.broker, &mut connection, handle).await?;
+
+    Ok(())
+}
+
+async fn verify_current(
+    broker: &WorkerConnectionBroker,
+    connection: &mut laravel::db::sqlx::SqliteConnection,
+    handle: &ConnectionHandle,
+) -> Result<(), SocketClose> {
+
+    let (worker, owner_status) = worker_repository::find_connect_identity(connection, handle.worker_id())
+        .await.map_err(|_| SocketClose::UNAVAILABLE)?.ok_or(SocketClose::REMOVED)?;
+    broker.verify_current_identity(handle, &worker, owner_status.as_deref(), Instant::now())
+        .map_err(close_for_broker_error)?;
+
+    Ok(())
+}
+
+async fn heartbeat(
+    context: &WorkerEndpoint,
+    handle: &ConnectionHandle,
+    capabilities: &serde_json::Value,
+    runtime: &worker_protocol::HeartbeatRuntime,
+) -> Result<(), SocketClose> {
+
+    let mut state = context.state.lock().await;
+    let mut connection = context.database.connection().ok_or(SocketClose::UNAVAILABLE)?.lock().await;
+    verify_current(&state.broker, &mut connection, handle).await?;
+
+    let wall = DateTime::<Utc>::from(SystemTime::now());
+    state.broker.heartbeat(handle, capabilities, runtime, Instant::now(), wall)
+        .map_err(close_for_broker_error)?;
+    if state.live.get(handle.worker_id()).is_some_and(|live| !live.streams.is_empty())
+        && !stream_capability_available(&state.broker,handle,Instant::now())
+    {
+        return Err(SocketClose::STREAM_FAILURE);
+    }
+    let timestamp = wall.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let updated = worker_repository::update_worker_presence(&mut connection, handle.worker_id(), true, &timestamp).await
+        .map_err(|_| SocketClose::UNAVAILABLE)?;
+    if updated != 1 {
+        return Err(SocketClose::UNAVAILABLE);
+    }
+
+    Ok(())
+}
+
+async fn settle_result(context: &WorkerEndpoint, handle: &ConnectionHandle, job_id: &str, outcome: JobOutcome) -> Result<(), SocketClose> {
+
+    let mut state = context.state.lock().await;
+    let mut connection = context.database.connection().ok_or(SocketClose::UNAVAILABLE)?.lock().await;
+    verify_current(&state.broker, &mut connection, handle).await?;
+    state.broker.complete_job(handle, job_id, outcome, Instant::now());
+
+    Ok(())
+}
+
+fn close_for_broker_error(error: BrokerError) -> SocketClose {
+
+    match error {
+        BrokerError::StaleConnection => SocketClose::REPLACED,
+        BrokerError::HeartbeatExpired => SocketClose::EXPIRED,
+        BrokerError::OwnerDisabled => SocketClose::OWNER_DISABLED,
+        BrokerError::WorkerDisabled => SocketClose::WORKER_DISABLED,
+        BrokerError::IdentityChanged => SocketClose::IDENTITY_CHANGED,
+        BrokerError::CapabilityRevoked => SocketClose::CAPABILITY_REVOKED,
+        _ => SocketClose::UNAVAILABLE,
+    }
+}
+
+async fn disconnect(context: &WorkerEndpoint,handle: &ConnectionHandle) {
+
+    let mut state = context.state.lock().await;
+    disconnect_locked(context,&mut state,handle).await;
+}
+
+/// disconnect_locked
+///
+/// @description Remove only the current matching generation and reconcile
+/// presence under the caller-owned transport lock.
+async fn disconnect_locked(context: &WorkerEndpoint,state: &mut TransportState,handle: &ConnectionHandle) {
+
+    if !state.broker.disconnect(handle) {
+        return;
+    }
+
+    if state.live.get(handle.worker_id()).is_some_and(|live| &live.handle==handle) {
+        state.live.remove(handle.worker_id());
+    }
+    state.presence_repairs.insert(handle.worker_id().to_owned());
+    repair_presence(context,state).await;
+}
+
+async fn repair_presence(context: &WorkerEndpoint,state: &mut TransportState) {
+
+    if state.presence_repairs.is_empty() {
+        return;
+    }
+    let Some(database) = context.database.connection() else {
+        return;
+    };
+    let mut connection = database.lock().await;
+    let worker_ids: Vec<String> = state.presence_repairs.iter().cloned().collect();
+    for worker_id in worker_ids {
+        if state.live.contains_key(&worker_id) {
+            state.presence_repairs.remove(&worker_id);
+            continue;
+        }
+
+        // Zero affected rows is also resolved: the Worker was deleted.
+        let updated = worker_repository::update_worker_presence(&mut connection,&worker_id,false,&wall_time()).await;
+        if updated.is_ok() {
+            state.presence_repairs.remove(&worker_id);
+        }
+    }
+}
+
+async fn send_message(socket: &mut WebSocket, message: &OutboundMessage) -> bool {
+
+    let Ok(bytes) = worker_protocol::encode_message(message) else {
+        return false;
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return false;
+    };
+
+    matches!(tokio::time::timeout(SEND_TIMEOUT, socket.send(Message::Text(text.into()))).await, Ok(Ok(())))
+}
+
+fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?.trim();
+    if values.next().is_some() {
+        return None;
+    }
+
+    Some(value)
+}
+
+fn wall_time() -> String {
+
+    let now = DateTime::<Utc>::from(SystemTime::now());
+    now.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn auth_failure(error: WorkerAuthError) -> Response {
+
+    let (status, code) = match error {
+        WorkerAuthError::Expired => (StatusCode::UNAUTHORIZED, "WORKER_AUTH_EXPIRED"),
+        WorkerAuthError::Replay => (StatusCode::UNAUTHORIZED, "WORKER_AUTH_REPLAY"),
+        WorkerAuthError::ReplayCapacity => (StatusCode::TOO_MANY_REQUESTS, "WORKER_BUSY"),
+        WorkerAuthError::DisabledWorker => (StatusCode::FORBIDDEN, "WORKER_DISABLED"),
+        WorkerAuthError::DisabledOwner => (StatusCode::FORBIDDEN, "WORKER_OWNER_DISABLED"),
+        WorkerAuthError::Database(_) => (StatusCode::SERVICE_UNAVAILABLE, "WORKER_OWNER_UNAVAILABLE"),
+        _ => (StatusCode::UNAUTHORIZED, "WORKER_AUTH_INVALID"),
+    };
+
+    failure(status, code)
+}
+
+fn failure(status: StatusCode, code: &'static str) -> Response {
+
+    (status, axum::Json(serde_json::json!({"code":code}))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use laravel::db::sqlx::{self, Connection, SqliteConnection};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn file_mutation_stage_cannot_follow_replacement_generation() {
+
+        use base64::{Engine,engine::general_purpose::STANDARD};
+        use ring::signature::{Ed25519KeyPair,KeyPair};
+        let fixture:serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/worker-connect.json"))
+            .expect("signature fixture");
+        let worker_id = fixture["id"].as_str().expect("worker id");
+        let timestamp = fixture["timestamp"].as_str().expect("timestamp");
+        let mut connection = SqliteConnection::connect("sqlite::memory:").await.expect("fixture database");
+        crate::database::migrations::migrate_schema(&mut connection).await.expect("migrate");
+        sqlx::raw_sql(
+            "INSERT INTO users (id,username,password_hash,role,status,principal_id,created_at,updated_at)
+             VALUES ('owner-a','fixture','synthetic','user','active','principal:user:owner-a','2026-12-04','2026-12-04');
+             INSERT INTO mcp_oauth_clients
+             (id,client_id,client_secret_hash,display_name,principal_id,profile_id,owner_user_id,redirect_uris_json,allowed_scopes_json,created_at,updated_at)
+             VALUES ('client-row','fixture-client','synthetic','Fixture','principal:user:owner-a','profile-a','owner-a','[]','[\"mcp_worker.terminal\"]','2026-12-04','2026-12-04');"
+        ).execute(&mut connection).await.expect("synthetic owner and client");
+        let key = Ed25519KeyPair::from_seed_unchecked(&[42_u8;32]).expect("synthetic key");
+        let mut spki = vec![0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x03,0x21,0x00];
+        spki.extend_from_slice(key.public_key().as_ref());
+        let public_key = format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",STANDARD.encode(spki));
+        sqlx::query("INSERT INTO workers (id,name,public_key,capabilities_json,owner_user_id,execution_mode,created_at,updated_at)
+            VALUES (?,'Fixture',?,'[\"file.write\",\"artifact.collect\"]','owner-a','personal','2026-12-04','2026-12-04')")
+            .bind(worker_id).bind(&public_key)
+            .execute(&mut connection).await.expect("synthetic worker");
+        let auth = Arc::new(McpToolAuth {
+            token:zeroize::Zeroizing::new("synthetic-bound-mutation".to_owned()),
+            resource:"https://example.invalid/mcp".to_owned(),
+        });
+        sqlx::query("INSERT INTO mcp_oauth_access_tokens
+            (id,token_hash,client_id,principal_id,owner_user_id,resource,scopes_json,expires_at,created_at)
+            VALUES ('fixture-access',?,'fixture-client','principal:user:owner-a','owner-a',?,'[\"mcp_worker.terminal\"]','2099-12-31T00:00:00Z','2026-12-04')")
+            .bind(crate::auth::oauth_resource_service::hash_token(&auth.token)).bind(&auth.resource)
+            .execute(&mut connection).await.expect("synthetic grant");
+
+        let mut verifier = WorkerAuthService::default();
+        let mut proofs = Vec::new();
+        for nonce in ["fixture-mutation-first","fixture-mutation-second"] {
+            let mut request = ConnectRequest {worker_id,timestamp,nonce,signature:""};
+            let signature = STANDARD.encode(key.sign(worker_auth_service::canonical_connect_message(&request).as_bytes()).as_ref());
+            request.signature = &signature;
+            let proof = verifier.authenticate_connect(&mut connection,&request,timestamp.parse().expect("time"),Instant::now())
+                .await.expect("signed proof");
+            proofs.push(proof);
+        }
+        let second_proof = proofs.pop().expect("second proof");
+        let first_proof = proofs.pop().expect("first proof");
+        let principal = mcp_tools::verify_terminal(&mut connection,&auth).await.expect("grant");
+        let scope = mcp_tools::fleet_scope(&principal).expect("scope");
+        let target = mcp_tools::resolve_target(&mut connection,&scope,worker_id).await.expect("target");
+        let context = WorkerEndpoint::new(DatabaseRuntime::for_tests(connection)).await.expect("fixture");
+        let first = register(&context,first_proof).await.expect("first registration");
+        let binding = MutationBinding {principal,target,handle:first.handle.clone()};
+        // Model the end of the advisory pre-read: the prepared write is bound
+        // to that observation even when the same Worker ID reconnects.
+        let mutation = mcp_tools::validate_file_mutation("file_patch",json!({
+            "worker":worker_id,"path":"/fixture.txt","old_text":"old","new_text":"new"
+        }).as_object().expect("arguments").clone()).expect("mutation");
+        let (job,_) = mutation.prepare_write(Some(json!({
+            "path":"/fixture.txt","real_path":"/fixture.txt","size":3,"mime_type":"text/plain",
+            "sha256":crate::auth::oauth_resource_service::hash_token("old"),"is_text":true,"text":"old"
+        }))).expect("prepared after pre-read");
+        let mut replacement = register(&context,second_proof).await.expect("replacement registration");
+        assert_ne!(first.handle,replacement.handle);
+        let result = tokio::time::timeout(Duration::from_secs(3),async {
+            tokio::select! {
+                result = context.execute_mcp_stage(auth,job,Some(&binding)) => result,
+                _ = replacement.outbound.recv() => panic!("replacement received stale mutation"),
+            }
+        }).await.expect("stage rejected");
+        assert_eq!(result.expect_err("old generation denied").0,"WORKER_AUTHORITY_CHANGED");
+        assert!(replacement.outbound.try_recv().is_err(),"no dispatched mutation");
+        assert_eq!(context.shutdown().await,Ok(()));
+    }
+
+    #[tokio::test]
+    async fn queue_slot_and_byte_budget_rejections_do_not_leak_pending_jobs() {
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/worker-connect.json"))
+            .expect("synthetic signature fixture");
+        let worker_id = fixture["id"].as_str().expect("worker id");
+        let timestamp = fixture["timestamp"].as_str().expect("timestamp");
+        let request = ConnectRequest {
+            worker_id, timestamp,
+            nonce: fixture["nonce"].as_str().expect("nonce"),
+            signature: fixture["signature"].as_str().expect("signature"),
+        };
+
+        let mut connection = SqliteConnection::connect("sqlite::memory:").await.expect("fixture database");
+        crate::database::migrations::migrate_schema(&mut connection).await.expect("migrate");
+        sqlx::query("INSERT INTO workers (id,name,public_key,capabilities_json,created_at,updated_at)
+            VALUES (?,'Fixture',?,'[\"workspace.exec\"]','2026-12-04','2026-12-04')")
+            .bind(worker_id).bind(fixture["public_key"].as_str().expect("public key"))
+            .execute(&mut connection).await.expect("seed fixture");
+
+        let mut auth = WorkerAuthService::default();
+        let proof = auth.authenticate_connect(&mut connection,&request,timestamp.parse().expect("fixture time"),Instant::now())
+            .await.expect("verify fixture");
+        let mut broker = WorkerConnectionBroker::default();
+        let handle = broker.register(proof,Instant::now()).expect("register").current;
+        let (stop,_stop_receiver) = watch::channel(SocketClose::NORMAL);
+        let (outbound,mut queue) = mpsc::channel(OUTBOUND_QUEUE_SLOTS);
+        let mut live = HashMap::new();
+        let (control,mut control_queue) = mpsc::channel(CONTROL_QUEUE_SLOTS);
+        live.insert(worker_id.to_owned(),LiveConnection {handle:handle.clone(),stop,outbound,control,streams:HashMap::new(),probe:None});
+
+        const FIXTURE_BUDGET: usize = 1024;
+        let context = WorkerEndpoint {
+            database: Arc::new(DatabaseRuntime::for_tests(connection)),
+            state: Mutex::new(TransportState {auth,broker,live,..TransportState::default()}),
+            outbound_budget: Arc::new(Semaphore::new(FIXTURE_BUDGET)),
+            stream_output_budget: Arc::new(Semaphore::new(FIXTURE_BUDGET)),
+            control_budget: Arc::new(Semaphore::new(CONTROL_GLOBAL_BYTES)),
+            socket_tasks: Arc::new(Semaphore::new(MAX_SOCKET_TASKS as usize)),
+            alert_slots:Arc::new(Semaphore::new(MAX_ALERT_DELIVERIES)),alert_application_key:None,
+        };
+        // The same authenticated generation can resolve the baseline
+        // notification configuration. Invalid synthetic credentials fail
+        // locally, with no provider request; disabling removes delivery.
+        let alert=worker_protocol::decode_message(br#"{"type":"resource_alert","code":"WORKER_MEMORY_EMERGENCY","phase":"task_start","memory_used_percent":91}"#)
+            .expect("synthetic resource alert");
+        assert_eq!(deliver_resource_alert(&context,&handle,&alert).await,Ok(()));
+        {
+            let mut connection=context.database.connection().expect("fixture DB").lock().await;
+            sqlx::query("INSERT INTO system_settings (key,value,updated_at) VALUES ('telegram.enabled','true','fixture'),('telegram.bot_token','invalid synthetic token','fixture'),('telegram.chat_id','123','fixture')")
+                .execute(&mut *connection).await.expect("synthetic notification settings");
+        }
+        assert_eq!(deliver_resource_alert(&context,&handle,&alert).await,Err(()));
+        {
+            let mut connection=context.database.connection().expect("fixture DB").lock().await;
+            sqlx::query("UPDATE system_settings SET value='false' WHERE key='telegram.enabled'")
+                .execute(&mut *connection).await.expect("disable notification");
+        }
+        assert_eq!(deliver_resource_alert(&context,&handle,&alert).await,Ok(()));
+        let scope = WorkerScope::Admin;
+        let oversized = JobRequest {
+            operation:"workspace.exec", timeout_ms:30000,
+            payload:json!({"fixture":"x".repeat(FIXTURE_BUDGET)}).as_object().expect("object").clone(),
+        };
+        for _ in 0..20 {
+            assert!(matches!(context.enqueue_authorized_job(worker_id,&scope,JobRequest {
+                operation:oversized.operation,timeout_ms:oversized.timeout_ms,payload:oversized.payload.clone(),
+            }).await,Err(EnqueueError::Backpressure)));
+        }
+        assert_eq!(context.outbound_budget.available_permits(),FIXTURE_BUDGET);
+
+        let request = || JobRequest {operation:"workspace.exec",payload:serde_json::Map::new(),timeout_ms:30000};
+        let first = context.enqueue_authorized_job(worker_id,&scope,request()).await.expect("first queued");
+        let second = context.enqueue_authorized_job(worker_id,&scope,request()).await.expect("second queued");
+        assert!(matches!(context.enqueue_authorized_job(worker_id,&scope,request()).await,Err(EnqueueError::Backpressure)));
+
+        assert!(matches!(context.enqueue_authorized_update_check(worker_id,&scope).await,
+            Err(EnqueueError::Execution(ExecutionError::Broker(BrokerError::UpdateCheckDenied)))));
+        {
+            let mut state = context.state.lock().await;
+            let heartbeat = worker_protocol::decode_message(
+                br#"{"type":"heartbeat","version":"2.0.0","commit":"702d72bf369e47dfff446fc90a141e0ef2c763da","update_check_protocol":1}"#,
+            ).expect("supported runtime report");
+            let InboundMessage::Heartbeat {capabilities,runtime} = heartbeat else {
+                panic!("expected heartbeat");
+            };
+            state.broker.heartbeat(&handle,&capabilities,&runtime,Instant::now(),DateTime::<Utc>::from(SystemTime::now()))
+                .expect("record fixture runtime");
+        }
+        let control_job = context.enqueue_authorized_update_check(worker_id,&scope).await.expect("reserved control queue");
+        assert!(matches!(context.enqueue_authorized_update_check(worker_id,&scope).await,Err(EnqueueError::Backpressure)));
+        let control_frame = control_queue.try_recv().expect("reserved frame");
+        let control_wire: serde_json::Value = serde_json::from_slice(&control_frame.frame).expect("control JSON");
+        assert_eq!(control_wire["operation"],"worker.update_check");
+        assert_eq!(control_wire["payload"],json!({}));
+        assert_eq!(control_wire["timeout_ms"],5000);
+        drop(control_frame);
+        assert_eq!(context.control_budget.available_permits(),CONTROL_GLOBAL_BYTES);
+        {
+            let mut state = context.state.lock().await;
+            assert!(state.broker.cancel_unsent_job(&handle,&control_job.job_id));
+        }
+        assert!(control_job.outcome.await.is_err());
+
+        let queued = queue.try_recv().expect("first frame");
+        assert!(matches!(&queued.target,FrameTarget::Job(id) if id==&first.job_id));
+        assert!(context.outbound_budget.available_permits()<FIXTURE_BUDGET);
+        drop(queued);
+        let queued = queue.try_recv().expect("second frame");
+        assert!(matches!(&queued.target,FrameTarget::Job(id) if id==&second.job_id));
+        drop(queued);
+        assert_eq!(context.outbound_budget.available_permits(),FIXTURE_BUDGET);
+
+        let mut state = context.state.lock().await;
+        assert!(state.broker.cancel_unsent_job(&handle,&first.job_id));
+        assert!(state.broker.cancel_unsent_job(&handle,&second.job_id));
+        drop(state);
+        assert!(first.outcome.await.is_err());
+        assert!(second.outcome.await.is_err());
+
+        // Queue a valid job, then narrow the advertised capability before
+        // dequeue authorization. The transport has not touched a socket.
+        let denied = context.enqueue_authorized_job(worker_id,&scope,request()).await.expect("queued job");
+        {
+            let mut state = context.state.lock().await;
+            let heartbeat = worker_protocol::decode_message(br#"{"type":"heartbeat","capabilities":[]}"#).expect("narrowed report");
+            let InboundMessage::Heartbeat {capabilities,runtime} = heartbeat else {
+                panic!("expected heartbeat");
+            };
+            state.broker.heartbeat(&handle,&capabilities,&runtime,Instant::now(),DateTime::<Utc>::from(SystemTime::now()))
+                .expect("record narrowed capability");
+        }
+        let queued = queue.try_recv().expect("unsent frame");
+        assert!(matches!(authorize_queued_frame(&context,&handle,&queued).await,Ok(false)));
+        drop(queued);
+        assert!(matches!(denied.outcome.await.expect("explicit local denial"),JobOutcome::NotDispatched));
+        assert_eq!(context.outbound_budget.available_permits(),FIXTURE_BUDGET);
+        {
+            let mut state = context.state.lock().await;
+            let heartbeat = worker_protocol::decode_message(br#"{"type":"heartbeat","capabilities":["workspace.exec"]}"#).expect("restored report");
+            let InboundMessage::Heartbeat {capabilities,runtime} = heartbeat else {
+                panic!("expected heartbeat");
+            };
+            state.broker.heartbeat(&handle,&capabilities,&runtime,Instant::now(),DateTime::<Utc>::from(SystemTime::now()))
+                .expect("restore fixture capability");
+            assert!(state.broker.next_job_deadline(&handle).is_none());
+        }
+
+        // A synthetic grant is revoked after MCP admission but before send.
+        const TOKEN: &str = "synthetic-unsent-fixture";
+        const RESOURCE: &str = "https://example.invalid/mcp";
+        {
+            let mut connection = context.database.connection().expect("fixture").lock().await;
+            sqlx::query("INSERT INTO mcp_oauth_clients
+                (id,client_id,client_secret_hash,display_name,principal_id,profile_id,redirect_uris_json,allowed_scopes_json,created_at,updated_at)
+                VALUES ('fixture-client-row','fixture-client','synthetic','Fixture','principal-admin','profile-a','[]','[\"mcp_worker.terminal\"]','2026-12-04','2026-12-04')")
+                .execute(&mut *connection).await.expect("synthetic client");
+            sqlx::query("INSERT INTO mcp_oauth_access_tokens
+                (id,token_hash,client_id,principal_id,owner_user_id,resource,scopes_json,expires_at,created_at)
+                VALUES ('fixture-access',?,'fixture-client','principal-admin',NULL,?,'[\"mcp_worker.terminal\"]','2099-12-31T00:00:00Z','2026-12-04')")
+                .bind(crate::auth::oauth_resource_service::hash_token(TOKEN)).bind(RESOURCE)
+                .execute(&mut *connection).await.expect("synthetic grant");
+        }
+        let context = Arc::new(context);
+        let auth = Arc::new(McpToolAuth {token:zeroize::Zeroizing::new(TOKEN.to_owned()),resource:RESOURCE.to_owned()});
+        let args = json!({"worker":worker_id,"command":"fixture-only","timeout_ms":30000});
+        let request = mcp_tools::validate_workspace(args.as_object().expect("arguments").clone()).expect("validated request");
+        let task_context = context.clone();
+        let task = tokio::spawn(async move {task_context.execute_mcp_job(auth,request).await});
+        let queued = tokio::time::timeout(Duration::from_secs(3),queue.recv()).await.expect("queued deadline").expect("MCP frame");
+        {
+            let mut connection = context.database.connection().expect("fixture").lock().await;
+            sqlx::query("UPDATE mcp_oauth_access_tokens SET revoked_at='2026-12-04' WHERE id='fixture-access'")
+                .execute(&mut *connection).await.expect("revoke synthetic grant");
+        }
+        assert!(matches!(authorize_queued_frame(&context,&handle,&queued).await,Ok(false)));
+        drop(queued);
+        let denied = tokio::time::timeout(Duration::from_secs(1),task).await.expect("immediate denial").expect("handler");
+        assert!(matches!(denied,Err(ToolFailure("UNAUTHORIZED"))));
+        let state = context.state.lock().await;
+        assert!(state.broker.next_job_deadline(&handle).is_none());
+        assert_eq!(context.outbound_budget.available_permits(),FIXTURE_BUDGET);
+    }
+
+    #[tokio::test]
+    async fn final_socket_close_retains_authoritative_signal_after_queue_closes() {
+
+        let (sender,mut receiver) = watch::channel(SocketClose::NORMAL);
+        let (outbound,mut queue) = mpsc::channel::<()>(1);
+        let mut changed = Box::pin(receiver.changed());
+        assert!(futures_util::poll!(&mut changed).is_pending());
+        sender.send(SocketClose::WORKER_DISABLED).expect("signal disable");
+        drop(sender);
+        drop(outbound);
+        assert!(queue.recv().await.is_none(),"closed queue ends the socket loop");
+        drop(changed);
+
+        let close = final_close_reason(SocketClose::NORMAL,&receiver);
+        assert_eq!((close.code,close.reason),(4003,"worker-disabled"));
+        let (_sender,receiver) = watch::channel(SocketClose::NORMAL);
+        let close = final_close_reason(SocketClose::STREAM_FAILURE,&receiver);
+        assert_eq!((close.code,close.reason),(1011,"stream-failed"));
+    }
+
+    #[tokio::test]
+    async fn mutation_lease_holds_the_transport_lock_for_an_offline_worker() {
+
+        // No socket is registered for this worker. The lease must still exist
+        // (so the caller's database transaction is protected from a
+        // registration) and must capture no handle.
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/worker-connect.json"))
+            .expect("synthetic signature fixture");
+        let worker_id = fixture["id"].as_str().expect("worker id");
+        let mut connection = SqliteConnection::connect("sqlite::memory:").await.expect("fixture database");
+        crate::database::migrations::migrate_schema(&mut connection).await.expect("migrate");
+        let context = WorkerEndpoint::new(DatabaseRuntime::for_tests(connection)).await.expect("fixture");
+
+        let lease = context.mutation_lease(worker_id).await;
+        assert!(lease.handle().is_none(),"an offline worker captures no handle");
+        let blocked = tokio::time::timeout(Duration::from_millis(200), context.worker_online(worker_id)).await;
+        assert!(blocked.is_err(),"the mutation lease must hold the transport lock");
+        drop(lease);
+        assert!(!context.worker_online(worker_id).await,"released lease unblocks the transport");
+    }
+
+    #[tokio::test]
+    async fn mutation_lease_captures_an_expired_but_registered_handle() {
+
+        // A registered generation whose broker entry has passed the heartbeat
+        // window is still the exact socket owned by this worker. The online
+        // generation lease refuses it (so profile-create cannot use it), but the
+        // mutation lease must still return it so disable can close precisely
+        // that socket instead of closing something by worker id. Registering
+        // with a stale start instant models the expired-but-registered state
+        // without waiting the real 75 second window.
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/worker-connect.json"))
+            .expect("synthetic signature fixture");
+        let worker_id = fixture["id"].as_str().expect("worker id");
+        let timestamp = fixture["timestamp"].as_str().expect("timestamp");
+        let request = ConnectRequest {
+            worker_id,timestamp,
+            nonce:fixture["nonce"].as_str().expect("nonce"),
+            signature:fixture["signature"].as_str().expect("signature"),
+        };
+        let mut connection = SqliteConnection::connect("sqlite::memory:").await.expect("fixture database");
+        crate::database::migrations::migrate_schema(&mut connection).await.expect("migrate");
+        sqlx::query("INSERT INTO workers (id,name,public_key,capabilities_json,created_at,updated_at)
+            VALUES (?,'Fixture',?,'[\"workspace.exec\"]','2026-12-04','2026-12-04')")
+            .bind(worker_id).bind(fixture["public_key"].as_str().expect("public key"))
+            .execute(&mut connection).await.expect("seed fixture");
+        let mut auth = WorkerAuthService::default();
+        let proof = auth.authenticate_connect(&mut connection,&request,timestamp.parse().expect("fixture time"),Instant::now())
+            .await.expect("verify fixture");
+        let mut broker = WorkerConnectionBroker::default();
+        let registered_at = Instant::now() - Duration::from_secs(76);
+        let handle = broker.register(proof,registered_at).expect("register").current;
+        let (stop,_receiver) = watch::channel(SocketClose::EXPIRED);
+        let (outbound,_outbound_receiver) = mpsc::channel(OUTBOUND_QUEUE_SLOTS);
+        let (control,_control_receiver) = mpsc::channel(CONTROL_QUEUE_SLOTS);
+        let mut live = HashMap::new();
+        live.insert(worker_id.to_owned(),LiveConnection {
+            handle:handle.clone(),stop,outbound,control,streams:HashMap::new(),probe:None,
+        });
+        let context = WorkerEndpoint {
+            database:Arc::new(DatabaseRuntime::for_tests(connection)),
+            state:Mutex::new(TransportState {auth,broker,live,..TransportState::default()}),
+            outbound_budget:Arc::new(Semaphore::new(OUTBOUND_GLOBAL_BYTES)),
+            stream_output_budget:Arc::new(Semaphore::new(STREAM_OUTPUT_GLOBAL_BYTES)),
+            control_budget:Arc::new(Semaphore::new(CONTROL_GLOBAL_BYTES)),
+            socket_tasks: Arc::new(Semaphore::new(MAX_SOCKET_TASKS as usize)),
+            alert_slots:Arc::new(Semaphore::new(MAX_ALERT_DELIVERIES)),alert_application_key:None,
+        };
+
+        assert!(!context.worker_online(worker_id).await,"the fixture generation is expired");
+        assert!(context.generation_lease(worker_id).await.is_none(),
+            "the online lease must refuse an expired generation");
+        let lease = context.mutation_lease(worker_id).await;
+        assert_eq!(lease.handle(),Some(&handle),
+            "the mutation lease must still capture the expired registered socket");
+    }
+
+    #[tokio::test]
+    async fn socket_drain_waits_for_admitted_upgrade_and_releases_transport_lock() {
+
+        let mut connection = SqliteConnection::connect("sqlite::memory:").await.expect("fixture DB");
+        crate::database::migrations::migrate_schema(&mut connection).await.expect("schema");
+        let context = WorkerEndpoint::new(DatabaseRuntime::for_tests(connection)).await.expect("fixture");
+        assert!(!context.wait_for_socket_drain().await,"open admission cannot be drained");
+        let slot = context.socket_tasks.clone().try_acquire_owned().expect("admitted upgrade");
+        assert_eq!(context.shutdown().await,Ok(()));
+        let mut drain = Box::pin(context.wait_for_socket_drain());
+        assert!(futures_util::poll!(&mut drain).is_pending(),"outstanding upgrade must delay drain");
+        assert!(!context.transport_lock_is_held(),"socket cleanup must acquire transport lock");
+        drop(slot);
+        assert!(drain.await,"drain completes after upgrade exits");
+        assert!(context.wait_for_socket_drain().await,"idempotent drain");
+    }
+
+    #[tokio::test]
+    async fn mutation_lease_on_a_closed_transport_holds_the_lock_without_a_handle() {
+
+        // Shutdown closes admission and drains live sockets. The mutation lease
+        // must still be returned (the lock protects any in-flight transaction)
+        // but must not surface a handle that disconnect_generation could never
+        // close.
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/worker-connect.json"))
+            .expect("synthetic signature fixture");
+        let worker_id = fixture["id"].as_str().expect("worker id");
+        let mut connection = SqliteConnection::connect("sqlite::memory:").await.expect("fixture database");
+        crate::database::migrations::migrate_schema(&mut connection).await.expect("migrate");
+        let context = WorkerEndpoint::new(DatabaseRuntime::for_tests(connection)).await.expect("fixture");
+        assert!(context.shutdown().await.is_ok(),"empty shutdown");
+
+        let lease = context.mutation_lease(worker_id).await;
+        assert!(lease.handle().is_none(),"a closed transport captures no handle");
+        let blocked = tokio::time::timeout(Duration::from_millis(200), context.worker_online(worker_id)).await;
+        assert!(blocked.is_err(),"the lease still holds the transport lock when closed");
+    }
+
+    #[tokio::test]
+    async fn aborted_registration_owner_task_triggers_generation_cleanup() {
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/worker-connect.json"))
+            .expect("synthetic signature fixture");
+        let worker_id = fixture["id"].as_str().expect("worker id");
+        let timestamp = fixture["timestamp"].as_str().expect("timestamp");
+        let request = ConnectRequest {
+            worker_id,timestamp,
+            nonce:fixture["nonce"].as_str().expect("nonce"),
+            signature:fixture["signature"].as_str().expect("signature"),
+        };
+        let mut connection = SqliteConnection::connect("sqlite::memory:").await.expect("fixture database");
+        crate::database::migrations::migrate_schema(&mut connection).await.expect("migrate");
+        sqlx::query("INSERT INTO workers (id,name,public_key,capabilities_json,created_at,updated_at)
+            VALUES (?,'Fixture',?,'[\"workspace.exec\"]','2026-12-04','2026-12-04')")
+            .bind(worker_id).bind(fixture["public_key"].as_str().expect("public key"))
+            .execute(&mut connection).await.expect("seed fixture");
+        let mut auth = WorkerAuthService::default();
+        let proof = auth.authenticate_connect(&mut connection,&request,timestamp.parse().expect("timestamp"),Instant::now())
+            .await.expect("verify fixture");
+        let context = WorkerEndpoint::new(DatabaseRuntime::for_tests(connection)).await.expect("fixture");
+        let task_context = context.clone();
+        let (ready,registered) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _registration = register(&task_context,proof).await.expect("register");
+            ready.send(()).expect("notify test");
+            std::future::pending::<()>().await;
+        });
+        registered.await.expect("registered");
+        task.abort();
+        assert!(task.await.expect_err("aborted task").is_cancelled());
+
+        tokio::time::timeout(Duration::from_secs(3),async {
+            loop {
+                let state = context.state.lock().await;
+                let mut connection = context.database.connection().expect("fixture DB").lock().await;
+                let presence: String = sqlx::query_scalar("SELECT status FROM workers WHERE id=?")
+                    .bind(worker_id).fetch_one(&mut *connection).await.expect("presence");
+                if state.live.is_empty() && !state.broker.is_online(worker_id,Instant::now()) && presence=="offline" {
+                    break;
+                }
+                drop(connection);
+                drop(state);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("cleanup deadline");
+    }
+
+}

@@ -19,7 +19,7 @@ export default defineConfig(({ command }) => {
           target: backend,
           changeOrigin: true,
           // Vite renders SPA documents; POST actions and JSON detail routes
-          // still go through the same Express auth/session/CSRF middleware.
+          // still go through the gateway auth/session/CSRF middleware.
           bypass(req) {
             if (req.method === 'GET' && req.headers.accept?.includes('text/html'))
               return '/index.html';
@@ -27,6 +27,6 @@ export default defineConfig(({ command }) => {
         },
       },
     },
-    build: { outDir: '../src/public/ui', emptyOutDir: true, manifest: true },
+    build: { outDir: 'dist', emptyOutDir: true, manifest: true },
   };
 });

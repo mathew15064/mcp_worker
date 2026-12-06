@@ -1,0 +1,11 @@
+pub mod mcp_oauth_repository;
+pub mod mcp_client_admin_repository;
+pub mod passkey_challenge_repository;
+pub mod passkey_repository;
+pub mod settings_repository;
+pub mod terminal_audit_repository;
+pub mod user_repository;
+pub mod worker_repository;
+pub mod worker_enrollment_repository;
+pub mod mcp_audit_repository;
+pub mod audit_telegram_repository;

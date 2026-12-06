@@ -1,7 +1,7 @@
 # Troubleshooting
 
 Use the saved installer environment and project. The examples below use
-the default .env.setup and mcp_worker project; substitute the exact values
+the default Quick Setup container and .env.setup; substitute the exact values
 for an isolated/custom installation.
 
 | Symptom | Check / safe action |
@@ -21,8 +21,8 @@ for an isolated/custom installation.
 
 Useful local diagnostics (review/redact output before sharing):
 
-    docker compose --env-file .env.setup -p mcp_worker ps
-    docker compose --env-file .env.setup -p mcp_worker logs --tail=100 mcp_worker
+    docker ps --filter name=mcp_worker-server
+    docker logs --tail=100 mcp_worker-server
     curl -fsS http://127.0.0.1:3333/healthz
     curl -fsS http://127.0.0.1:3333/readyz
     worker_mcp version

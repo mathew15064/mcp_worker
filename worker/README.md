@@ -1,235 +1,81 @@
-# System Task Daemon (worker_mcp) — mcp_worker Worker runtime
+# Go Worker lifecycle
 
-mcp_worker Worker now ships as a statically linked Go executable. The target machine does **not** need Node.js, npm, nvm, Python, Docker, or another language runtime. The Worker still initiates the outbound WebSocket connection to mcp_worker, so no inbound SSH port and no server-side SSH password are required.
+The standalone Go executable needs no Node.js, npm, Go, Python or Docker
+runtime on the target machine. Outbound HTTPS/WSS uses the enrolled gateway
+and a local Ed25519 identity. Builds cover Linux amd64/arm64/386/armv7,
+macOS amd64/arm64 and Windows amd64/arm64.
 
-## Supported standalone builds
+## Personal installation
 
-mcp_worker ships standalone binaries for:
+Use Workers -> Install Worker on the trusted HTTPS gateway. Generate a
+short-lived one-use enrollment token; paste it at the hidden prompt, never
+in a command or URL. Both commit and manifest SHA-256 pins must match the
+reviewed Personal bundle. Do not use a Dev download or Hosted provisioning
+workflow; those are retired. Existing enrolled Workers do not need to
+re-enroll. Preserve config and identity; an older updater-incompatible
+installation needs a separate reviewed migration.
 
-- Linux: `amd64`, `arm64`, `386`, `armv7`
-- macOS: Intel `amd64`, Apple Silicon `arm64`
-- Windows: `amd64`, `arm64`
+Linux manual install runs under the current OS user. The explicit Linux
+systemd option requires the supported root/home and service-manager
+configuration; do not confuse it with unprivileged manual mode.
+macOS uses a non-root per-user LaunchAgent and Windows uses a limited
+current-user Scheduled Task. Those start at user login. Native lifecycle
+acceptance is still incomplete. Cross-build is not native execution.
 
-Linux binaries use `CGO_ENABLED=0`, avoiding a target glibc dependency. macOS and Windows also require no Node.js, npm, Python, Go, Docker, or other language runtime on the target machine.
+## Local operation
 
-The retired Node Worker source and npm CLI are no longer shipped. Existing
-Node Worker installations and saved identities are not modified by this source
-cleanup. Migration to Go uses the compatible identity format. Use the approved signed GitHub Worker release; do not replace a running Worker with unsigned files.
-
-## Install and connect to the MCP Server
-
-Already installed? Run `mcp_worker login --server https://YOUR_TRUSTED_MCP_SERVER` for a new enrollment; use `worker_mcp` instead if that is the installed executable. If already enrolled, check status rather than logging in again. Keep the existing UUID and identity; the hostname is a display name, not a credential.
-
-For a new machine use **Workers → Install Worker** on the configured HTTPS Server. The new Quick Install and Advanced commands use the Server's `/worker/install-linux.sh`, `/worker/install-macos.sh` or `/worker/install-windows.ps1` endpoints, with no hard-coded GitHub version. The server must approve a signed package before these commands are enabled. Pending distribution returns HTTP 503; Quick Install is unavailable. Linux requests systemd mode; macOS and Windows use their native installer scripts. Only install on trusted machines. Review the script, signature and platform requirements.
-
-Generate a one-time token in the Admin or account-owned Workers page and paste it at the hidden login prompt. Never put enrollment tokens in commands or logs.
-
-The historical [signed v2.0.0 GitHub Release](https://github.com/mathew15064/mcp_worker/releases/tag/v2.0.0) remains available as a historical release; it is no longer the dashboard Quick Install source. Existing installations are unchanged. `quick-setup.sh` installs the Docker MCP Server, not this Worker. Native Windows/macOS and privileged Linux service lifecycle acceptance remain incomplete.
-
-## Upgrade and rollback
-
-Run the matching installer again under the **same OS account**, with the same
-server and installation paths. Manual installs preserve config and identity,
-retain the last distinct binary under `previous/`, and reconnect if the Worker
-was running. An identical download is a no-op and keeps the previous version.
-The installer verifies the downloaded checksum before stopping the Worker.
-If the replacement fails to reconnect, it attempts to restore and restart the
-previous binary. Workloads/PTY sessions may be interrupted; schedule maintenance.
-
-Manual rollback using an unsigned `previous/SHA256SUMS` file is
-**disabled**. Keep a secure backup for operator-led recovery; restoring an
-older signed release requires a separately reviewed release/pin change.
-A stale .install-lock after interruption requires manual inspection.
-
-When signed server-hosted distribution is approved, Linux Quick Install invokes the installer with `MCP_WORKER_WORKER_SYSTEMD=1 sh install-linux.sh`. This installs `worker_mcp.service` as a **system** service: `systemctl enable` survives reboots, the signed v2.0.0 unit supervises process exits with `Restart=always`, and the Worker retains its existing enrollment/identity on reinstall. The installer requires root or `sudo -n` permission; it fails closed if systemd is unavailable. It does not silently fall back to a detached process. The service inherits the **installing account's** privileges: use a dedicated unprivileged Linux account, not root, and do not enable it on an untrusted/compromised host.
-
-To upgrade an already installed *manual* Worker, download and review the same signed installer and rerun it under **the same Linux account**, setting `MCP_WORKER_WORKER_SYSTEMD=1`. The installer must verify that the previous identity and unit belong to this installation; never force-remove identity files to bypass a safety guard. On the signed v2.0.0 binary, `worker_mcp start`, `restart`, `status`, and `logs` remain available, while explicitly stopping or uninstalling managed services is restricted. On the next signed Go release, `worker_mcp service <status|start|stop|restart|logs>` adds explicit lifecycle operations; `service install` is intentionally not exposed because only the signed installer can safely create the unit. Until that release is signed and native-tested, use `systemctl status|start|stop|restart worker_mcp.service` and `journalctl -u worker_mcp.service -f` for service management.
-For a managed upgrade, the installer saves the previous installed binary,
-root-owned unit, active/enabled status, local aliases, and signed release records
-before changing the service. It installs the verified replacement, reloads the
-unit and starts/restarts it; enrolled installations require a stable active
-systemd MainPID before signed state is committed. Failure triggers automatic
-restoration of the previous files, records and service state. Failed compensation
-requires administrator recovery; recovery copies are retained and reported.
-An identical healthy signed release is a no-op. Manual downgrades and manual
-systemd rollback/uninstall still require separately reviewed administrative
-maintenance; the manual installer refuses an existing systemd identity.
-The local test uses an unprivileged disposable systemctl simulation; privileged
-real systemd activation, reboot and recovery remain **NOT_TESTED**.
-Do not run service installation against an unrelated existing service.
-Under the owner-selected full-OS-account policy, the Worker inherits the privileges of the account running it (including root/Administrator if used). Installation and service accounts can differ; check the actual service identity before enabling remote execution.
-macOS/Windows use manual mode; OS-native lifecycle tests remain a release gate.
-
-## Signed release artifacts — approval required
-
-The normative owner-operated RC checklist, key custody and root-rotation
-policy are in [Signed Worker release and trust policy](../docs/WORKER_SIGNED_RELEASE_POLICY.md).
-
-**Current release:** v2.0.0 is publicly available on GitHub with RSA-signed binaries and installer scripts. MCP Server-hosted `/worker/install*` routes remain HTTP 503; use GitHub Release assets, not the inactive server distribution endpoint. Old fail-closed RC templates remain historical/development-only. Do not disable signature verification.
-All eight Linux/macOS/Windows Go binaries and `WORKER_RELEASE` are listed in
-`SHA256SUMS`. `WORKER_RELEASE` has exactly two lines:
-`version=x.y.z` and `commit=<full 40-character lowercase Git SHA>`. A detached
-`SHA256SUMS.sig` signs the exact manifest using RSA/SHA-256. The installer
-contains an independently reviewed, pinned RSA public verification key
-(in base64 PEM form) and expected release version/commit. It verifies the
-manifest signature **before** trusting any checksum; then checks metadata,
-binary SHA-256, release identity, stored SPKI public-key fingerprint and monotonic installed version. An
-unsigned, altered, wrong-key, wrong-version or older signed release is rejected
-without replacing the running binary. `MCP_WORKER_WORKER_TRUSTED_KEY` is no
-longer an override. All platforms require OpenSSL; Windows also requires
-PowerShell. The Windows URL runs a single stage rather than executing an
-unverified downloaded PowerShell payload.
-
-Release candidate procedure (offline, only after human approval):
-
-1. Build from an immutable reviewed commit with
-   `VERSION=x.y.z COMMIT=<full-40-character-lowercase-commit> ./scripts/build-worker-go.sh`.
-   Independently inspect `worker/bin/WORKER_RELEASE` and run
-   `(cd worker/bin && sha256sum -c SHA256SUMS)`.
-2. In an authorized offline signer environment, provide the **private**
-   RSA key from a separate secure channel, not source, Actions secrets printed
-   to logs, or the Docker image. The key must be a non-symlink regular file at
-   an absolute path outside the checkout, with mode 0400 or 0600. CI never signs
-   or uploads candidate binaries. Run
-   `WORKER_RELEASE_EXPECTED_VERSION=x.y.z WORKER_RELEASE_EXPECTED_COMMIT=<full-40-character-commit> WORKER_RELEASE_EXPECTED_PUBLIC_KEY_SHA256=<independently-verified-SPKI-SHA256> ./scripts/sign-worker-manifest.sh /absolute/private.pem`.
-   This tool refuses noncanonical or incomplete manifests and verifies its
-   detached signature locally. It does **not** publish or approve a release.
-3. Verify the signature independently with
-   `openssl dgst -sha256 -verify public.pem -signature worker/bin/SHA256SUMS.sig worker/bin/SHA256SUMS`.
-   Compare the public-key SPKI SHA-256 fingerprint through an **independent**
-   owner-reviewed channel, and review the exact `version`, `commit` and
-   `publicKeyBase64` values pinned by
-   `APPROVED_WORKER_RELEASE` in `src/routes/workerRoutes.ts`.
-   Until all three are approved and reviewed, this constant stays empty.
-4. Run offline native lifecycle, malicious fixture and rollback tests on
-   Linux, macOS and Windows; independently approve the release contents,
-   recovery plan and distribution endpoints before enabling anything.
-   Neither the manual artifact workflow nor tests create a public GitHub
-   Release, tag, or trusted production key.
-
-**Rollback policy:** manual `MCP_WORKER_WORKER_ACTION=rollback` is rejected,
-including for older binaries with locally stored SHA256 checksums. An
-automated start-failure recovery may restore the *previously running* binary
-during a failed replacement; this is not permission to install an older
-release. A deliberate downgrade requires separate owner approval and a
-reviewed signed release policy change. Installer records
-`release-version`/`release-commit` plus `release-key-sha256` beside the local
-identity and denies
-older signed packages and same-version/different-commit substitution.
-A different signing public key is **not** an ordinary upgrade. One-way root
-rotation is permitted only with an explicitly reviewed old SPKI SHA-256 pin
-(`previousPublicKeySha256`) and a strictly greater version; arbitrary key
-replacement, missing trust records, and key regression fail closed.
-Legacy untracked binaries require an explicit migration rather than an
-unverified in-place upgrade. Protect the installer source itself: its
-download-channel authenticity is a separate bootstrap trust requirement,
-so verify it via a trusted independent channel before execution.
-
-## Login / enrollment
-
-Run:
-
-```bash
-mcp_worker login --server https://YOUR_TRUSTED_MCP_SERVER
+```sh
+mcp_worker version
+mcp_worker status
+mcp_worker connection
+mcp_worker logs
+mcp_worker start
+mcp_worker stop
+mcp_worker restart
 ```
 
-Interactive login asks for the one-time enrollment token. The local hostname is the default name. The token input is hidden. It then:
+Use the installed CLI alias (mcp_worker or worker_mcp). For first enrollment
+follow the dashboard login command and hidden token prompt. A local process
+alone does not prove signed WSS authentication. Managed services have their
+own verified service commands; native Personal maintenance uses the installed
+script. Uninstall only verified installer-owned paths. Removing a server
+record alone is not proof of local uninstall.
 
-1. generates an Ed25519 key pair locally,
-2. sends only the public key to mcp_worker,
-3. creates a Worker Profile alias automatically,
-4. stores identity/config under `~/.worker_mcp/` with restrictive permissions,
-5. starts the standalone Worker in the background,
-6. waits until outbound WebSocket authentication succeeds before reporting `connected`.
+Personal update is owner-initiated: stop active work first. Copy the exact
+dashboard command with a strictly greater version, reviewed commit and
+manifest digest. Linux uses personal-update; macOS/Windows use installed
+maintain.sh / maintain.ps1 and personal-stage. Download grants are checked
+without consuming or replacing enrollment identity. Preserve trust markers;
+a signed installation cannot use the Personal updater. Wrong pins, equal
+versions and downgrades are refused. Failed replacement may restore the
+previously running verified binary; this is not manual downgrade permission.
 
-Interactive shell PTYs are created on demand per profile and run as the OS account that started the Worker. No tmux session or inbound SSH connection is required.
+## Compatibility and security
 
-When the server disables the owner/Worker, removes a persisted capability,
-changes the Worker's authenticated owner or public key, cannot verify owner/Worker
-status, or removes the Worker identity, an authenticated WebSocket revocation
-stops the daemon and Worker-managed jobs,
-processes and PTYs. It does **not** automatically reconnect;
-restart deliberately only after the owner/identity is authorized again. Ordinary
-network disconnects retain the normal reconnect behavior. If an offline Worker
-receives HTTP 401/403 on its next authenticated handshake, or HTTP 503 with
-WORKER_OWNER_UNAVAILABLE, it also stops managed workloads and does not retry.
-Generic transient 502/503 failures still retry. Owner or Worker identity changes
-made through another server instance are detected on the server's periodic
-revalidation rather than instantaneously.
+Legacy JSON identity/config and PKCS#8/SPKI Ed25519 formats remain compatible.
+Legacy local-install markers and migration code remain in use. Old tmux
+protocol/config fields are kept for compatibility; current terminal workflows
+use persistent PTYs with shell.attach, not a tmux dependency. Existing local
+root/shell policy must not be silently broadened. Allowed roots constrain
+path operations; shell access inherits OS privileges and is not a sandbox.
+Use a dedicated trusted account. Revocation stops managed workloads and
+requires deliberate reauthorization; do not bypass it by repeated login.
 
-Non-interactive example:
+For independent historical signed releases and signed-update trust, see
+[Signed release policy](../docs/WORKER_SIGNED_RELEASE_POLICY.md). The public
+gateway signed routes remain HTTP 503; Personal HTTPS/SHA-256 is distinct.
 
-```bash
-worker_mcp login \
-  --name 'Dev Laptop' \
-  --profile 'Dev Laptop'
+## Build and verify
+
+Use the pinned reviewed Go toolchain and locked cached modules. In a fresh
+isolated build tree, set explicit VERSION and full 40-character COMMIT:
+
+```sh
+VERSION=x.y.z COMMIT=FULL_40_CHARACTER_ID ./scripts/build-worker-go.sh
+(cd worker/bin && sha256sum -c SHA256SUMS)
 ```
 
-## Runtime commands
-
-```bash
-worker_mcp version
-worker_mcp status
-worker_mcp logs
-worker_mcp stop
-worker_mcp start
-worker_mcp run
-worker_mcp uninstall
-```
-
-Terminal operations use persistent local PTYs managed directly by the Worker. MCP terminal send/read/interrupt and browser **Attach Shell** share the same profile shell session without requiring tmux.
-
-`uninstall` stops the local Worker and removes only the verified installer-managed runtime, local identity/config, and verified CLI symlink. Removing an online Worker from the mcp_worker web UI uses the same typed `worker.self_uninstall` control flow before deleting the server-side identity.
-
-## Diagnose connectivity
-
-Run `worker_mcp status` and `worker_mcp version` to identify the local profile,
-runtime and process status; check Workers in Admin for actual server-side
-online state. Use `worker_mcp logs` locally for TLS, authentication and
-reconnection errors. Review logs before sharing them; do not share tokens,
-private keys, configuration or workspace output. Verify the configured
-server URL, DNS/TLS and outbound HTTPS/WSS connectivity. A running local
-process does not prove an authenticated connection. If the previous binary
-also fails to connect after restoration, leave the preserved identity/config
-intact and diagnose the connection before starting again.
-
-## Compatibility with existing Node Workers
-
-The Go runtime intentionally uses the same JSON state/config schema and the same PKCS#8/SPKI Ed25519 PEM format as the Node runtime. Existing enrolled identities can therefore be upgraded in place:
-
-```bash
-curl -fsSLo install-linux.sh https://github.com/mathew15064/mcp_worker/releases/download/v2.0.0/install-linux.sh
-sh install-linux.sh
-worker_mcp start
-```
-
-No new enrollment token is required.
-
-## Build
-
-Go is a **build-time dependency only**. It is never required on a target Worker machine.
-
-```bash
-VERSION=2.0.0 COMMIT="$(git rev-parse HEAD)" ./scripts/build-worker-go.sh
-```
-
-Artifacts are written to `worker/bin/` for Linux (`amd64`, `arm64`, `386`, `armv7`), macOS (`amd64`, `arm64`), and Windows (`amd64`, `arm64`), together with `SHA256SUMS`. Generated binaries are intentionally excluded from Git and must be built as part of the deployment/release pipeline.
-
-## Local security policy
-
-The Worker keeps these settings in `~/.worker_mcp/config.json` and its Ed25519 private key in `~/.worker_mcp/state.json` (mode `0600` where supported):
-
-```text
-server_url             required mcp_worker HTTPS base URL
-worker_name            worker identity display name
-profile_name           MCP execution alias created during enrollment
-tmux_session           terminal session used by terminal_* operations
-allowed_roots          [] by default: any OS-accessible path; optional list restricts paths
-allow_shell            true by default: shell/git/check/process as running OS account
-allow_insecure_http    local/dev only; production should remain HTTPS/WSS
-max_job_ms             local job timeout ceiling, max 300000
-```
-
-The owner selected unrestricted OS-account access for newly enrolled Workers. No `--roots` or `--allow-shell` flags are required: paths are governed by OS permissions and local shell execution is enabled. To intentionally restrict a Worker, supply `--roots` at enrollment; `MCP_WORKER_WORKER_ALLOW_SHELL=false` disables local shell execution. Existing installed Workers retain their saved settings until explicitly changed: set `allowed_roots` to `[]` and `allow_shell` to `true` in the local `config.json`, then restart the Worker. Running as Administrator/root grants that account's authority, including the ability to modify sensitive OS files. This choice does **not** disable owner authentication, Worker capabilities, OAuth scopes, key verification, or revocation.
-
-**Next signed Worker release:** the source installer template now uses `ConditionPathExists=<worker-home>/state.json` (so boot before enrollment does not exhaust start limits) and `Restart=on-failure` (so deliberate authorization-revocation shutdowns are not retried). Those changes do **not** retroactively alter the already-published signed v2.0.0 installer. Do not publish unsigned Worker artifacts or bypass the signed distribution gate.
+Replace placeholders with reviewed values; a local candidate source fingerprint
+is not a Git commit. The builder refuses any preexisting worker/bin path.
+Do not reuse a published version for different bytes. See
+[Release engineering](../docs/RELEASE_ENGINEERING.md).

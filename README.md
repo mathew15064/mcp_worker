@@ -86,41 +86,24 @@ There are **two separate installations**: the **MCP Server** (central gateway) a
 
 ### Step 1 — Deploy the MCP Server
 
-**Recommended: Quick Setup on a fresh Debian/Ubuntu VPS.**
+**Rust 4.0 local candidate — not published or deployment-authorized.**
 
-Requirements: Docker Engine, internet access, root privileges for automatic HTTPS, and an available public HTTP-01 port **80**. HTTPS **443** (or your selected alternate port) must be reachable by clients. Review scripts before running them.
+Use a reviewed local image, Docker Engine, OpenSSL and flock. Configure a trusted
+HTTPS reverse proxy first and specify its actual immediate peer IP. Quick Setup
+pins the local image ID, initializes only a new private volume and preserves setup
+credentials. It never pulls or replaces an installed image automatically.
 
-```bash
-mkdir mcp_worker && cd mcp_worker
-curl -fsSLO https://raw.githubusercontent.com/mathew15064/mcp_worker/main/quick-setup.sh
-# Inspect quick-setup.sh before executing it.
-sh quick-setup.sh --init
-```
-
-Quick Setup uses the published Docker Hub image, creates a private `.env.setup` and persistent SQLite storage, and provisions HTTPS with Nginx and Certbot when supported. No local source checkout or Node.js/Go build tools are needed. If an external HTTPS proxy is already in place, configure it explicitly:
-
-```bash
-MCP_WORKER_PUBLIC_URL=https://mcp.example.com \
-  MCP_WORKER_TLS_MODE=external sh quick-setup.sh --init
-```
-
-An HTTPS URL with a trusted certificate is needed for **remote AI clients and Worker enrollment**. Verify the deployment:
-
-```bash
-curl -fsS https://YOUR_MCP_HOST/readyz
-```
-
-Open `https://YOUR_MCP_HOST/admin`, sign in with your setup credentials (kept in `.env.setup`), and configure users and Workers.
-
-**Already have a deployment?** Keep its original `.env.setup` and SQLite volume. Do **not** rerun `--init` with a new directory, delete the volume, or regenerate credentials to bypass an existing-installation check. See [Quick Setup details](docs/QUICKSTART.md) and [backup/restore](docs/BACKUP_RESTORE.md).
+See [Quickstart](docs/QUICKSTART.md) for the installation workflow and
+[backup/restore](docs/BACKUP_RESTORE.md) for an existing installation.
+Do not run fresh initialization against an existing volume.
 
 ### Step 2 — Install a Worker on a machine
 
 **Worker is not Server.** If a Worker is already installed, skip installation and go directly to Step 3. No new release is required to enroll an existing binary.
 
-For a new trusted machine, open **Admin → Workers → Install Worker** (or **My Workers**) and choose Linux, macOS or Windows. The dashboard uses your configured HTTPS MCP Server hostname for the signed installer, not a version-specific GitHub Release. Quick Install and the advanced copyable commands are available only when the Server reports an approved signed distribution. While the distribution is pending (HTTP 503), no install command is offered. Do not bypass this restriction by using unverified binaries.
+For a new trusted machine, open **Admin → Workers → Install Worker** (or **My Workers**) and choose Linux, macOS or Windows. The reviewed Personal Worker channel uses authenticated HTTPS and pinned manifests. Public signed distribution remains gated (HTTP 503); never bypass its trust checks.
 
-Linux Quick Install requests systemd service mode (root or passwordless sudo required); macOS uses the standalone installer and Windows uses PowerShell. Prefer a dedicated non-root account. Native platform acceptance and release approval remain separate requirements. See [Go Worker lifecycle](worker/README.md).
+Personal Worker installation provides platform-specific commands. Prefer a dedicated non-root account. Native platform acceptance and release approval remain separate requirements. See [Go Worker lifecycle](worker/README.md).
 
 ### Step 3 — Enroll the Worker
 
@@ -203,7 +186,7 @@ Read the complete [Security Model](docs/SECURITY_MODEL.md) and [Security Reporti
 - **Cloudflare Turnstile:** Optional CAPTCHA protection for Login/Registration via **Settings → Turnstile**. Enter Site Key and encrypted Secret Key, complete **Test configuration**, then enable. Monitoring shows aggregate verification results; it does not store CAPTCHA tokens.
 - **Database:** Persistent SQLite with a private application encryption key. Preserve the original encryption key and credentials with backups.
 - **Server restart:** From the original Quick Setup directory, use `sh quick-setup.sh --down` and `sh quick-setup.sh --start`; these preserve database and credentials.
-- **Source development:** Clone the repository and run `./setup.sh --init` for a **fresh** source-mode instance only. This is separate from Quick Setup and uses different Docker volumes.
+- **Source development:** Use `./setup.sh --init` with an explicitly reviewed local Rust image for a **fresh** source-mode instance only. This is separate from Quick Setup and uses different Docker volumes.
 
 > **Signed distribution note:** Go Worker v2.0.0 is available as a separate [signed GitHub Release](https://github.com/mathew15064/mcp_worker/releases/tag/v2.0.0). MCP Server-hosted binary distribution endpoints `/worker/install*` and `/worker/dist/*` remain intentionally disabled (**HTTP 503**). Do not bypass signature verification or treat an arbitrary Docker tag as a signed Worker release.
 
@@ -214,8 +197,8 @@ Read the complete [Security Model](docs/SECURITY_MODEL.md) and [Security Reporti
 | Self-hosted Docker MCP Server, SQLite, Admin, OAuth | Available; tested in the project |
 | 15 MCP tools and outbound Go Worker | Available; Linux and integration coverage |
 | Linux signed standalone Worker v2.0.0 | Published |
-| Linux Quick Install systemd mode | Available through the signed installer |
-| macOS / Windows installers | Published; simulated QA, native lifecycle acceptance incomplete |
+| Linux Quick Install systemd mode | Personal installer available; native systemd acceptance pending |
+| macOS / Windows installers | Personal scripts implemented; native lifecycle acceptance incomplete |
 | Cloudflare Turnstile Admin configuration | Available; disabled until configured and tested |
 | Third-party AI-client compatibility | Standards-based; validate each client's remote MCP/OAuth capabilities |
 
@@ -228,11 +211,13 @@ Read the complete [Security Model](docs/SECURITY_MODEL.md) and [Security Reporti
 | [Quickstart](docs/QUICKSTART.md) | Deploy the gateway, HTTPS and local development |
 | [Remote MCP connection](docs/REMOTE_MCP.md) | HTTPS, OAuth, remote MCP clients |
 | [Go Worker](worker/README.md) | Install, enroll, systemd, upgrades and signed releases |
-| [Admin reference](docs/ADMIN_REFERENCE.md) | Settings, users and hosted behavior |
+| [Admin reference](docs/ADMIN_REFERENCE.md) | Settings, users and Personal Worker policy |
 | [Security model](docs/SECURITY_MODEL.md) | Trust boundaries, scope and OS permissions |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Common failures |
 | [Backup & restore](docs/BACKUP_RESTORE.md) | Protect SQLite data and encryption keys |
 | [Release engineering](docs/RELEASE_ENGINEERING.md) | Build/sign/release policy |
+| [Architecture](docs/ARCHITECTURE.md) | Current runtime and boundaries |
+| [Development checkpoint](docs/DEVELOPMENT_PLAN.md) | Current evidence and remaining gates |
 | [Contributing](CONTRIBUTING.md) | Contribute and review changes |
 | [Changelog](CHANGELOG.md) | Changes over time |
 

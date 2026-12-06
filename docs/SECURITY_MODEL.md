@@ -18,12 +18,10 @@ Worker identities within a trust boundary you control.
 - A Worker initiates outbound WSS (loopback HTTP/WS only for explicit local
   development). Its local Ed25519 key signs authentication challenges;
   enrollment tokens are short-lived and one-use. Do not share Worker state.
-  User-issued Personal tokens are account-bound, limited and distinct from
-  operator-issued Hosted tokens. The Worker mode is fixed by the server-issued
-  token; it is not a client claim. A Personal Worker runs on the user's own OS
-  and is **not** equivalent to an attested, isolated Hosted container.
-  Old Worker identities retain legacy privileges; only independently verified
-  Hosted isolation or explicit Personal mode can authorize user execution.
+  User-issued Personal tokens are account-bound and limited. The mode is
+  fixed by the server-issued token, never a client claim. Personal Workers
+  inherit their OS account authority. Historical Hosted grants and execution
+  are denied; legacy records remain for compatibility.
 - Allowed roots constrain path-bearing operations, not arbitrary shell
   commands. Shell opt-in grants the OS user's command authority. Use a
   dedicated unprivileged account, restricted filesystem/network access
@@ -45,7 +43,10 @@ routes. Do not treat an unsigned local artifact as an authenticated
 public release. See [Worker lifecycle](../worker/README.md) and
 [release engineering](RELEASE_ENGINEERING.md).
 
-The current release candidate has passed isolated Linux tests and a
-HIGH/CRITICAL image scan at the recorded database timestamp. This is
+Historical candidates passed isolated Linux tests and scoped dependency scans. This is
 not a security certification, and does not establish native macOS/Windows
 installer safety, systemd rollback, or an external HTTPS deployment.
+
+## Retired distribution modes
+
+Hosted provisioning, the Hosted execution policy and unsigned Dev downloads are retired. Historical Hosted SQLite records remain readable; old Hosted grants cannot enroll or download Personal artifacts, and Hosted execution remains denied. Personal bundles require both commit and manifest SHA-256 pins. Public signed release distribution remains fail-closed.

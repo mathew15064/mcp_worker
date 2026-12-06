@@ -1,15 +1,23 @@
-# Third-party dependency review — SQLite-only candidate
+# Active dependency inventory
 
-This is a **source dependency inventory**, not license approval, distribution authorization or proof of up-to-date vulnerability scanning. The project LICENSE covers its code, not automatically the dependency notices.
+Cargo.lock, web/package-lock.json and worker-go/go.mod/go.sum define the
+reviewed source dependency graph. Node/npm build React and support isolated
+maintenance/test tooling only; there is no active Node server or native
+Node SQLite addon in the Rust application image.
 
-The root `package-lock.json` is authoritative for version and tarball integrity metadata. Regenerate the checked-in runtime inventory after dependency changes:
+Batch 05 local locked offline graph evidence:
+- Rust cargo tree and metadata (Linux x86_64): 380 metadata packages.
+- React npm ci and npm ls --all: 349 installed packages, 22 top-level.
+- Go module verify, go list across all eight targets, module graph and vet:
+  explicit retained x/crypto security pin; x/sys direct; stale go.sum records
+  removed. Do not use tidy to downgrade an approved security pin.
+- Prior OSV checkpoint covered 878 package/version records and reported
+  chrono 0.4.45 informational maintenance risk only. This is historical
+  evidence, not a new scan or a complete reachability/OS audit.
 
-```sh
-node scripts/generate-third-party-inventory.cjs > docs/THIRD_PARTY_RUNTIME_INVENTORY.md
-```
-
-The standalone server runtime uses Node 22, Express, `better-sqlite3`, the MCP SDK and the other packages listed in `package.json`. **No MySQL driver or database image is distributed by this source.** Build-time npm, TypeScript and native C++ tooling are not present as application runtime CLIs in the final image. The final image also bundles the Go Worker binaries built from `worker-go/go.mod`.
-
-Relevant Go modules include `github.com/creack/pty` (MIT), `github.com/gorilla/websocket` (BSD-2-Clause), `golang.org/x/term` (BSD-3-Clause) and `golang.org/x/sys` (BSD-3-Clause). Version details and actual license files must be checked against the final artifact.
-
-**Release review still needed:** produce and review a complete license/notice bundle for the single app image and bundled Worker binaries, generate a fresh SBOM, run offline or approved online vulnerability scans with a dated advisory database, and confirm signing/distribution approval. Historical reports about separate MySQL images do not apply to this candidate.
+Raw graph files: rust-backend/target/cleanup-b05-dependencies/ and
+target/cleanup-b05-go/ (relative to rust-backend). Final release needs a
+reviewed actual-image SBOM and license/notice inventory, dated vulnerability
+database, selected module graph and explicit finding disposition. No new
+license approval, supply-chain certification or publication is implied.
+See [Release engineering](RELEASE_ENGINEERING.md).

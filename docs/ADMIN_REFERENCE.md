@@ -1,19 +1,19 @@
 # Administration and development reference
 
-This document describes the **SQLite-only development branch** and its baseline Admin/OAuth/Worker behavior.
+This document describes the **Rust 4.0 development branch** and its baseline Admin/OAuth/Worker behavior.
 
 ## Storage
 
-The application uses a local **better-sqlite3** database at `DATABASE_PATH` (Docker default `/app/data/mcp_worker.sqlite`), with WAL, foreign keys, `busy_timeout=5000`, schema validation and `integrity_check`. Docker uses **one app container and one persistent app-data volume**. Do not run writable replicas against the same SQLite file and do not host the database on a shared network filesystem.
+The application uses a local **SQLite** database through Rust SQLx at `DATABASE_PATH` (Docker default `/app/data/mcp_worker.sqlite`), with WAL, foreign keys, `busy_timeout=5000`, schema validation and `integrity_check`. Docker uses **one app container and one persistent app-data volume**. Do not run writable replicas against the same SQLite file and do not host the database on a shared network filesystem.
 
-`./setup.sh --init` is for an entirely new installation. It initializes 13 SQLite application tables and an initial admin identity; `./setup.sh` subsequently starts/restarts without reset. Admin → Settings → Database is **read-only status**; there is no database-connection form or server-side setup action.
+`./setup.sh --init` is for an entirely new installation. It initializes the validated SQLite schema and an initial admin identity; `./setup.sh` subsequently starts/restarts without reset. Admin → Settings → Database is **read-only status**; there is no database-connection form or server-side setup action.
 
 Storage state:
-- `UNCONFIGURED`: no SQLite database exists yet; Admin login from environment can display setup guidance, but MCP data endpoints are not ready.
+- `UNCONFIGURED`: no SQLite database exists yet. Production serve refuses startup; use explicit init-fresh only for a new empty volume.
 - `READY`: SQLite schema and integrity validated; OAuth, Users, Workers and settings may operate.
 - `DEGRADED`: startup validation failed; do not erase or recreate the database as a workaround.
 
-An obsolete bootstrap file causes a **fail-closed startup refusal**. This development release supports fresh SQLite setup only; use a clean project and empty volume.
+An obsolete bootstrap file causes a **fail-closed startup refusal**. Fresh initialization requires a clean project and empty volume; existing compatible SQLite volumes require a separately approved migration.
 
 ## Identity and security
 
@@ -31,16 +31,9 @@ OAuth uses authorization code with PKCE and exact redirect URIs; access/refresh 
 
 ## Development
 
-For an isolated developer checkout:
-
-```sh
-npm ci
-npm run typecheck
-npm run lint:typed
-npm run format:check
-npm run build
-npm test
-```
+For an isolated developer checkout, use the locked Rust build, regression and
+Clippy gates, npm --prefix web run build/lint, and Go tests described in
+[Release engineering](RELEASE_ENGINEERING.md).
 
 Tests use disposable SQLite databases; any skipped Docker/native Worker/remote integration checks must be reported explicitly. Never run database tests against a real installer volume. A disposable Docker integration test should validate fresh install, restart and core HTTP/OAuth/Worker contracts. No database-import step is required.
 

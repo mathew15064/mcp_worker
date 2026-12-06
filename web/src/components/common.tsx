@@ -141,6 +141,7 @@ export function StatusBadge({ status }: { status: string | boolean | undefined |
       'enabled',
       'Connected',
       'Isolated',
+      'Personal',
     ].includes(value);
   const negative = ['disabled', 'revoked', 'rejected', 'ERROR', 'DENIED', 'offline'].includes(
     value,

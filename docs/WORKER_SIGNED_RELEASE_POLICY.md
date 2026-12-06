@@ -1,28 +1,14 @@
-# Signed Go Worker — local-only release candidate and trust-root policy (T2)
+# Signed Worker release and trust-root policy
 
-> **Historical T2 policy snapshot.** The NO-GO below applies to the
-> MCP **server-hosted** Worker binary distribution routes, which remain HTTP 503.
-> The independently published GitHub signed Worker v2.0.0 is described in
-> `worker/README.md` and is a separate distribution. The original T2 restriction
-> on *all* account-user enrollment was superseded by the reviewed Hosted v3
-> Personal Worker policy: approved users may receive hashed, short-lived,
-> one-use **account-bound** enrollment tokens through the authenticated API
-> while Admin permits it. Issuance cannot override signing, publish unsigned
-> server-hosted binaries, change a trust root, or mark a Worker Hosted/attested.
-
-
-**Status: NO-GO.** No production signing key, approved version/commit, or approved
-release artifacts exist. Public routes `/worker/install*` and `/worker/dist/*`
-must continue to return HTTP 503 `WORKER_SIGNED_RELEASE_PENDING`.
-This document defines a future owner-operated process; it authorizes **no**
-public tag, GitHub Release, installer, binary, deployment or key creation.
-
-Authenticated Admin may separately generate a one-use token to enroll a
-**manually built development Worker** from reviewed source. This is not a
-signed release approval, does not make any public download available, and
-must not be treated as permission to distribute prebuilt unsigned binaries.
-Remote Worker connectivity requires trusted HTTPS; avoid plaintext HTTP over
-the public Internet. Ordinary account-user token issuance stays fail-closed.
+The public gateway signed distribution routes /worker/install* and
+/worker/dist/* remain HTTP 503 WORKER_SIGNED_RELEASE_PENDING, no-store.
+The historical independently published signed Worker v2.0.0 is distinct.
+No new production signing key, signed release, source publication or
+deployment is approved. The Personal self-hosted channel uses authenticated
+HTTPS and mandatory commit/manifest pins without changing signed trust.
+Hosted provisioning and unsigned Dev distribution are retired.
+The active server gate is rust-backend/src/worker_distribution_gate.rs.
+There is no supported ENV override or old signed-distribution storage mount.
 
 ## Trust model and enforced invariants
 
@@ -118,17 +104,11 @@ HTTP header, user input or self-signed manifest as authority to change roots.
    manifest entries. Execute `worker/bin/worker_mcp-linux-amd64 version`
    and compare **both** embedded version/commit to metadata. Independently
    verify macOS/Windows binary version output in native environments.
-3. Run `npm ci --prefer-offline --no-audit --no-fund` **on the PC**,
-   then `./scripts/test-signed-worker-local.sh`. This runs Node typecheck,
-   build, loopback signed-fixture/negative tests, Go tests with a Go >=1.24
-   toolchain, and a temporary local Linux/amd64 Go build with an embedded
-   test-only identity. The PC verifier also runs Go 1.24 race/vet and checks two matching
-   SHA-256 builds for each of the eight target architectures in a temporary
-   deleted directory. A cross-build is not a native installer execution. Run all
-   other required Node/integration and native installer tests on each real
-   target OS **locally** before release; otherwise mark each unavailable
-   target **NOT_TESTED**, never PASS. Store private local test logs and hashes;
-   do not execute, rely on or upload anything via GitHub Actions/CI.
+3. Run the current locked Rust/React/Go gates and actual signed update negative
+   and recovery tests. Run native installer acceptance on each real target OS;
+   cross-build and container simulations do not establish native execution.
+   Keep local test logs and hashes. Do not use CI or public artifact services
+   as approval evidence.
 4. In the owner-only signing environment, obtain the private key securely
    **outside** the repository, verify permission `0600` or `0400`, and run
    `WORKER_RELEASE_EXPECTED_VERSION=X.Y.Z WORKER_RELEASE_EXPECTED_COMMIT="$(git rev-parse HEAD)" WORKER_RELEASE_EXPECTED_PUBLIC_KEY_SHA256=<independently-approved-64-char-SPKI-sha256> ./scripts/sign-worker-manifest.sh /absolute/outside-source/private.pem`.
@@ -152,90 +132,6 @@ HTTP header, user input or self-signed manifest as authority to change roots.
    then separately approves a narrowly scoped publication/deployment change.
    The existing unconditional Worker HTTP 503 must **not** be removed by
    this task or implicitly by a key update.
-
-## Server distribution storage — opt-in, does not authorize release
-
-The standalone Docker image bundles only the Linux/amd64 runtime Worker; it is
-**not** the eight-platform signed distribution. After a separate, approved offline
-release/signing process, the owner may place the eleven **public-only** files
-(eight binaries, `WORKER_RELEASE`, `SHA256SUMS`, `SHA256SUMS.sig`) in a dedicated
-canonical absolute host directory and supply its path via
-`MCP_WORKER_SIGNED_DIST_DIR` when creating the Quick Setup container. Quick
-Setup validates file presence, canonical checksums, lack of symlinks and
-non-root readability, then mounts that directory **read-only** at
-`/app/dist/worker/bin` for the existing Express distribution routes.
-
-This is a **storage path, not a release gate or signing approval**. A checksum
-match is not signature authentication. Never store the private key in this
-directory, source checkout, image or container. An existing Quick Setup
-container cannot gain/change this mount with `--start`; use an explicitly
-reviewed, backed-up, recoverable container replacement procedure. Once
-mounted, subsequent `--start` and `--rebind` invocations must supply the
-same `MCP_WORKER_SIGNED_DIST_DIR`; differing or omitted paths are refused
-rather than silently removing the approved data mount. Until separate owner
-approval of exact release tuple, native QA and a reviewed distribution gate
-change, all public routes remain HTTP 503 and this storage option must not be
-used to publish unapproved binaries.
-
-## Read-only status contract for Admin/onboarding consumers (T5)
-
-Use `workerSignedReleaseReadiness()` for an immutable NO_GO contract,
-`WORKER_SIGNED_RELEASE_PENDING` and HTTP 503;
-use `workerDistributionBlocked()` for route suppression. Both are
-exported from `src/services/workerReleaseGate.ts`. The gate is **always true**
-until a separately approved source change, on every server. Every `/worker/install*`
-and `/worker/dist/*` route responds 503 with `Cache-Control: no-store`.
-Do not infer approval from any runtime flag, HTTP HEAD response, local build,
-or connected Worker. No environment variable authorizes signing, a trust-root
-change, or public release.
-
-## Verification and separation of duties
-
-For this T2, **all verification is performed on the local PC**. GitHub
-Actions/CI is excluded: do not trigger jobs, use hosted runners, collect
-Actions artifacts or use Actions as approval evidence. The dedicated
-`./scripts/test-signed-worker-local.sh` operates without production secrets,
-uses disposable in-process cryptographic fixtures on loopback, and deletes
-all temporary Go test binaries. It refuses to run if a signature already
-exists in `worker/bin` and never publishes a release.
-
-On the present **Linux/amd64 PC**, a shell installer lifecycle with a
-**test-only signed stub** and disposable synthetic `systemctl` and `id`
-commands exercises activation failure, sustained MainPID readiness failure,
-exact unit/binary/signed-state restoration, and idempotent retries **without**
-writing or controlling real systemd files. This is an **unprivileged
-simulation**, not native privileged systemd evidence. Actual service
-installation, sudo boundary, kernel process behavior, reboot and recovery
-require a disposable privileged Linux VM and remain **NOT_TESTED**.
-Windows PowerShell parsing and large-component semver need native Windows
-execution evidence; static source review is not a substitute.
-Cross-compiling macOS and Windows variants (when enabled) establishes only
-compilation, not native execution. Until actually exercised on those operating
-systems with local test evidence, macOS/Windows native installer and service
-lifecycle results are **NOT_TESTED**, not PASS; production authorization remains
-blocked. The signer currently uses GNU `stat` and `sha256sum` on Linux; do
-not assume it is portable to a macOS signing host without separate validation.
-
-Review local logs, `git ls-files`, build contexts and artifact inventories for
-private keys or unapproved binaries. Automated absence checks cannot prove a
-signing host is clean; require manual owner review and out-of-band trust-root
-approval before any release. Never store signing material or test artifacts in
-public repositories or artifact services.
-
-### Owner approval record (currently all pending)
-
-| Gate                                   | Required evidence                                                                          | Status  |
-| -------------------------------------- | ------------------------------------------------------------------------------------------ | ------- |
-| Immutable source & complete provenance | Reviewed 40-char SHA, unambiguous prefix, native version output                            | PENDING |
-| Key custody                            | Owner-held external RSA key, SPKI fingerprint independently verified                       | PENDING |
-| Root policy                            | Old/new fingerprint and separate rotation approval if applicable                           | PENDING |
-| Signed package                         | Nine hashes, detached signature, independent verification                                  | PENDING |
-| Security                               | Local Node and Go verification, three-OS native negative/lifecycle tests, failure recovery | PENDING |
-| Distribution & ops                     | HTTPS origin, isolation, owner recovery runbook and explicit release decision              | PENDING |
-| Publish authorization                  | Separate explicit owner approval; no automatic release or deployment                       | PENDING |
-
-**Current decision: NO-GO** — no key, public binary, tag, Release or production
-installer can be published based on this document alone.
 
 ## Owner production signing approval checklist — PENDING
 
@@ -310,5 +206,4 @@ or manual recovery. Rotations are one-way with strictly higher semver.
 Legacy records lacking a signed manifest digest fail closed and require
 separate audited migration; never silently inherit prior trust.
 
-**NO-GO remains in effect:** no production key, approval, binary or artifact
-has been published, and the Worker installer HTTP 503 must remain active.
+**NO-GO for new signed distribution remains in effect.** Public gateway signed routes remain HTTP 503.

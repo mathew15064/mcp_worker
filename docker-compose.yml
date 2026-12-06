@@ -1,30 +1,46 @@
+# Explicit local candidate; never run beside Node on the same app-data volume.
+# Build the image from a reviewed binary and React assets using the root Dockerfile.
 services:
   server:
-    build:
-      context: .
-      args:
-        MCP_WORKER_GIT_SHA: ${MCP_WORKER_GIT_SHA:-unknown}
-        MCP_WORKER_TREE_SHA: ${MCP_WORKER_TREE_SHA:-unknown}
-        MCP_WORKER_BUILD_TIME: ${MCP_WORKER_BUILD_TIME:-unknown}
-    image: ${COMPOSE_PROJECT_NAME:-mcp_worker}-app:local
+    image: ${MCP_WORKER_RUNTIME_IMAGE:?select a reviewed Rust candidate}
+    pull_policy: never
     restart: unless-stopped
     init: true
+    stop_grace_period: 40s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     sysctls:
       net.ipv4.ip_unprivileged_port_start: "0"
     environment:
       NODE_ENV: production
       PORT: "80"
       HOST: 0.0.0.0
-      TRUST_PROXY: "false"
-      COOKIE_SECURE: "false"
-      ADMIN_USERNAME: admin
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?run setup.sh}
-      SESSION_SECRET: ${SESSION_SECRET:?run setup.sh}
-      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?run setup.sh}
-      MCP_PUBLIC_BASE_URL: ${MCP_PUBLIC_BASE_URL:-http://127.0.0.1:${MCP_WORKER_PORT:-3333}}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      MCP_WORKER_TRUSTED_PROXY_IP: ${MCP_WORKER_TRUSTED_PROXY_IP:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?configure administrator}
+      SESSION_SECRET: ${SESSION_SECRET:?configure session secret}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?preserve application key}
+      MCP_PUBLIC_BASE_URL: ${MCP_PUBLIC_BASE_URL:?configure public origin}
+      DATABASE_PATH: /app/data/mcp_worker.sqlite
+      ADMIN_SESSION_MAX: ${ADMIN_SESSION_MAX:-500}
+      LOGIN_RATE_LIMIT_MAX: ${LOGIN_RATE_LIMIT_MAX:-5}
+      LOGIN_RATE_LIMIT_WINDOW_MS: ${LOGIN_RATE_LIMIT_WINDOW_MS:-900000}
+      MCP_ENABLED: ${MCP_ENABLED:-true}
+      MCP_ACCESS_TOKEN_TTL_SECONDS: ${MCP_ACCESS_TOKEN_TTL_SECONDS:-900}
+      MCP_REFRESH_TOKEN_TTL_SECONDS: ${MCP_REFRESH_TOKEN_TTL_SECONDS:-2592000}
+      MCP_AUTH_CODE_TTL_SECONDS: ${MCP_AUTH_CODE_TTL_SECONDS:-300}
+      MCP_RATE_LIMIT_PER_MINUTE: ${MCP_RATE_LIMIT_PER_MINUTE:-120}
+      MCP_WORKER_PASSKEYS_ENABLED: ${MCP_WORKER_PASSKEYS_ENABLED:-0}
+      MCP_WORKER_PERSONAL_BUNDLE_COMMIT: ${MCP_WORKER_PERSONAL_BUNDLE_COMMIT:-}
+      MCP_WORKER_PERSONAL_MANIFEST_SHA256: ${MCP_WORKER_PERSONAL_MANIFEST_SHA256:-}
     ports:
-      - "0.0.0.0:${MCP_WORKER_PORT:-3333}:80"
+      - "127.0.0.1:${MCP_WORKER_PORT:-3333}:80"
     volumes:
       - app-data:/app/data
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777
 volumes:
   app-data:

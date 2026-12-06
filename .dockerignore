@@ -1,46 +1,9 @@
-# Version Control
-.git
-.gitignore
-
-# Host Dependencies
-node_modules
-web/node_modules/
-web/dist/
-/src/public/ui/
-npm-debug.log*
-
-# Environment and Secrets
-.env
-.env.*
-
-# Production Database and Locks
-data/*.sqlite*
-data/*.db*
-data/backups/
-backups/
-
-# Test Suites, Fixtures, and Coverage
-playwright-report/
-test-results/
-coverage/
-
-# Transient logs and temporary scratch files
-*.log
-tmp/
-temp/
-reports/
-
-# Never send local runtime state or installer credentials to build context
-data/
-backups/
-*.pem
-*.key
-*.orig
-*.rej
-.setup*
-
-# Host build output
-dist/
-
-worker/node_modules/
-worker/bin/
+# The runtime Dockerfile must receive a reviewed, isolated packaging context.
+# Never send repository files, secrets, databases or build caches.
+**
+!Dockerfile
+!mcp-worker
+!ui/
+!ui/**
+!worker-personal/
+!worker-personal/**

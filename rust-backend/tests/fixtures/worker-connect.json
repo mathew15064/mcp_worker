@@ -1,0 +1,7 @@
+{
+  "id": "11111111-1111-4111-8111-111111111111",
+  "timestamp": "1796385600000",
+  "nonce": "synthetic-nonce-12345",
+  "public_key": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAjLlqpv0rdHutCyviuvedc7PfWGLz6XSGk3JS+cIXKOY=\n-----END PUBLIC KEY-----\n",
+  "signature": "n/zAK8pKvocKtjJYrJfTV4ysoWovgnZcE43mDxJ4LADRIFy/y6UFug7s/d2iArAFqWa9Ns4ZOOMAJ9xQrGZLDw=="
+}

@@ -3,12 +3,16 @@ set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 GO_BIN="${GO_BIN:-go}"
-VERSION="${VERSION:-2.4.0}"
-COMMIT="${COMMIT:-$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || printf unknown)}"
+VERSION="${VERSION:?Set the explicit candidate version}"
+COMMIT="${COMMIT:?Set the explicit full 40-character source identity}"
 OUT="$ROOT/worker/bin"
+printf '%s' "$VERSION" | grep -Eq '^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$' || { echo 'Invalid version' >&2; exit 2; }
+printf '%s' "$COMMIT" | grep -Eq '^[0-9a-f]{40}$' || { echo 'Invalid source identity' >&2; exit 2; }
 case "${1:-}" in ''|--runtime-only) ;; *) echo 'Usage: build-worker-go.sh [--runtime-only]' >&2; exit 2 ;; esac
-mkdir -p "$OUT"
-rm -f "$OUT"/worker_mcp-linux-* "$OUT"/worker_mcp-darwin-* "$OUT"/worker_mcp-windows-*.exe "$OUT"/SHA256SUMS "$OUT"/SHA256SUMS.sig "$OUT"/WORKER_RELEASE
+[ "$#" -le 1 ] || exit 2
+# Never overwrite a reviewed/signed bundle or follow a preexisting output path.
+mkdir -p "$ROOT/worker"
+mkdir "$OUT" || { echo 'Output already exists; use a fresh isolated build tree' >&2; exit 1; }
 
 build() {
   os="$1"

@@ -3,12 +3,11 @@
 .env.*
 !.env.example
 
-# Node.js dependencies
+# Frontend build dependencies
 node_modules/
-/node_modules
 
 # Compiled unified UI bundle
-/src/public/ui/
+/web/dist/
 
 # Local data directories
 data/
@@ -40,9 +39,6 @@ worker/bin/WORKER_RELEASE
 *.orig
 *.rej
 
-# Compiled TypeScript and transitional JS build
-/dist/
+# Rust build and private verification/rollback artifacts
+/rust-backend/target/
 
-# Vercel static assets are generated during npm run build:vercel
-/public/assets/
-.vercel/

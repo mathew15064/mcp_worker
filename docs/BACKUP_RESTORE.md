@@ -1,72 +1,60 @@
-# Backup, migration and recovery — SQLite-only
+# Backup, migration and recovery — SQLite
 
-The server stores all application data in one SQLite file on a persistent Docker volume.
-Keep the **same** `.env.setup` secrets with each installation; Worker identities live on
-individual Worker machines and must be preserved separately.
+Preserve the original .env.setup, application encryption key and Worker identities.
+Never delete a volume or replace an existing database with an empty database.
+Stop all writers for offline migration; a Rust gateway lease does not coordinate
+a legacy Node writer.
 
-- **Quick Setup:** container `mcp_worker-server`, volume `mcp_worker_quick_app-data`.
-- **Source Setup:** Compose service `server`, volume `mcp_worker_app-data`.
+## Independent maintenance tools
 
-Never run `docker compose down -v` or `docker volume rm` when the data matters.
-Do not run two server containers writing to the same SQLite volume.
+The local cleanup checkpoint preserves the independently built maintenance
+artifact at rust-backend/target/cleanup-b02-legacy/maintenance. It contains
+backup-db.js, migrate-db-filename.cjs, migrate-public-origin.cjs and the reviewed
+SQLite native runtime dependencies. Sources remain in scripts/; the retired
+Node lockfile and source snapshot are preserved in the adjacent source archive.
+Retain the artifact and its checksum manifest outside disposable build caches
+before release or host migration. No Node server is needed for maintenance.
 
-## Backup
+Run the artifact with the pinned local Node 22.22.3 image
+node@sha256:2d178f2785b96dfbf62a416ca2e40f50e30150b4ff3320d706f0d96e90600eb3,
+network disabled, UID/GID 1000 and read-only root filesystem. Mount the
+maintenance directory read-only at /tool, the selected database at /data,
+and a distinct private export mount at /export. Set DATABASE_PATH to
+/data/mcp_worker.sqlite and BACKUP_EXPORT_DIR to /export. Invoke
+node /tool/backup-db.js. For encrypted backup additionally mount an independent
+private 32-byte key at /keys/key, set BACKUP_ENCRYPTION_KEY_FILE=/keys/key,
+and mount a private UID-1000 tmpfs at /staging with BACKUP_STAGING_DIR=/staging.
+The helper uses SQLite online backup, validates schema and integrity, encrypts
+with AES-256-GCM and authenticates the manifest. Never copy a live SQLite main
+file without WAL. Verify the manifest MAC, ciphertext and plaintext hashes,
+GCM tag, integrity and foreign keys in a private restore drill. Keep the key
+separate; local exports are not offsite backups.
 
-For consistent snapshots, use the included SQLite online backup helper, **not**
-a raw copy of a running database with WAL files. The explicit parameters are
-`DATABASE_PATH` (existing file) and `BACKUP_EXPORT_DIR` (private directory on a
-separate real mount). `MCP_WORKER_DATA_DIR` may identify the source volume.
-The helper validates the schema, integrity and source/destination separation
-before exporting. On the source checkout with Node.js 22 and dependencies:
+## Explicit offline maintenance
 
-```sh
-# Replace these paths with your own confirmed mounts; keep all paths private.
-DATABASE_PATH=/path/to/data/mcp_worker.sqlite \
-MCP_WORKER_DATA_DIR=/path/to/data \
-BACKUP_EXPORT_DIR=/path/to/separate-mounted-backups \
-npm run backup-db
-```
+Stop and verify every writer is stopped. Take and validate an independent backup.
+Use the same isolated maintenance container and canonical private data mount.
+For an older filename, invoke node /tool/migrate-db-filename.cjs --offline
+with MCP_WORKER_DATA_DIR=/data. The original database remains intact.
+For an origin change, use the backup/export settings above and invoke
+flock -n /data/gateway.lock node /tool/migrate-public-origin.cjs --offline
+OLD_ORIGIN NEW_HTTPS_ORIGIN. Review the lock file and private volume before use.
+The command validates the expected persisted origin, performs a verified
+backup and updates only that setting transactionally. It does not update host
+configuration, proxy certificates, credentials or containers. Keep a private
+copy of the old ENV, set the matching new origin and reviewed proxy settings,
+then recreate only the verified stopped container using the preserved volume,
+image pin and reviewed ENV. A restart of the old container does not reload
+ENV. Verify startup under separately approved deployment procedures. Expect
+OAuth reauthorization; assess Worker endpoint reconfiguration separately.
+If recovery is needed, stop every writer and use the verified backup or an
+explicit reverse migration with an approved origin. No automatic cutover.
 
-The unencrypted snapshot and its manifest are **local files, not off-site backup**.
-Encrypted export uses `BACKUP_ENCRYPTION_KEY_FILE` (a mode 0600 raw 32-byte key)
-and `BACKUP_STAGING_DIR` (private tmpfs, separate from both volumes).
-Preserve the independent key; without it recovery is impossible.
+## Rollback
 
-**Recovery drill:** stop the target server, restore to an *empty disposable*
-volume using the backed-up secrets, verify SQLite `integrity_check` and
-`foreign_key_check`, then test Admin login, OAuth clients and Workers. Never
-overwrite a live database. Offsite restore, retention and measured RPO/RTO
-remain unverified.
-
-## Explicit migration from the previous SQLite filename
-
-Fresh installations use `mcp_worker.sqlite`. If an old volume still contains
-`bot_report.sqlite`, the new server **refuses to initialize a blank database**.
-Do not delete that file. Stop the old server and take a verified backup first.
-
-Run the migration tool offline against the **existing** volume using the
-matching new image (replace the volume name as appropriate):
-
-```sh
-docker run --rm --network none \
-  --mount type=volume,src=mcp_worker_app-data,dst=/app/data \
-  --entrypoint node mathew15604/mcp-worker:dev-main \
-  dist/scripts/migrate-db-filename.cjs --offline
-```
-
-The migration uses SQLite's backup API, checks integrity, writes
-`mcp_worker.sqlite`, and **retains the original file**. It refuses to overwrite
-an existing target. On first startup the application also renames the old
-schema ledger to the neutral `schema_versions` within a transaction.
-Verify Admin, OAuth and Worker data before considering removal of old files.
-
-## Updates
-
-- **Quick Setup:** `sh quick-setup.sh --down` and `sh quick-setup.sh --start`
-  preserve the current image, credentials and volume. New images are never
-  adopted silently; back up and perform an explicitly reviewed upgrade.
-- **Source Setup:** `./setup.sh --down` then `./setup.sh` uses the matching
-  local source image or builds when the committed source has changed.
-
-The signed Go Worker distribution remains independently gated;
-`/worker/install*` and `/worker/dist/*` return HTTP 503.
+Keep the independently verified Node rollback runtime and previous accepted
+Rust image. Stop Rust before starting Node against the CURRENT compatible
+database to preserve post-cutover writes. Keep the verified backups.
+Check integrity, OAuth, Passkey, encrypted settings and Worker identity.
+The isolated rollback drill passed; actual production paths, backups,
+credentials and deployment have not been inspected or authorized.

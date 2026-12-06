@@ -1,6 +1,7 @@
 import { ChevronDown, Copy, Terminal } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import type { UiState } from '@/types';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 type WorkerOS = 'linux' | 'macos' | 'windows';
@@ -300,20 +301,85 @@ function OperatingSystemTabs({
   );
 }
 
-export function WorkerInstallGuide({ mcpEndpoint, distributionApproved = false }: {
+export function WorkerInstallGuide({ mcpEndpoint, distributionApproved = false, personalDistribution }: {
   mcpEndpoint: string;
   distributionApproved?: boolean;
+  personalDistribution?: UiState['data']['personalDistribution'];
 }) {
+  const origin = installerOrigin(serverBaseUrl(mcpEndpoint));
+  const personalAvailable = personalDistribution?.available === true && Boolean(origin) && personalDistribution.origin === origin;
+  const personalCommand = (mode: 'systemd' | 'manual' | 'install', platform = 'linux') => [
+    'worker_tmp="$(mktemp -d /tmp/mcp-personal.XXXXXXXX)" && (',
+    `  trap 'rm -f -- "$worker_tmp/install.sh"; rmdir -- "$worker_tmp"' EXIT`,
+    `  status=$(curl -q --proto '=https' --max-redirs 0 --connect-timeout 10 --max-time 30 --max-filesize 65536 -fsS -o "$worker_tmp/install.sh" -w '%{http_code}' ` + origin + '/worker/personal/install-' + platform + '.sh) &&',
+    '  test "$status" = 200 && sh "$worker_tmp/install.sh" --' + mode,
+    ')',
+  ].join('\n');
+  const windowsPersonalCommand = [
+    "$workerTmp = Join-Path $env:USERPROFILE ('.mcp-personal-script-' + [Guid]::NewGuid().ToString('N'))",
+    "New-Item -ItemType Directory -Path $workerTmp -ErrorAction Stop | Out-Null",
+    "try {",
+    "  $script = Join-Path $workerTmp 'install.ps1'",
+    "  $status = & curl.exe -q --proto '=https' --max-redirs 0 --connect-timeout 10 --max-time 30 --max-filesize 65536 -fsS -o $script -w '%{http_code}' " + origin + "/worker/personal/install-windows.ps1",
+    "  if ($LASTEXITCODE -ne 0 -or $status -ne '200') { throw 'Installer download failed.' }",
+    "  & $script",
+    "} finally {",
+    "  if (Test-Path -LiteralPath $script) { Remove-Item -LiteralPath $script }",
+    "  Remove-Item -LiteralPath $workerTmp",
+    "}",
+  ].join('\n');
   return (
     <div className="min-w-0 space-y-4" data-worker-install-guide>
+      {personalAvailable && (
+        <section className="min-w-0 space-y-3 rounded-xl border border-border/70 p-3 sm:p-4" data-personal-linux-install>
+          <p className="text-sm font-semibold">Personal Linux Quick Install</p>
+          <p className="text-xs text-muted-foreground">Version {personalDistribution.version}. Trust this HTTPS server; SHA-256 checks integrity, not independent release authenticity. New machines only. Generate a one-time enrollment token first, then paste it at the hidden terminal prompt.</p>
+          <p className="text-xs font-medium">Systemd (explicit root login, HOME=/root)</p>
+          <p className="text-xs text-muted-foreground">The Worker runs with the root OS account's permissions. Use only on your own trusted machine.</p>
+          <CommandCopy command={personalCommand('systemd')} label="Copy personal Linux systemd install" />
+          <p className="text-xs font-medium">Manual (current OS user, no boot service)</p>
+          <CommandCopy command={personalCommand('manual')} label="Copy personal Linux manual install" />
+          <p className="text-xs font-medium">Owner-initiated Linux personal update</p>
+          <p className="text-xs text-muted-foreground">For an existing unsigned local Worker with personal-update support. Review the exact target pins, generate a fresh download grant, and run on the Worker terminal while the Worker is online. Stop active work first. Signed installations must use their original signed update path.</p>
+          {/^[0-9]+\.[0-9]+\.[0-9]+$/.test(personalDistribution.version) && /^[0-9a-f]{40}$/.test(personalDistribution.commit) && /^[0-9a-f]{64}$/.test(personalDistribution.manifestSha256) && (
+            <CommandCopy command={'"$HOME/.local/bin/mcp_worker" personal-update --version ' + personalDistribution.version + ' --commit ' + personalDistribution.commit + ' --manifest-sha256 ' + personalDistribution.manifestSha256} label="Copy personal Linux update" />
+          )}
+
+        </section>
+      )}
+
+      {personalAvailable && personalDistribution.platforms?.includes('macos') && (
+        <section className="min-w-0 space-y-3 rounded-xl border border-border/70 p-3 sm:p-4" data-personal-macos-install>
+          <p className="text-sm font-semibold">Personal macOS Quick Install</p>
+          <p className="text-xs text-muted-foreground">Use the logged-in user, not sudo. LaunchAgent starts after user login. New machines only. Native lifecycle verification is pending.</p>
+          <CommandCopy command={personalCommand('install', 'macos')} label="Copy personal macOS install" />
+          <p className="text-xs text-muted-foreground">Existing Personal installation with update-capable maintenance script only. Stop active work, review target pins, enter a fresh download grant. Native update verification pending.</p>
+          {/^[0-9]+\.[0-9]+\.[0-9]+$/.test(personalDistribution.version) && /^[0-9a-f]{40}$/.test(personalDistribution.commit) && /^[0-9a-f]{64}$/.test(personalDistribution.manifestSha256) && (
+            <CommandCopy command={'sh "$HOME/.local/share/mcp_worker-personal/maintain.sh" --update ' + personalDistribution.version + ' ' + personalDistribution.commit + ' ' + personalDistribution.manifestSha256} label="Copy personal macOS update" />
+          )}
+
+        </section>
+      )}
+      {personalAvailable && personalDistribution.platforms?.includes('windows') && (
+        <section className="min-w-0 space-y-3 rounded-xl border border-border/70 p-3 sm:p-4" data-personal-windows-install>
+          <p className="text-sm font-semibold">Personal Windows Quick Install</p>
+          <p className="text-xs text-muted-foreground">Use non-elevated PowerShell 5.1+ with curl.exe. A limited current-user scheduled task starts after sign-in. Script execution policy remains in force. Native lifecycle verification is pending.</p>
+          <CommandCopy command={windowsPersonalCommand} label="Copy personal Windows install" />
+          <p className="text-xs text-muted-foreground">Existing Personal installation with update-capable maintenance script only. Stop active work, review target pins, enter a fresh download grant. Native update verification pending.</p>
+          {/^[0-9]+\.[0-9]+\.[0-9]+$/.test(personalDistribution.version) && /^[0-9a-f]{40}$/.test(personalDistribution.commit) && /^[0-9a-f]{64}$/.test(personalDistribution.manifestSha256) && (
+            <CommandCopy command={'& (Join-Path $env:USERPROFILE ".local/share/mcp_worker-personal/maintain.ps1") -Update ' + personalDistribution.version + ' ' + personalDistribution.commit + ' ' + personalDistribution.manifestSha256} label="Copy personal Windows update" />
+          )}
+
+        </section>
+      )}
       <p className="text-xs text-muted-foreground">
         Connect directly to this server using an installed Worker. No release or version selection
-        is required for login. On a new machine, use the server-hosted installer when an approved
-        signed package is available. Enter the one-time token interactively, never in a command.
+        is required for login. On a new machine, use the Personal installer when available or a reviewed
+        signed package. Enter the one-time token interactively, never in a command.
       </p>
       <OperatingSystemTabs mcpEndpoint={mcpEndpoint} distributionApproved={distributionApproved} />
       <p className="text-xs text-muted-foreground">
-        Installation and enrollment are separate. Existing identity and execution permissions
+        The Personal installer performs enrollment after installation. Existing identity and execution permissions
         remain unchanged. No fallback to an old GitHub Release is used.
       </p>
     </div>

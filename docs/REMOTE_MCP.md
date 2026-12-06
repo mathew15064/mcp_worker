@@ -18,11 +18,9 @@ HTTP-01 challenge must be reachable on port 80. Verify with staging first,
 then a production certificate, and configure automatic renewal and Nginx
 reload; the short-lived IP certificate expires after about six days.
 Certbot's nginx installer does not handle IP certificate provisioning.
-Quick Setup can now install Nginx, a dedicated IP/hostname TLS virtual
-host and an isolated automatic renewal timer on Debian/Ubuntu by default.
-It refuses to overwrite existing virtual hosts and requires root for
-automatic provisioning. `MCP_WORKER_TLS_MODE=external` keeps operator-managed
-Nginx/Certbot/other proxies untouched.
+Quick Setup uses an existing reviewed TLS proxy by default. Explicit auto mode
+can invoke the checksum-pinned provisioning helper on a supported host.
+Actual certificate issuance and renewal require separate verification.
 The proxy must forward Host and X-Forwarded-Proto, support WebSocket
 upgrades, and permit MCP streaming responses. Restrict direct backend
 access to the trusted proxy; set TRUST_PROXY to the actual trusted hop
@@ -35,7 +33,7 @@ external reachability and the certificate from an independent network.
 
 The steps below are only required for existing, operator-managed proxies
 or unsupported distros; the Debian/Ubuntu standalone Quick Setup script
-automates this process when `MCP_WORKER_TLS_MODE=auto` (the default).
+can invoke the helper when `MCP_WORKER_TLS_MODE=auto` is explicitly selected.
 
 After the host has a dedicated HTTP server block for the exact public IP
 serving `/.well-known/acme-challenge/` from `/var/www/certbot`, request a
@@ -56,13 +54,9 @@ example `:3443`) with this certificate and proxy to
 `http://127.0.0.1:3333`. Forward `Host`, `X-Forwarded-Proto: https`,
 `X-Forwarded-For` from the real client IP, and WebSocket Upgrade headers;
 disable proxy buffering for MCP streaming. Do not replace the catch-all
-port 443 virtual host of an unrelated website. The HTTPS proxy must already
-answer the expected `/healthz` before cutover of an existing Quick Setup
-instance:
-
-```sh
-MCP_WORKER_PUBLIC_URL=https://YOUR_PUBLIC_IP:3443 sh quick-setup.sh --https
-```
+port 443 virtual host of an unrelated website. Origin changes for an existing installation are explicit offline migrations;
+see [Backup and restore](BACKUP_RESTORE.md). The installer refuses the old
+--https and --rebind flags.
 
 For automatic IP certificate renewal, use a **separate** Certbot renewal
 timer/configuration if the host's system Certbot is too old; ensure its
