@@ -1,0 +1,95 @@
+{
+  "status": "OWNER_MANAGED_RC_CANDIDATE_NOT_PRODUCTION_APPROVED",
+  "gateway_version": "4.1.0-rc.3",
+  "source_commit": "75f3fad497e48a3e294a5a46cbb5be5e6c22dff4",
+  "gateway_source_fingerprint": "001d517eea6a8353d50318fc7321403bb0bfb16dba4df845bea7555f79f0cc41",
+  "binary_provenance": "Built from git archive of frozen commit; locked offline release build, not signed reproducible attestation",
+  "builder_image_id": "sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c",
+  "runtime": "docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+  "architecture": "linux/amd64",
+  "runtime_user": "1000:1000",
+  "host_ca_required": true,
+  "gateway_binary_sha256": "6e9c0880058134f37d8f16ba78ba143ece0f06807b729401ad23ae96feeeb9ec",
+  "gateway_archive_sha256": "955b8b259b071c3787df7dbb97edf2a951507407f67966dfe196b0ebc371e20a",
+  "gateway_archive_bytes": 37507913,
+  "gateway_inner_manifest_sha256": "e9112ad97679b8435e756732e48f29e94e96a72691c4cd592d949094dfcbf8f6",
+  "gateway_payload_files": 21,
+  "reused_rc2_inner_manifest_sha256": "8cc7ec34f4e945cf9e4adb49b8b4ed4efad0012901e040e58ffa4eb7de2b474c",
+  "personal_bundle": {
+    "version": "2.4.3",
+    "commit": "5fabbfda331449ddab8be4f1dedbb74f40fa339b",
+    "manifest_sha256": "174f096f7f370094ef702cdbb13ebb496dda461a92158f6e52936dfcab82b93e",
+    "unchanged": true
+  },
+  "ui_and_personal_reuse": "20/20 unchanged RC2 payload entries verified against pinned inner manifest; no UI/Worker rebuild",
+  "redistribution_notices": {
+    "sha256": "a84066d8365ae4d0852eecf7132c419ef680947c793626957edc6bf43641579d",
+    "scope": "Reused RC2 conservative notice archive; dependency inventory unchanged except own package version; prior notice coverage limitations remain. Not a linked-component SBOM."
+  },
+  "qualification": {
+    "source": "669 passed, 1 pre-existing ignored; strict Clippy exit 0; frozen source archive, no rebuild",
+    "exact_artifact": "PASS: 21/21 mounted payload hashes, HTTPS, admin/owner authentication, OAuth PKCE, 16-tool catalog discovery, real Worker 2.4.5 WSS, Code Mode and run_as denial, restart, synthetic SQLite integrity and foreign keys",
+    "tool_schema_sha256": "e4ef61a1b30303e0fdf26c29ed35874313d73f4c0f0d3771a26e22ac2790614c",
+    "installer": "PASS isolated RC2->RC3->RC2 same derived runtime; post-upgrade account retained; original installer runtime mismatch denied",
+    "local_recovery": "PASS encrypted synthetic backup, authenticated decryption and actual restored RC3 startup/login",
+    "off_host_recovery": "BLOCKED: independent destination, access and recovery key custody unverified; Stable HOLD",
+    "limitations": "No current production cutover, no full browser/native installer qualification in this batch; 16-tool discovery is not individual execution of all tools."
+  },
+  "canonical_signed_distribution": false,
+  "deployment": false,
+  "distribution": "Ordinary Git-tracked immutable artifacts on dev/laravel-rust-v4; unsigned; no GitHub Release or tag.",
+  "publication_scope": "Owner-approved public RC candidate artifact publication only; not Stable, canonical signed distribution, runtime migration or production deployment.",
+  "publication_authorized": true,
+  "publication_verification": "Verify commit-pinned raw GitHub downloads against this manifest after push.",
+  "stable": false,
+  "runtime_qualification": {
+    "official_installer_pin": "docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+    "official_runtime_scan": {
+      "HIGH": 22,
+      "CRITICAL": 1,
+      "exit_code": 1
+    },
+    "official_runtime_exact_rc3_full_functional_qualification": false,
+    "isolated_qualified_runtime_manifest": "sha256:6f22b0163df30fc8c3c8a9174847024c1dce96a7ad6ca1c3d83c16990b913a5b",
+    "isolated_runtime_archive_sha256": "61e38f91c4677710c5e6f4f52fa933e9d10df49cc6b3a37aa1fe3867624565c1",
+    "isolated_runtime_distribution": "Local derived Bookworm security-updated image; not an official Debian refresh and not included in this publication.",
+    "installer": "Unchanged official runtime pin; isolated upgrade/rollback used a disposable pin-only installer copy on the derived runtime. Original installer refuses mismatched runtime. No production runtime migration approved."
+  },
+  "security": {
+    "status": "FAIL",
+    "scanner": "Trivy 0.76.2",
+    "db_updated_at": "2026-12-07T13:03:22.937858219Z",
+    "db_sha256": "ca3f53f24816cbbb815e3c8422463a17df32759d0b8095279eb9206428ddd91e",
+    "derived_runtime_raw_findings": {
+      "HIGH": 16,
+      "CRITICAL": 1,
+      "exit_code": 1,
+      "unique_cves": 7
+    },
+    "remaining_cves": {
+      "CVE-2023-45853": 1,
+      "CVE-2025-69720": 3,
+      "CVE-2026-16742": 2,
+      "CVE-2026-41992": 1,
+      "CVE-2026-53613": 8,
+      "CVE-2026-54369": 1,
+      "CVE-2026-9538": 1
+    },
+    "review_disposition": {
+      "affected": 10,
+      "under_investigation": 3,
+      "proposed_not_affected_unapproved": 4
+    },
+    "suppression_applied": false,
+    "limitations": "Runtime image scans do not cover mounted Gateway payload. Prior source lock and payload scans are not full linked-component SBOMs. No security acceptance or exemption approved."
+  },
+  "qualification_evidence": {
+    "source_build_scan_manifest_sha256": "09cb52a05ac08cea314adcbf2671da7bf7d48187555e2fbf61b970748e550d14",
+    "same_db_comparison_manifest_sha256": "88c27c8d25cf5b5f9bff572b501c6f2fea8d7f5a9d2bc926b6a86f6e0362ae07",
+    "bookworm_remediation_manifest_sha256": "0a49a4bca355f8d4079ce936656e63183fe420b2f6c4003676826e910805e4e5",
+    "closure_manifest_sha256": "a61a6f57eaf1423e3e95c2f7decc53f7d276d78bf64bafd93b4cfd7aff0a2ea0",
+    "functional_manifest_sha256": "2bf9d32cfe79ebc9fc070f1c729d165305a8f5d0c769dccdccf0aee06ecd1a84",
+    "recovery_manifest_sha256": "edcd6719ba50480aaf5169e13014fff783e1e8f938d00b49da6766e784b63322",
+    "availability": "Private local qualification records; manifest pins are evidence references, not publicly downloadable attestations."
+  }
+}
