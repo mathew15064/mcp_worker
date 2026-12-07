@@ -2,7 +2,7 @@
 
 Updated 2026-12-07 ICT. Owner-operated Personal Self-hosted only.
 
-## RC2 baseline and next Worker development
+## RC2 baseline and Worker 2.4.5 disposition
 
 RC2 is the accepted owner-managed production baseline. Prior qualification recorded
 670 Rust tests passing and strict Clippy, Go regression/race and lifecycle fixtures,
@@ -12,7 +12,14 @@ These are historical results for the exact RC2 artifacts, not new verification.
 The signed distribution remains fail-closed; owner-managed artifacts are separate.
 Stable and off-host recovery remain outside this development pass.
 
-The next Worker source candidate changes the task-scoped RAM emergency threshold
+Worker 2.4.5 is published as separate immutable owner-managed artifacts and
+accepted on all eight reachable Workers (Linux and Windows amd64); one offline
+target remains pending. The Gateway RC2 archive and Personal Worker 2.4.3
+bundle are unchanged. See [immutable artifacts](RELEASE_ENGINEERING.md#current-immutable-artifacts)
+for source/artifact commits and verification pins. These are scoped owner-managed
+rollout results, not new canonical signed distribution or Stable qualification.
+
+Worker 2.4.5 changes the task-scoped RAM emergency threshold
 from 90% to 98%. At or above 98%, reject execution starts and stop active Worker-owned
 workloads; idle host RAM is ignored. Below the threshold, the next task is eligible
 without persistent hysteresis. The 500 ms sampling interval, operation policy,
@@ -24,13 +31,18 @@ maintenance guards are independent and must not be relaxed.
 
 Follow the reusable workflow in AGENTS.md and RELEASE_ENGINEERING.md: context
 and scope first, preserve unrelated edits, verify the affected contracts, retain
-exact evidence, and report any unrun checks. Worker 2.4.5 source qualification: Go 1.26.10 full and race suites each
-passed 59 tests and 28 subtests with two environment-dependent systemd skips.
+exact evidence, and report any unrun checks. Worker 2.4.5 source qualification:
+Go 1.26.10 full and race suites each passed 59 tests and 28 subtests with two environment-dependent systemd skips.
 The isolated WebSocket fixture verifies the 98% alert payload for both phases;
 Gateway alert formatting and its legacy fallback are unchanged, not newly
 exercised through a live Gateway. Module verification, vet and formatting passed.
-Keep private operational evidence outside public Git. Publication and deployment
-require separate explicit owner scope; source qualification alone is not approval.
+Native Windows amd64 owner-managed 2.4.5 maintenance was accepted, but a new
+native lifecycle fault-injection qualification was not run. The two systemd
+environment skips remain recorded; prior RC2 native lifecycle proof is historical.
+No new vulnerability scan, full SBOM, signed distribution or off-host recovery
+was completed. Keep private operational evidence outside public Git. Future
+publication and deployment require separate explicit owner scope; source
+qualification alone is not approval.
 
 ## Historical RC1 release evidence index
 

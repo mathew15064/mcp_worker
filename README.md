@@ -86,16 +86,20 @@ There are **two separate installations**: the **MCP Server** (central gateway) a
 
 ### Step 1 — Deploy the MCP Server
 
-**Rust 4.1.0-rc.1 — owner-operated Personal Self-hosted production RC.** The RC is deployed in the reviewed environment; Stable and public redistribution are not approved. See the [current release checkpoint](docs/DEVELOPMENT_PLAN.md).
+**Rust Gateway 4.1.0-rc.2 — owner-operated Personal Self-hosted production RC.**
+The reviewed deployment uses RC2. Stable and canonical signed distribution
+remain on hold. See the [current release checkpoint](docs/DEVELOPMENT_PLAN.md).
 
-Build the application locally and distribute reviewed versioned artifacts through
-GitHub Release after approval. Use Docker Engine, the pinned official Debian
-runtime, OpenSSL and flock. Configure a trusted HTTPS reverse proxy and specify
-its actual immediate peer IP. Quick Setup verifies the independently pinned
-artifact manifest, mounts the application and host CA bundle read-only, initializes
-only a new private volume and preserves setup credentials. No custom application
-image or server-side compilation is required. Existing image-based installations
-require an explicit migration; the new workflow has not been deployed.
+Use the approved [immutable Gateway RC2 artifacts](https://github.com/mathew15064/mcp_worker/tree/b2c5add5fbf3afc9596464ad26f23fb76503b203/artifacts/4.1.0-rc.2)
+and follow the [download and verification guide](docs/RELEASE_ENGINEERING.md#current-immutable-artifacts).
+These are ordinary Git-tracked files, not a new GitHub Release or Stable release.
+Use Docker Engine, the pinned official Debian runtime, OpenSSL and flock.
+Configure a trusted HTTPS reverse proxy and specify its actual immediate peer
+IP. Quick Setup verifies the independently pinned **inner** artifact manifest,
+mounts the application and host CA bundle read-only, initializes only a new
+private volume and preserves setup credentials. No custom application image or
+server-side compilation is required. Existing image-based or bind-mounted
+installations require a separately approved migration.
 
 See [Quickstart](docs/QUICKSTART.md) for the installation workflow and
 [backup/restore](docs/BACKUP_RESTORE.md) for an existing installation.
@@ -106,6 +110,13 @@ Do not run fresh initialization against an existing volume.
 **Worker is not Server.** If a Worker is already installed, skip installation and go directly to Step 3. No new release is required to enroll an existing binary.
 
 For a new trusted machine, open **Admin → Workers → Install Worker** (or **My Workers**) and choose Linux, macOS or Windows. The reviewed Personal Worker channel uses authenticated HTTPS and pinned manifests. Public signed distribution remains gated (HTTP 503); never bypass its trust checks.
+
+The Gateway RC2 archive retains the pinned Personal Worker **2.4.3** bundle.
+Separate [owner-managed Worker 2.4.5 artifacts](https://github.com/mathew15064/mcp_worker/tree/618a54ed313a816314181e79cdb249a240939406/artifacts/worker-2.4.5)
+are available for Linux and Windows amd64 only. They are unsigned, are not a
+replacement Personal bundle, and must not be used with the canonical signed
+updater. Use the [verified owner-managed procedure](docs/RELEASE_ENGINEERING.md#current-immutable-artifacts)
+only with explicit owner approval; preserve the existing identity and rollback.
 
 Personal Worker installation provides platform-specific commands. Prefer a dedicated non-root account. Native platform acceptance and release approval remain separate requirements. See [Go Worker lifecycle](worker/README.md).
 
@@ -164,7 +175,7 @@ See the detailed [Remote MCP & OAuth guide](docs/REMOTE_MCP.md).
 | Processes | `process_start`, `process_status`, `process_logs`, `process_stop` | Start, inspect and stop managed tasks |
 | Code Mode | `code_mode` | Bounded synchronous JavaScript orchestration of existing tools (Linux Personal Self-hosted RC) |
 
-Code Mode accepts an explicit Worker UUID, a JavaScript function body, and an optional timeout. Call tools synchronously as `tools.repo_snapshot({repo: "/workspace/project"})`, omitting the Worker/profile in subcalls, then return JSON. Each operation retains its existing authorization. No automatic retries or transactional rollback. Limits: 20 calls, 32 KiB script, 120 s wall time, 16 MiB engine heap, 128 KiB returned JSON. Code Mode subcalls share an in-memory per-OAuth-client rolling 60-second budget using the existing MCP rate setting. Token refresh does not reset that budget; process restart does. A global capacity cap fails closed. Legacy standalone tools and OAuth endpoint limits remain unchanged. RC1 is operational in the reviewed owner deployment; independent automatic client tool selection is not yet verified. See [security boundaries](docs/SECURITY_MODEL.md).
+Code Mode accepts an explicit Worker UUID, a JavaScript function body, and an optional timeout. Call tools synchronously as `tools.repo_snapshot({repo: "/workspace/project"})`, omitting the Worker/profile in subcalls, then return JSON. Each operation retains its existing authorization. No automatic retries or transactional rollback. Limits: 20 calls, 32 KiB script, 120 s wall time, 16 MiB engine heap, 128 KiB returned JSON. Code Mode subcalls share an in-memory per-OAuth-client rolling 60-second budget using the existing MCP rate setting. Token refresh does not reset that budget; process restart does. A global capacity cap fails closed. Legacy standalone tools and OAuth endpoint limits remain unchanged. RC2 is operational in the reviewed owner deployment; independent automatic client tool selection is not yet verified. See [security boundaries](docs/SECURITY_MODEL.md).
 
 Tools accept `worker: "<UUID>"` for explicit Worker selection. Legacy `profile` arguments remain supported for compatible older workflows.
 
@@ -204,8 +215,8 @@ Read the complete [Security Model](docs/SECURITY_MODEL.md) and [Security Reporti
 | Self-hosted Docker MCP Server, SQLite, Admin, OAuth | Available; tested in the project |
 | 16 MCP tools and outbound Go Worker | Available; Linux and integration coverage |
 | Linux signed standalone Worker v2.0.0 | Published |
-| Linux Quick Install systemd mode | Personal installer available; native systemd acceptance pending |
-| macOS / Windows installers | Personal scripts implemented; native lifecycle acceptance incomplete |
+| Linux Quick Install systemd mode | Personal installer available; scoped native lifecycle and owner-managed 2.4.5 acceptance recorded |
+| macOS / Windows installers | Personal scripts implemented; scoped Windows amd64 owner-managed 2.4.5 acceptance recorded; macOS and full native installer qualification incomplete |
 | Cloudflare Turnstile Admin configuration | Available; disabled until configured and tested |
 | Third-party AI-client compatibility | Standards-based; validate each client's remote MCP/OAuth capabilities |
 

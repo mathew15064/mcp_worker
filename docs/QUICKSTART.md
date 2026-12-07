@@ -1,9 +1,9 @@
 # Quick Setup — Rust 4.1 artifact runtime
 
-RC1 remains deployed in the reviewed Personal Self-hosted environment. The
-artifact-mounted runtime is a development candidate, not release or cutover approval.
-Existing image-based installations require explicit migration; do not run --init
-against existing data. Stable remains on hold.
+Gateway 4.1.0-rc.2 is deployed in the reviewed Personal Self-hosted environment
+using the artifact-mounted runtime. This is not Stable or authorization for
+another cutover. Existing image-based or bind-mounted installations require
+explicit migration; do not run --init against existing data.
 
 ## Fresh installation
 
@@ -15,24 +15,26 @@ once, independently of application releases:
 docker pull --platform linux/amd64 docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ```
 
-Obtain the reviewed release archive through an owner-authorized GitHub Release
-(or local build), verify the archive digest against independently approved release
-metadata before extraction, and extract only expected regular files into a new
-owner-controlled version directory. See [Release engineering](RELEASE_ENGINEERING.md).
-Do not overwrite an existing release or use writable/untrusted artifact directories.
-The manifest lists exactly the binary, UI and Personal Worker files relative to
-the release root. Set the independently reviewed manifest SHA-256, not a digest
-calculated from an untrusted download alone.
+Use the [current immutable Gateway RC2 download instructions](RELEASE_ENGINEERING.md#current-immutable-artifacts).
+The approved RC2 archive is available as Git-tracked files, not a GitHub Release.
+Verify the outer manifest and archive before extraction, extract only the
+reviewed payload into a new owner-controlled version directory, and verify its
+inner manifest. Do not overwrite an existing release or use writable/untrusted
+artifact directories. Use the reviewed installer at source commit
+`e1ac13a2b039eeb15bc3010adc4111d3a91d8de0` from a separate checkout.
+`MCP_WORKER_RELEASE_SHA256` is the **inner** manifest digest, not the outer
+distribution manifest or archive digest.
 
 ```sh
 MCP_WORKER_RELEASE_DIR=/absolute/path/releases/4.1.0-rc.2 \
-MCP_WORKER_RELEASE_SHA256=<reviewed-manifest-sha256> \
+MCP_WORKER_RELEASE_SHA256=8cc7ec34f4e945cf9e4adb49b8b4ed4efad0012901e040e58ffa4eb7de2b474c \
 MCP_WORKER_PUBLIC_URL=https://mcp.example.com \
-MCP_WORKER_TRUSTED_PROXY_IP=<verified-immediate-peer-ip> \
+MCP_WORKER_TRUSTED_PROXY_IP="REPLACE_WITH_VERIFIED_IMMEDIATE_PEER_IP" \
 sh quick-setup.sh --init
 ```
 
-Configure and verify the external TLS proxy independently. The backend is bound
+Replace the example public URL, release path and proxy IP with reviewed values
+before running initialization. Configure and verify the external TLS proxy independently. The backend is bound
 to loopback only. Explicit loopback development may use http://127.0.0.1:3333
 without proxy settings or Personal distribution pins. The host CA path defaults
 to /etc/ssl/certs/ca-certificates.crt; set MCP_WORKER_CA_FILE at initialization
@@ -61,7 +63,7 @@ stop the existing Gateway, then select a new immutable artifact directory:
 ```sh
 sh quick-setup.sh --down
 MCP_WORKER_RELEASE_DIR=/absolute/path/releases/NEW_VERSION \
-MCP_WORKER_RELEASE_SHA256=<reviewed-new-manifest-sha256> \
+MCP_WORKER_RELEASE_SHA256="REPLACE_WITH_REVIEWED_NEW_INNER_MANIFEST_SHA256" \
 sh quick-setup.sh --update
 ```
 
@@ -83,5 +85,9 @@ adopted by this named-volume installer. Preserve their exact data mount, environ
 proxy and rollback container in a separately approved cutover.
 
 Personal distribution requires authenticated HTTPS and both reviewed bundle pins.
-Those pins remain unchanged across artifact updates; any bundle change needs
-separate review. Public signed distribution remains fail-closed.
+RC2 retains the Personal Worker 2.4.3 bundle. Those pins remain unchanged;
+any bundle change needs separate review. The separate owner-managed Worker 2.4.5
+Linux/Windows amd64 downloads are not a Personal bundle or canonical signed
+release. See [immutable artifacts](RELEASE_ENGINEERING.md#current-immutable-artifacts)
+for verification and the owner-managed maintenance boundary.
+Public signed distribution remains fail-closed (HTTP 503).

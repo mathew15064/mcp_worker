@@ -19,7 +19,8 @@ Build the optimized Rust binary and React assets locally, and retain the
 reviewed Personal Worker bundle. For RC2, reuse the already qualified artifacts:
 mcp-worker, ui/ and worker-personal/ (unchanged pinned 2.4.3 bundle). Do not include
 source, private environment, credentials, SQLite, or recovery keys. Owner-managed
-2.4.4 Worker executables are separate artifacts, not canonical signed distribution.
+2.4.4 Worker executables in the RC2 release directory and the subsequent 2.4.5
+artifacts are separate, not canonical signed distribution.
 
 Create a private staging directory containing only those application files.
 Normalize directory permissions to 0755, binary mode to 0555, and readable
@@ -46,6 +47,106 @@ Test installer lifecycle and preservation of the existing synthetic volume.
 Retain prior image evidence; the root Dockerfile is legacy packaging, not a
 requirement for this workflow. The existing offline Trivy/CycloneDX image scan
 does not scan mounted application artifacts; do not claim a new scan was run.
+
+## Current immutable artifacts
+
+The accepted Personal Self-hosted candidate is Gateway 4.1.0-rc.2 with the
+unchanged Personal Worker 2.4.3 bundle; Worker 2.4.5 is a separate owner-managed
+Linux/Windows amd64 artifact set. The older RC2 release directory also contains
+owner-managed Worker 2.4.4 binaries for historical recovery.
+
+| Distribution | Immutable artifact commit | Outer SHA256SUMS digest |
+| --- | --- | --- |
+| [Gateway RC2](https://github.com/mathew15064/mcp_worker/tree/b2c5add5fbf3afc9596464ad26f23fb76503b203/artifacts/4.1.0-rc.2) | `b2c5add5fbf3afc9596464ad26f23fb76503b203` | `7fb960dd61a18c0bfcfa4add726006b83516a739793b3790fdb86cf81649ebaf` |
+| [Worker 2.4.5](https://github.com/mathew15064/mcp_worker/tree/618a54ed313a816314181e79cdb249a240939406/artifacts/worker-2.4.5) | `618a54ed313a816314181e79cdb249a240939406` | `66287a191d4524724409450df11e7836e711c267ac15570225a36af1f0d056fa` |
+
+Gateway source is correlated with commit
+`bac44c00952f63881434d43af338458a3cd5904d` by the qualified runtime fingerprint,
+not an embedded Git SHA or signed reproducible-build attestation. The reviewed
+installer source is `e1ac13a2b039eeb15bc3010adc4111d3a91d8de0`.
+Worker 2.4.5 was built once with embedded source commit
+`3ee78b4c254a767911bd81e30a663146192a599e`.
+
+### Download and verify Gateway RC2
+
+Independently authenticate the reviewed pins above before downloading; a
+checksum obtained solely from the download is not a trust root. Use a new
+private download directory and a separate new release directory. On Linux,
+with curl, GNU coreutils and tar:
+
+```sh
+set -eu
+umask 077
+base=https://raw.githubusercontent.com/mathew15064/mcp_worker/b2c5add5fbf3afc9596464ad26f23fb76503b203/artifacts/4.1.0-rc.2
+download_dir=$(mktemp -d)
+cd "$download_dir"
+for file in SHA256SUMS gateway-linux-amd64.tar.gz RELEASE_METADATA.json RELEASE_NOTES.md LICENSE THIRD_PARTY_NOTICES.tar.gz; do
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output "$file" "$base/$file"
+done
+printf '%s  %s\n' 7fb960dd61a18c0bfcfa4add726006b83516a739793b3790fdb86cf81649ebaf SHA256SUMS | sha256sum --strict -c -
+printf '%s  %s\n' b13c74536e7d8d47f245943f2e7064f503d508095e45ed40ee2b1671492e411f gateway-linux-amd64.tar.gz | sha256sum --strict -c -
+sha256sum --strict -c --ignore-missing SHA256SUMS
+
+# Inspect archive paths and types before extracting the verified archive.
+tar -tvzf gateway-linux-amd64.tar.gz
+# Choose a new owner-controlled absolute path with traversable parent directories.
+release_dir=/absolute/path/releases/4.1.0-rc.2
+mkdir -m 0755 "$release_dir"
+tar --extract --gzip --file gateway-linux-amd64.tar.gz --directory "$release_dir" --no-same-owner --same-permissions
+chmod 0755 "$release_dir"
+cd "$release_dir"
+printf '%s  %s\n' 8cc7ec34f4e945cf9e4adb49b8b4ed4efad0012901e040e58ffa4eb7de2b474c SHA256SUMS | sha256sum --strict -c -
+sha256sum --strict -c SHA256SUMS
+```
+
+The outer manifest also lists the two separate historical 2.4.4 binaries,
+which this Gateway-only download intentionally omits. The inner manifest
+covers all 21 payload files; the installer additionally validates the exact
+inventory and non-root runtime access. Pass the **inner** manifest digest
+`8cc7ec34f4e945cf9e4adb49b8b4ed4efad0012901e040e58ffa4eb7de2b474c`
+to Quick Setup as `MCP_WORKER_RELEASE_SHA256`, never the outer digest.
+Keep the license and notices with the downloaded release, outside the
+installer payload directory. See [Quickstart](QUICKSTART.md) for installation
+and migration boundaries. The immutable RC2 notes describe publication-time
+state; the current deployment disposition is in [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md).
+
+### Download and verify owner-managed Worker 2.4.5
+
+Download SHA256SUMS, metadata, notes, LICENSE, THIRD_PARTY_NOTICES.tar.gz
+and the target binary from the pinned Worker artifact directory above (not a
+mutable branch URL). The raw base is
+`https://raw.githubusercontent.com/mathew15064/mcp_worker/618a54ed313a816314181e79cdb249a240939406/artifacts/worker-2.4.5/`.
+Verify the independently approved outer manifest digest before checking every
+downloaded file. The expected target digests are:
+
+| Target binary | SHA-256 |
+| --- | --- |
+| `owner-managed-2.4.5-worker_mcp-linux-amd64` | `626f1be14bbadb3bdf1a97031cffe3ebcfeac46e7e9cd568f524290ee1c0e3ba` |
+| `owner-managed-2.4.5-worker_mcp-windows-amd64.exe` | `d003057862523057d207bcff04739436011fa4590c566f9c5c2a91a6c2bb45b6` |
+
+For example, to verify the full distribution on Linux (download only;
+no installation or execution):
+
+```sh
+set -eu
+umask 077
+base=https://raw.githubusercontent.com/mathew15064/mcp_worker/618a54ed313a816314181e79cdb249a240939406/artifacts/worker-2.4.5
+download_dir=$(mktemp -d)
+cd "$download_dir"
+for file in SHA256SUMS RELEASE_METADATA.json RELEASE_NOTES.md LICENSE THIRD_PARTY_NOTICES.tar.gz owner-managed-2.4.5-worker_mcp-linux-amd64 owner-managed-2.4.5-worker_mcp-windows-amd64.exe; do
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --output "$file" "$base/$file"
+done
+printf '%s  %s\n' 66287a191d4524724409450df11e7836e711c267ac15570225a36af1f0d056fa SHA256SUMS | sha256sum --strict -c -
+sha256sum --strict -c SHA256SUMS
+```
+For a single-platform download, verify each downloaded file against its
+manifest entry and explicitly verify the chosen binary digest. On Windows,
+use `Get-FileHash -Algorithm SHA256 -LiteralPath <file>` and compare the full
+digest before execution. Keep existing signed trust files and Personal bundle
+pins unchanged; do not use an unsigned owner-managed binary with the canonical
+signed updater or silently replace the Personal bundle. Follow the maintenance
+and rollback requirements below only for an explicitly approved target.
+No native macOS/ARM 2.4.5 artifact is provided.
 
 ## Reusable owner-managed rollout and rollback
 
@@ -87,4 +188,4 @@ backup/Gateway RAM and disk guards unchanged. Local recovery is not off-host rec
 
 ## Release boundary
 
-A passing local build is a **source candidate**, not a deployment or publication approval. RC1 has actual HTTPS/ChatGPT OAuth evidence for the reviewed owner deployment; off-host recovery, full redistribution notices, signing and native installer acceptance remain separate gates. Stable requires an exact candidate qualification after any version/source change. See [current release evidence](DEVELOPMENT_PLAN.md). Until independent release-signing approval, `/worker/install*` and `/worker/dist/*` remain HTTP 503. A new immutable tag/digest requires explicit release authorization; do not rewrite `v2.0.0-rc.2`.
+A passing local build is a **source candidate**, not a deployment or publication approval. RC1 has historical actual HTTPS/ChatGPT OAuth evidence and RC2 is the current reviewed owner deployment; off-host recovery, full redistribution notices, signing and native installer acceptance remain separate gates. Stable requires an exact candidate qualification after any version/source change. See [current release evidence](DEVELOPMENT_PLAN.md). Until independent release-signing approval, `/worker/install*` and `/worker/dist/*` remain HTTP 503. A new immutable tag/digest requires explicit release authorization; do not rewrite `v2.0.0-rc.2`.

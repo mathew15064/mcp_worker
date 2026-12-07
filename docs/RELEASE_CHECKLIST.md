@@ -1,20 +1,27 @@
 # Rust 4.1 release readiness checklist
 
-Scope: standalone Docker application from a **clean and reviewed source commit**; actual existing-data cutover needs separate authorization. An older `v2.0.0-rc.2` image/tag remains a distinct historical build.
+Scope: SQLite-only Gateway with locally built artifacts on the pinned official
+Debian runtime and separate Go Worker artifacts from reviewed source. Existing-data
+cutover needs separate authorization. Historical image/tag releases are distinct.
 
-## Current RC1 disposition (2026-12-07)
+## Current RC2 and Worker 2.4.5 disposition (2026-12-07)
 
-RC1 is deployed and qualified for Personal Self-hosted use; Stable is HOLD.
-The [release evidence index](DEVELOPMENT_PLAN.md) records the exact source,
-artifacts, 668/668 final regression, scoped security and remaining gaps.
-The checklist below is for a new candidate, not a claim that Stable exists.
+Gateway RC2 is deployed and accepted for Personal Self-hosted use. Separate
+owner-managed Worker 2.4.5 Linux/Windows amd64 artifacts are published and accepted
+on the reachable fleet within the recorded scope. One offline target remains
+pending. Stable is HOLD; no new signed release, GitHub Release or tag exists.
+The [release evidence index](DEVELOPMENT_PLAN.md) records scoped qualification
+and limitations; [immutable artifacts](RELEASE_ENGINEERING.md#current-immutable-artifacts)
+records the exact commits and checksums. The RC2 archive still contains the pinned
+Personal Worker 2.4.3 bundle. The checklist below is for a new candidate, not a
+claim that Stable exists or all gates have passed.
 
 - [ ] Verify independent off-host encrypted backup, separate recovery key
   custody and isolated restore before Stable.
 - [ ] Prepare the Stable version only after the recovery gate; synchronize
   Cargo.toml/Cargo.lock and the runtime-version assertion without changing
   Worker version or execution behavior.
-- [ ] Qualify the exact Stable binary/image: locked regression, strict Clippy,
+- [ ] Qualify the exact Stable artifact and pinned runtime: locked regression, strict Clippy,
   runtime identity, full catalog, isolated smoke and focused HTTPS/Go checks.
   Recheck dependency scan freshness; reuse unchanged UI/Go artifacts by hash.
 - [ ] Obtain separate release and deployment approval.
@@ -23,11 +30,11 @@ The checklist below is for a new candidate, not a claim that Stable exists.
 
 - [ ] Source tree clean, Cargo.lock, web/package-lock.json and worker-go/go.sum match reviewed manifests, one SQLite runtime adapter and no MySQL library/image/importer; record the exact Git SHA.
 - [ ] Locked Rust regression, strict Clippy, React typecheck/build/lint, Go tests and cross-builds, and no unexpected skips; verify the fifteen unchanged legacy schemas and the full sixteen-tool catalog.
-- [ ] Build a fresh local single-app Docker image and verify its commit/tree labels, non-root runtime and private SQLite volume and Rust runtime.
-- [ ] Run isolated fresh `./setup.sh --init` with three generated secrets, Admin login, User/OAuth PKCE, Worker registration, WSS, audited tool calls, restart persistence and permission guards.
+- [ ] Build application artifacts once from the reviewed source; record immutable source/artifact identities, outer and inner manifests, pinned runtime digest, non-root access and private SQLite volume. Verify provenance limitations and published bytes; no custom application image is required.
+- [ ] Run isolated fresh `sh quick-setup.sh --init` with independently reviewed manifest pin, Admin login, User/OAuth PKCE, Worker registration, WSS, audited tool calls, restart persistence and permission guards. Verify update/rollback against synthetic data; do not initialize an existing volume.
 - [ ] Confirm unauthenticated MCP requests are rejected, retired Dev/Hosted routes return 404 and public signed Worker distribution returns HTTP 503. Verify authenticated pinned Personal distribution. Do **not** disable the gate to claim a release pass.
 - [ ] Run available Go test/race/vet and native signed installer negative/rollback tests. Record unavailable native OS/browser tests as NOT_TESTED.
-- [ ] Scan the single image and generated Worker binaries for dependencies, licenses and vulnerabilities; document the scanner DB recency and third-party notices.
+- [ ] Scan the pinned runtime and application/Worker artifacts for dependencies, licenses and vulnerabilities; document scanner DB recency, notice coverage and SBOM limitations. An image-only scan does not cover mounted binaries.
 - [ ] For external client use: separately certify HTTPS reverse proxy, OAuth discovery/consent/PKCE, WSS transport, cookie security and exact public origin.
 - [ ] For stable Worker distribution: separately approve production signing material and target-platform native installer acceptance.
 - [ ] If real users/data will be retained, obtain separately approved backup/restore and rollback proof; no backup/restore gate is required to **reset a disposable development database**.
