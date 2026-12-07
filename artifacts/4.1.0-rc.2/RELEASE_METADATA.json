@@ -1,0 +1,47 @@
+{
+  "status": "PUBLIC_GIT_TRACKED_RC_CANDIDATE",
+  "gateway_version": "4.1.0-rc.2",
+  "binary_source_commit_correlated": "bac44c00952f63881434d43af338458a3cd5904d",
+  "binary_provenance": "built before source commit; qualified source fingerprint matched; not a signed reproducible build",
+  "gateway_source_fingerprint": "fdff98183ffe151f41932bca3d8f872d46fee8d5b9d1ca22ebf6c3498876fc03",
+  "runtime": "docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+  "architecture": "linux/amd64",
+  "runtime_user": "1000:1000",
+  "host_ca_required": true,
+  "gateway_binary_sha256": "4f1e8b786a7bdacebc2370e0407d53259663cb77baae769c2049ca9437d1ec26",
+  "gateway_archive_sha256": "b13c74536e7d8d47f245943f2e7064f503d508095e45ed40ee2b1671492e411f",
+  "gateway_archive_bytes": 37197430,
+  "gateway_inner_manifest_sha256": "8cc7ec34f4e945cf9e4adb49b8b4ed4efad0012901e040e58ffa4eb7de2b474c",
+  "gateway_payload_files": 21,
+  "personal_bundle": {
+    "version": "2.4.3",
+    "commit": "5fabbfda331449ddab8be4f1dedbb74f40fa339b",
+    "manifest_sha256": "174f096f7f370094ef702cdbb13ebb496dda461a92158f6e52936dfcab82b93e",
+    "unchanged": true
+  },
+  "owner_managed_worker": {
+    "version": "2.4.4",
+    "canonical_signed_release": false,
+    "embedded_commit": "unknown",
+    "assets": {
+      "owner-managed-2.4.4-worker_mcp-linux-amd64": "e6b8d37604edb3bad7459f0d432bf106caeb4a399b4262f428f14f4b80839c9e",
+      "owner-managed-2.4.4-worker_mcp-windows-amd64.exe": "aadfbadb7e24b9705af89c77007eca95d3405944c26b1098459b3187f9094cd8"
+    }
+  },
+  "installer_status": "committed and pushed to existing dev branch",
+  "installer_patch_sha256": "b1b162fcece8cdae32f18cdb5d57c976d6acf08cfca1472767d3f59f60c4e8cb",
+  "qualification_evidence": {
+    "official_runtime_manifest_sha256": "4a8544d5040a0d4f68e1eba77ca2d20a4a9e599d97dbeb76267f106abbccf6a4",
+    "installer_manifest_sha256": "f3913ea67af26377180f7437ea467da07a0b2e9346031de65aa9d80e064c8281"
+  },
+  "publication_scope": "owner authorized public RC candidate; not Stable or canonical signed Worker distribution",
+  "extraction_verification": "21/21 payload hashes; fresh install, readycheck, healthcheck and SQLite integrity passed after setting extracted release root to mode 0755",
+  "installer_source_commit": "e1ac13a2b039eeb15bc3010adc4111d3a91d8de0",
+  "distribution": "ordinary Git-tracked files; no GitHub Release or signed distribution",
+  "redistribution_notices": {
+    "project_license": "LICENSE",
+    "third_party_notice_archive": "THIRD_PARTY_NOTICES.tar.gz",
+    "scope": "Conservative Rust lock inventory with Linux normal graph; Rust stdlib; nonoptional web production lock packages; Go exact binary modules and toolchain notices. Not a full linked-component SBOM or independent legal certification. One web package license obtained from upstream default branch because exact package tarball omits it. Four target-only Rust packages without retrieved license texts are absent from Linux normal graph.",
+    "sha256": "a84066d8365ae4d0852eecf7132c419ef680947c793626957edc6bf43641579d"
+  }
+}
