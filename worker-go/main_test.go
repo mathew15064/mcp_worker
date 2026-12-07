@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -326,6 +327,9 @@ func TestHandshakeAuthRejectionStopsPreviouslyManagedWorkloads(t *testing.T) {
 		payload string
 		stop    bool
 	}{
+		{"disabled-worker", 403, `{"code":"WORKER_DISABLED"}`, false},
+		{"unknown-forbidden", 403, `{"code":"FORBIDDEN"}`, true},
+		{"disabled-code-with-401", 401, `{"code":"WORKER_DISABLED"}`, true},
 		{"disabled-owner", 403, `{"code":"WORKER_OWNER_DISABLED"}`, true},
 		{"invalid-identity", 401, `{"code":"WORKER_AUTH_INVALID"}`, true},
 		{"owner-status-unavailable", 503, `{"code":"WORKER_OWNER_UNAVAILABLE"}`, true},
@@ -382,7 +386,16 @@ func TestHandshakeAuthRejectionStopsPreviouslyManagedWorkloads(t *testing.T) {
 				t.Fatal(err)
 			}
 			stopped, connectErr := agent.connectOnce()
-			if tc.stop {
+			if tc.name == "disabled-worker" {
+				if stopped || connectErr == nil || agent.shutting.Load() {
+					t.Fatalf("temporary disable must preserve reconnect: stopped=%v err=%v", stopped, connectErr)
+				}
+				select {
+				case <-record.done:
+				case <-time.After(2 * time.Second):
+					t.Fatal("temporary disable left managed process running")
+				}
+			} else if tc.stop {
 				if !stopped || connectErr != nil || !agent.shutting.Load() {
 					t.Fatalf("auth rejection must stop workloads without reconnect: stopped=%v err=%v", stopped, connectErr)
 				}
@@ -676,5 +689,241 @@ func TestPlatformMemorySnapshotIsSane(t *testing.T) {
 	used := snapshot.usedPercent()
 	if used < 0 || used > 100 {
 		t.Fatalf("invalid used percent: %f", used)
+	}
+}
+
+func TestLiveWebSocketWorkerDisableEnableReconnect(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix PTY and process-group fixture; Windows requires native QA")
+	}
+	root := t.TempDir()
+	t.Setenv("MCP_WORKER_WORKER_HOME", filepath.Join(root, "worker-home"))
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("MCP_WORKER_WORKER_DISABLE_SYSTEMD_SCOPES", "1")
+	privatePEM, publicPEM, err := generateIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicKey := parsePublicKeyForTest(t, publicPEM)
+	const workerID = "11111111-2222-4333-8444-555555555555"
+	marker := filepath.Join(root, "marker.txt")
+	if err := os.WriteFile(marker, []byte("same-root"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var phase atomic.Int32
+	disable := make(chan struct{})
+	remove := make(chan struct{})
+	rejected := make(chan struct{}, 8)
+	nonces := make(chan string, 16)
+	reconnected := make(chan map[string]any, 4)
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nonce := r.Header.Get("x-br-worker-nonce")
+		canonical := workerID + "\n" + r.Header.Get("x-br-worker-timestamp") + "\n" + nonce + "\n" + connectPath
+		signature, err := base64.StdEncoding.DecodeString(r.Header.Get("x-br-worker-signature"))
+		if r.URL.Path != connectPath || r.Header.Get("x-br-worker-id") != workerID || err != nil ||
+			!ed25519.Verify(publicKey, []byte(canonical), signature) {
+			http.Error(w, "invalid signature", 401)
+			return
+		}
+		nonces <- nonce
+		currentPhase := phase.Load()
+		if currentPhase == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "WORKER_DISABLED"})
+			rejected <- struct{}{}
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(12 * time.Second))
+		_ = conn.WriteJSON(map[string]any{"type": "connected", "worker_id": workerID})
+		_ = conn.WriteJSON(map[string]any{"type": "heartbeat_ack", "server_time": time.Now().UTC().Format(time.RFC3339Nano)})
+		if currentPhase == 0 {
+			_ = conn.WriteJSON(map[string]any{"type": "job", "job_id": "old-job", "operation": "workspace.exec", "timeout_ms": 30000,
+				"payload": map[string]any{"command": testLongCommand(), "cwd": root, "timeout_ms": 30000}})
+			_ = conn.WriteJSON(map[string]any{"type": "stream_open", "stream_id": "old-stream", "operation": "shell.attach",
+				"payload": map[string]any{"session_key": "lifecycle-shell"}})
+			select {
+			case <-disable:
+			case <-time.After(8 * time.Second):
+				return
+			}
+			phase.Store(1)
+			// Queue another open just before revocation: cancellation must not
+			// allow a late PTY to survive into the next connection.
+			_ = conn.WriteJSON(map[string]any{"type": "stream_open", "stream_id": "late-stream", "operation": "shell.attach",
+				"payload": map[string]any{"session_key": "late-shell"}})
+			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4003, "worker-disabled"), time.Now().Add(time.Second))
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "job", "job_id": "new-file", "operation": "artifact.collect", "timeout_ms": 5000,
+			"payload": map[string]any{"path": marker}})
+		_ = conn.WriteJSON(map[string]any{"type": "job", "job_id": "new-job", "operation": "workspace.exec", "timeout_ms": 5000,
+			"payload": map[string]any{"command": testEchoCommand("reconnected"), "cwd": root}})
+		_ = conn.WriteJSON(map[string]any{"type": "stream_open", "stream_id": "new-stream", "operation": "shell.attach",
+			"payload": map[string]any{"session_key": "lifecycle-shell"}})
+		for count := 0; count < 3; {
+			var message map[string]any
+			if err := conn.ReadJSON(&message); err != nil {
+				return
+			}
+			if message["type"] == "result" || message["type"] == "stream_state" {
+				reconnected <- message
+				count++
+			}
+		}
+		select {
+		case <-remove:
+		case <-time.After(8 * time.Second):
+			return
+		}
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4004, "worker-removed"), time.Now().Add(time.Second))
+	}))
+	defer server.Close()
+	cfg := Config{ServerURL: server.URL, WorkerName: "Lifecycle Fixture", ProfileName: "Fixture",
+		AllowedRoots: []string{root}, AllowShell: true, AllowInsecureHTTP: true, MaxJobMS: defaultMaxJobMS}
+	state := State{PrivateKey: privatePEM, PublicKey: publicPEM, WorkerID: workerID, Name: cfg.WorkerName, ServerURL: server.URL}
+	if err := writeJSONAtomic(configPath(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSONAtomic(statePath(), &state); err != nil {
+		t.Fatal(err)
+	}
+	agent, err := newAgent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.shutdown()
+	started, err := agent.startManagedProcess(map[string]any{"cwd": root, "command": testLongCommand()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := agent.getProcess(started.(map[string]any)["process_id"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDone := make(chan error, 1)
+	go func() { runDone <- agent.run() }()
+	var oldShell *shellSession
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		agent.shellMu.Lock()
+		oldShell = agent.shells["lifecycle-shell"]
+		agent.shellMu.Unlock()
+		agent.commandMu.Lock()
+		commands := len(agent.commands)
+		agent.commandMu.Unlock()
+		if oldShell != nil && commands == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fixture did not start the initial PTY and job")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(disable)
+	// Observe more than one rejected handshake. A systemd restart is not involved.
+	for i := 0; i < 2; i++ {
+		select {
+		case <-rejected:
+		case err := <-runDone:
+			t.Fatalf("agent exited while disabled: %v", err)
+		case <-time.After(8 * time.Second):
+			t.Fatal("no disabled handshake retry")
+		}
+	}
+	if agent.shutting.Load() || agent.jobCount.Load() != 0 {
+		t.Fatal("temporary disable must drain jobs without shutting down")
+	}
+	select {
+	case <-record.done:
+	default:
+		t.Fatal("managed process survived disable")
+	}
+	select {
+	case <-oldShell.done:
+	default:
+		t.Fatal("PTY survived disable")
+	}
+	agent.shellMu.Lock()
+	shellCount := len(agent.shells)
+	agent.shellMu.Unlock()
+	if shellCount != 0 {
+		t.Fatalf("old or late shell survived disable: %d", shellCount)
+	}
+	agent.commandMu.Lock()
+	commandCount := len(agent.commands)
+	agent.commandMu.Unlock()
+	if commandCount != 0 {
+		t.Fatal("workspace command survived disable")
+	}
+	if _, err := os.Stat(connectionReceiptPath()); !os.IsNotExist(err) {
+		t.Fatalf("disabled Worker retained connection receipt: %v", err)
+	}
+	phase.Store(2)
+	results := map[string]bool{}
+	for len(results) < 3 {
+		select {
+		case message := <-reconnected:
+			if message["type"] == "stream_state" && message["stream_id"] == "new-stream" && message["state"] == "CONNECTED" {
+				results["shell"] = true
+				continue
+			}
+			payload, _ := message["result"].(map[string]any)
+			if message["ok"] != true {
+				t.Fatalf("job after enable failed: %#v", message)
+			}
+			switch message["job_id"] {
+			case "new-file":
+				results["file"] = payload["text"] == "same-root"
+				if !results["file"] {
+					t.Fatalf("anchored root was not reusable: %#v", payload)
+				}
+			case "new-job":
+				results["job"] = payload["stdout"] == "reconnected"
+				if !results["job"] {
+					t.Fatalf("new job failed: %#v", payload)
+				}
+			}
+		case err := <-runDone:
+			t.Fatalf("agent exited before reconnect: %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("enable did not restore jobs and PTY")
+		}
+	}
+	agent.shellMu.Lock()
+	newShell := agent.shells["lifecycle-shell"]
+	agent.shellMu.Unlock()
+	if newShell == nil || newShell == oldShell {
+		t.Fatal("new connection reused revoked shell")
+	}
+	var receipt connectionReceipt
+	if ok, err := readJSON(connectionReceiptPath(), &receipt); err != nil || !ok || receipt.WorkerID != workerID || receipt.PID != os.Getpid() {
+		t.Fatalf("missing authenticated receipt for same PID and identity: %v", err)
+	}
+	seen := map[string]bool{}
+	for len(nonces) > 0 {
+		nonce := <-nonces
+		if nonce == "" || seen[nonce] {
+			t.Fatal("reconnect reused a signed nonce")
+		}
+		seen[nonce] = true
+	}
+	if len(seen) < 4 {
+		t.Fatalf("expected initial, disabled retries and enabled signed handshakes: %d", len(seen))
+	}
+	close(remove)
+	select {
+	case err := <-runDone:
+		if err != nil || !agent.shutting.Load() {
+			t.Fatalf("permanent removal must stop the agent: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("permanent removal did not stop the agent")
 	}
 }

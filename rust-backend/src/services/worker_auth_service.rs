@@ -35,6 +35,8 @@ pub enum WorkerAuthError {
     InvalidPublicKey,
     InvalidSignature,
     DisabledOwner,
+    IdentityChanged,
+    CapabilityRevoked,
     Database(sqlx::Error),
 }
 
@@ -114,10 +116,6 @@ impl WorkerAuthService {
         let (worker, owner_status) = worker_repository::find_connect_identity(connection, request.worker_id)
             .await?.ok_or(WorkerAuthError::UnknownWorker)?;
 
-        if !worker.enabled {
-            return Err(WorkerAuthError::DisabledWorker);
-        }
-
         let public_key = decode_public_key(&worker.public_key)?;
         let signature = STANDARD.decode(request.signature)
             .map_err(|_| WorkerAuthError::InvalidSignature)?;
@@ -132,6 +130,10 @@ impl WorkerAuthService {
 
         if worker.owner_user_id.is_some() && owner_status.as_deref() != Some("active") {
             return Err(WorkerAuthError::DisabledOwner);
+        }
+
+        if !worker.enabled {
+            return Err(WorkerAuthError::DisabledWorker);
         }
 
         let expiry = monotonic_now + NONCE_RETENTION;
@@ -160,19 +162,21 @@ pub(crate) async fn revalidate_authenticated(
     let (worker, owner_status) = worker_repository::find_connect_identity(connection, proof.worker_id())
         .await?.ok_or(WorkerAuthError::UnknownWorker)?;
 
-    if !worker.enabled {
-        return Err(WorkerAuthError::DisabledWorker);
+    if worker.owner_user_id != proof.owner_user_id || worker.public_key != proof.public_key {
+        return Err(WorkerAuthError::IdentityChanged);
+    }
+
+    let current_capabilities = worker_protocol::normalize_capabilities(&worker.capabilities);
+    if proof.capabilities.iter().any(|grant| !current_capabilities.contains(grant)) {
+        return Err(WorkerAuthError::CapabilityRevoked);
     }
 
     if worker.owner_user_id.is_some() && owner_status.as_deref() != Some("active") {
         return Err(WorkerAuthError::DisabledOwner);
     }
 
-    let current_capabilities = worker_protocol::normalize_capabilities(&worker.capabilities);
-    if worker.owner_user_id != proof.owner_user_id || worker.public_key != proof.public_key
-        || proof.capabilities.iter().any(|grant| !current_capabilities.contains(grant))
-    {
-        return Err(WorkerAuthError::InvalidSignature);
+    if !worker.enabled {
+        return Err(WorkerAuthError::DisabledWorker);
     }
 
     Ok(())

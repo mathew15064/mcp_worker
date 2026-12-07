@@ -558,10 +558,6 @@ fn heartbeat_expired(connection: &Connection, now: Instant) -> bool {
 
 fn verify_identity(connection: &Connection, worker: &WorkerRecord, owner_status: Option<&str>) -> Result<(), BrokerError> {
 
-    if !worker.enabled {
-        return Err(BrokerError::WorkerDisabled);
-    }
-
     if worker.id != connection.handle.worker_id()
         || worker.owner_user_id != connection.owner_user_id
         || worker.public_key != connection.public_key
@@ -576,6 +572,10 @@ fn verify_identity(connection: &Connection, worker: &WorkerRecord, owner_status:
 
     if worker.owner_user_id.is_some() && owner_status != Some("active") {
         return Err(BrokerError::OwnerDisabled);
+    }
+
+    if !worker.enabled {
+        return Err(BrokerError::WorkerDisabled);
     }
 
     Ok(())

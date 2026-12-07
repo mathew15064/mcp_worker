@@ -31,6 +31,7 @@ type stoppedWorkloads struct {
 	WorkspaceCommands int `json:"workspace_commands"`
 	ManagedProcesses  int `json:"managed_processes"`
 	ShellSessions     int `json:"shell_sessions"`
+	terminationFailed bool
 }
 
 func resourceGuardBlocksOperation(operation string) bool {
@@ -116,7 +117,9 @@ func (a *Agent) stopWorkerOwnedWorkloads() stoppedWorkloads {
 	a.commandMu.Unlock()
 	for _, cmd := range commands {
 		if cmd != nil && cmd.Process != nil {
-			_ = platformTerminateWorkload(cmd, true)
+			if err := platformTerminateWorkload(cmd, true); err != nil {
+				stopped.terminationFailed = true
+			}
 			stopped.WorkspaceCommands++
 		}
 	}
@@ -133,7 +136,9 @@ func (a *Agent) stopWorkerOwnedWorkloads() stoppedWorkloads {
 		pid := record.pid
 		record.mu.RUnlock()
 		if running && pid > 1 {
-			_ = platformTerminateWorkload(record.cmd, true)
+			if err := platformTerminateWorkload(record.cmd, true); err != nil {
+				stopped.terminationFailed = true
+			}
 			stopped.ManagedProcesses++
 		}
 	}

@@ -111,7 +111,18 @@ async fn disabled_missing_owner_and_disabled_worker_fail_closed() {
     assert!(matches!(service.authenticate_connect(&mut connection,&request,fixture.now_ms(),now).await,Err(WorkerAuthError::DisabledOwner)));
 
     sqlx::query("UPDATE workers SET enabled=0")
-        .execute(&mut connection).await.expect("disable worker");
+        .execute(&mut connection).await.expect("disable worker with missing owner");
+    assert!(matches!(service.authenticate_connect(&mut connection,&request,fixture.now_ms(),now).await,Err(WorkerAuthError::DisabledOwner)));
+
+    sqlx::query("UPDATE workers SET owner_user_id='owner-a'")
+        .execute(&mut connection).await.expect("restore disabled owner");
+    assert!(matches!(service.authenticate_connect(&mut connection,&request,fixture.now_ms(),now).await,Err(WorkerAuthError::DisabledOwner)));
+
+    sqlx::query("UPDATE users SET status='active' WHERE id='owner-a'")
+        .execute(&mut connection).await.expect("restore owner");
+    let mut invalid_request = fixture.request();
+    invalid_request.nonce = "tampered-nonce-123456";
+    assert!(matches!(service.authenticate_connect(&mut connection,&invalid_request,fixture.now_ms(),now).await,Err(WorkerAuthError::InvalidSignature)));
     assert!(matches!(service.authenticate_connect(&mut connection,&request,fixture.now_ms(),now).await,Err(WorkerAuthError::DisabledWorker)));
 
     sqlx::query("UPDATE workers SET enabled=1, owner_user_id=NULL")
@@ -587,6 +598,9 @@ async fn actual_authoritative_close_codes_match_worker_contract() {
         ("UPDATE workers SET enabled=0",4003,"worker-disabled"),
         ("UPDATE workers SET capabilities_json='[]'",4003,"worker-capability-revoked"),
         ("UPDATE workers SET public_key='changed-fixture-key'",4003,"worker-identity-changed"),
+        ("UPDATE workers SET enabled=0, capabilities_json='[]'",4003,"worker-capability-revoked"),
+        ("UPDATE workers SET enabled=0, public_key='changed-fixture-key'",4003,"worker-identity-changed"),
+        ("UPDATE workers SET enabled=0, owner_user_id='owner-a'",4003,"owner-disabled"),
         ("DELETE FROM workers",4004,"worker-removed"),
     ] {
         let (context,endpoint,fixture,server) = websocket_fixture().await;
@@ -594,6 +608,10 @@ async fn actual_authoritative_close_codes_match_worker_contract() {
         assert_eq!(receive_json(&mut socket).await["type"],"connected");
         let mut connection = context.database().connection().expect("fixture").lock().await;
         sqlx::query(statement).execute(&mut *connection).await.expect("change fixture");
+        if reason == "owner-disabled" {
+            sqlx::query("UPDATE users SET status='disabled' WHERE id='owner-a'")
+                .execute(&mut *connection).await.expect("disable fixture owner");
+        }
         drop(connection);
         socket.send(Message::Text(r#"{"type":"heartbeat"}"#.into())).await.expect("heartbeat");
         expect_close(&mut socket,code,reason).await;

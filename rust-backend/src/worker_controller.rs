@@ -31,7 +31,7 @@ const MAX_PRESENCE_REPAIRS: usize = 1024;
 const MAX_SOCKET_TASKS: u32 = 1024;
 const SOCKET_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct SocketClose {
     code: u16,
     reason: &'static str,
@@ -1018,9 +1018,19 @@ async fn upgrade(
 
 async fn run_socket(context: Arc<WorkerEndpoint>, proof: AuthenticatedWorker, mut socket: WebSocket) {
 
-    let Some(RegisteredSocket {handle, mut stop, mut outbound, mut control, mut cleanup}) = register(&context, proof).await else {
-        let _ = tokio::time::timeout(SEND_TIMEOUT, socket.send(Message::Close(None))).await;
-        return;
+    let RegisteredSocket {handle, mut stop, mut outbound, mut control, mut cleanup} = match register(&context, proof).await {
+        Ok(registered) => registered,
+        Err(close) => {
+            // Capacity and presence-write failures retain the generic retry
+            // close. A revoked proof carries its authoritative business reason.
+            let frame = if close.code == SocketClose::NORMAL.code {
+                None
+            } else {
+                Some(CloseFrame {code:close.code,reason:close.reason.into()})
+            };
+            let _ = tokio::time::timeout(SEND_TIMEOUT, socket.send(Message::Close(frame))).await;
+            return;
+        }
     };
 
     let connected = OutboundMessage::Connected {
@@ -1379,24 +1389,25 @@ struct RegisteredSocket {
     cleanup: SocketCleanup,
 }
 
-async fn register(context: &Arc<WorkerEndpoint>, proof: AuthenticatedWorker) -> Option<RegisteredSocket> {
+async fn register(context: &Arc<WorkerEndpoint>, proof: AuthenticatedWorker) -> Result<RegisteredSocket,SocketClose> {
 
     let mut state = context.state.lock().await;
     if state.closed {
-        return None;
+        return Err(SocketClose::SHUTDOWN);
     }
+    let mut connection = context.database.connection().ok_or(SocketClose::UNAVAILABLE)?.lock().await;
+    worker_auth_service::revalidate_authenticated(&mut connection,&proof).await.map_err(close_for_registration_auth_error)?;
+
     // Keep live identities plus failed presence writes bounded even under
-    // repeated database errors. Existing identities may reconnect.
+    // repeated database errors. Existing identities may reconnect. Check
+    // authority first so saturation cannot mask a committed revocation.
     if state.live.len()+state.presence_repairs.len()>=MAX_PRESENCE_REPAIRS
         && !state.live.contains_key(proof.worker_id())
         && !state.presence_repairs.contains(proof.worker_id())
     {
-        return None;
+        return Err(SocketClose::NORMAL);
     }
-
-    let mut connection = context.database.connection()?.lock().await;
-    worker_auth_service::revalidate_authenticated(&mut connection,&proof).await.ok()?;
-    let registration = state.broker.register(proof,Instant::now()).ok()?;
+    let registration = state.broker.register(proof,Instant::now()).map_err(|_| SocketClose::NORMAL)?;
     let handle = registration.current;
     let cleanup = SocketCleanup {context:context.clone(),handle:Some(handle.clone())};
 
@@ -1407,7 +1418,7 @@ async fn register(context: &Arc<WorkerEndpoint>, proof: AuthenticatedWorker) -> 
     state.presence_repairs.insert(handle.worker_id().to_owned());
     let updated = worker_repository::update_worker_presence(&mut connection,handle.worker_id(),true,&wall_time()).await;
     if !matches!(updated,Ok(1)) {
-        return None;
+        return Err(SocketClose::NORMAL);
     }
 
     state.presence_repairs.remove(handle.worker_id());
@@ -1419,7 +1430,23 @@ async fn register(context: &Arc<WorkerEndpoint>, proof: AuthenticatedWorker) -> 
     });
     let registered = RegisteredSocket {handle,stop:receiver,outbound:queue,control:control_queue,cleanup};
 
-    Some(registered)
+    Ok(registered)
+}
+
+/// close_for_registration_auth_error
+///
+/// @description Preserve revocation semantics when authority changes after
+/// HTTP authentication but before the socket has a registered generation.
+fn close_for_registration_auth_error(error: WorkerAuthError) -> SocketClose {
+
+    match error {
+        WorkerAuthError::UnknownWorker => SocketClose::REMOVED,
+        WorkerAuthError::DisabledWorker => SocketClose::WORKER_DISABLED,
+        WorkerAuthError::DisabledOwner => SocketClose::OWNER_DISABLED,
+        WorkerAuthError::IdentityChanged => SocketClose::IDENTITY_CHANGED,
+        WorkerAuthError::CapabilityRevoked => SocketClose::CAPABILITY_REVOKED,
+        _ => SocketClose::UNAVAILABLE,
+    }
 }
 
 
@@ -2114,6 +2141,90 @@ mod tests {
         assert!(lease.handle().is_none(),"a closed transport captures no handle");
         let blocked = tokio::time::timeout(Duration::from_millis(200), context.worker_online(worker_id)).await;
         assert!(blocked.is_err(),"the lease still holds the transport lock when closed");
+    }
+
+    #[tokio::test]
+    async fn upgrade_registration_race_sends_authoritative_close_before_connected() {
+
+        use futures_util::StreamExt;
+        use tokio_tungstenite::{connect_async,tungstenite::Message as ClientMessage};
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/worker-connect.json"))
+            .expect("synthetic signature fixture");
+        let worker_id = fixture["id"].as_str().expect("worker id");
+        let timestamp = fixture["timestamp"].as_str().expect("timestamp");
+        let request = ConnectRequest {
+            worker_id,timestamp,
+            nonce:fixture["nonce"].as_str().expect("nonce"),
+            signature:fixture["signature"].as_str().expect("signature"),
+        };
+
+        for (mutation,saturated,expected_close) in [
+            ("UPDATE workers SET enabled=0",false,Some((4003,"worker-disabled"))),
+            ("UPDATE workers SET enabled=0; UPDATE users SET status='disabled'",false,Some((4003,"owner-disabled"))),
+            ("UPDATE workers SET enabled=0, public_key='changed-fixture-key'",false,Some((4003,"worker-identity-changed"))),
+            ("UPDATE workers SET enabled=0, owner_user_id=NULL",false,Some((4003,"worker-identity-changed"))),
+            ("UPDATE workers SET enabled=0, capabilities_json='[]'",false,Some((4003,"worker-capability-revoked"))),
+            ("DELETE FROM workers",false,Some((4004,"worker-removed"))),
+            ("UPDATE workers SET enabled=0",true,Some((4003,"worker-disabled"))),
+            ("",true,None),
+        ] {
+            let mut connection = SqliteConnection::connect("sqlite::memory:").await.expect("fixture database");
+            crate::database::migrations::migrate_schema(&mut connection).await.expect("migrate");
+            sqlx::query("INSERT INTO users (id,username,password_hash,role,status,principal_id,created_at,updated_at)
+                VALUES ('owner-a','fixture','synthetic','user','active','principal:user:owner-a','2026-12-04','2026-12-04')")
+                .execute(&mut connection).await.expect("synthetic owner");
+            sqlx::query("INSERT INTO workers (id,name,public_key,capabilities_json,owner_user_id,created_at,updated_at)
+                VALUES (?,'Fixture',?,'[\"workspace.exec\"]','owner-a','2026-12-04','2026-12-04')")
+                .bind(worker_id).bind(fixture["public_key"].as_str().expect("public key"))
+                .execute(&mut connection).await.expect("synthetic worker");
+            let mut auth = WorkerAuthService::default();
+            let proof = auth.authenticate_connect(&mut connection,&request,timestamp.parse().expect("timestamp"),Instant::now())
+                .await.expect("HTTP authentication succeeded");
+
+            // Force the precise gap: the signed proof already exists, but
+            // registration has not started. Exercise the real socket callback
+            // through a fixture-only upgrade route, not a production test hook.
+            if !mutation.is_empty() {
+                sqlx::raw_sql(mutation).execute(&mut connection).await.expect("change fixture authority");
+            }
+            let context = WorkerEndpoint::new(DatabaseRuntime::for_tests(connection)).await.expect("fixture");
+            if saturated {
+                let mut state = context.state.lock().await;
+                for index in 0..MAX_PRESENCE_REPAIRS {
+                    state.presence_repairs.insert(format!("fixture-repair-{index}"));
+                }
+            }
+            let pending = Arc::new(Mutex::new(Some(proof)));
+            let endpoint = context.clone();
+            let router = Router::new().route("/",get(move |websocket:WebSocketUpgrade| {
+                let endpoint = endpoint.clone();
+                let pending = pending.clone();
+                async move {
+                    let proof = pending.lock().await.take().expect("one fixture upgrade");
+                    websocket.on_upgrade(move |socket| run_socket(endpoint,proof,socket))
+                }
+            }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("fixture listener");
+            let address = listener.local_addr().expect("fixture address");
+            let server = tokio::spawn(async move {axum::serve(listener,router).await.expect("fixture server");});
+            let (mut socket,_) = connect_async(format!("ws://{address}/")).await.expect("upgrade");
+            let received = tokio::time::timeout(Duration::from_secs(3),socket.next())
+                .await.expect("close deadline").expect("close message").expect("valid frame");
+            let ClientMessage::Close(frame) = received else {
+                panic!("expected registration rejection for {mutation}, got {received:?}");
+            };
+            let actual_close = frame.as_ref().map(|frame| (u16::from(frame.code),frame.reason.as_str()));
+            assert_eq!(actual_close,expected_close,"{mutation}, saturated={saturated}");
+            let state = context.state.lock().await;
+            assert!(state.live.is_empty());
+            assert!(!state.broker.is_online(worker_id,Instant::now()));
+            let expected_repairs = if saturated {MAX_PRESENCE_REPAIRS} else {0};
+            assert_eq!(state.presence_repairs.len(),expected_repairs);
+            drop(state);
+            server.abort();
+            let _ = server.await;
+        }
     }
 
     #[tokio::test]

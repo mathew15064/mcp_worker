@@ -38,9 +38,10 @@ var (
 )
 
 const (
-	connectPath     = "/worker/v1/connect"
-	defaultMaxJobMS = 300000
-	maxPayloadBytes = 4 * 1024 * 1024
+	connectPath            = "/worker/v1/connect"
+	defaultMaxJobMS        = 300000
+	maxPayloadBytes        = 4 * 1024 * 1024
+	disabledCleanupTimeout = 10 * time.Second
 )
 
 var runtimeStartedAt = time.Now()
@@ -1114,6 +1115,7 @@ type shellSession struct {
 	buffer      []byte
 	subscribers map[string]*safeSocket
 	closed      bool
+	done        chan struct{}
 }
 
 func validateShellKey(value string) (string, error) {
@@ -1234,7 +1236,7 @@ func (a *Agent) getOrCreateShellContext(ctx context.Context, key string, cols, r
 		a.shellMu.Unlock()
 		return nil, err
 	}
-	session := &shellSession{key: key, cmd: cmd, terminal: terminal, pid: cmd.Process.Pid, shell: shellPath, cwd: cmd.Dir, subscribers: map[string]*safeSocket{}}
+	session := &shellSession{key: key, cmd: cmd, terminal: terminal, pid: cmd.Process.Pid, shell: shellPath, cwd: cmd.Dir, subscribers: map[string]*safeSocket{}, done: make(chan struct{})}
 	a.shells[key] = session
 	a.shellMu.Unlock()
 	go func() {
@@ -1252,6 +1254,7 @@ func (a *Agent) getOrCreateShellContext(ctx context.Context, key string, cols, r
 	go func() {
 		_ = cmd.Wait()
 		session.finish(a, "shell-exited")
+		close(session.done)
 	}()
 	return session, nil
 }
@@ -1443,25 +1446,27 @@ func applyCleanupPlan(plan cleanupPlan) (map[string]any, error) {
 }
 
 type Agent struct {
-	logger            io.Writer
-	processLogDir     string
-	cfg               Config
-	state             State
-	roots             []string
-	fileRoots         []anchoredRoot
-	jobCount          atomic.Int32
-	maxJob            time.Duration
-	privateKey        ed25519.PrivateKey
-	processMu         sync.RWMutex
-	processes         map[string]*managedProcess
-	commandMu         sync.Mutex
-	commands          map[int]*exec.Cmd
-	shellMu           sync.Mutex
-	shells            map[string]*shellSession
-	resourceEmergency atomic.Bool
-	shutting          atomic.Bool
-	activeMu          sync.Mutex
-	active            *websocket.Conn
+	logger             io.Writer
+	processLogDir      string
+	cfg                Config
+	state              State
+	roots              []string
+	fileRoots          []anchoredRoot
+	jobCount           atomic.Int32
+	connectionHandlers sync.WaitGroup
+	maxJob             time.Duration
+	privateKey         ed25519.PrivateKey
+	processMu          sync.RWMutex
+	processes          map[string]*managedProcess
+	commandMu          sync.Mutex
+	commands           map[int]*exec.Cmd
+	shellMu            sync.Mutex
+	shells             map[string]*shellSession
+	resourceEmergency  atomic.Bool
+	shutting           atomic.Bool
+	cleanupFailed      atomic.Bool
+	activeMu           sync.Mutex
+	active             *websocket.Conn
 }
 
 func newAgent() (*Agent, error) {
@@ -2006,7 +2011,7 @@ func (a *Agent) streamError(socket *safeSocket, streamID string, err error) {
 	_ = socket.sendJSON(map[string]any{"type": "stream_error", "stream_id": streamID, "error": map[string]any{"code": errorCode(err), "message": err.Error()}})
 }
 
-func (a *Agent) handleStreamOpen(socket *safeSocket, message map[string]any) {
+func (a *Agent) handleStreamOpen(ctx context.Context, socket *safeSocket, message map[string]any) {
 	streamID := payloadString(message, "stream_id")
 	operation := payloadString(message, "operation")
 	if streamID == "" || operation != "shell.attach" {
@@ -2021,12 +2026,16 @@ func (a *Agent) handleStreamOpen(socket *safeSocket, message map[string]any) {
 	}
 	cols := clamp(payloadInt(payload, "cols", 80), 2, 500)
 	rows := clamp(payloadInt(payload, "rows", 24), 2, 200)
-	session, err := a.getOrCreateShell(payloadString(payload, "session_key"), cols, rows)
+	session, err := a.getOrCreateShellContext(ctx, payloadString(payload, "session_key"), cols, rows)
 	if err != nil {
 		a.streamError(socket, streamID, err)
 		return
 	}
 	session.mu.Lock()
+	if ctx.Err() != nil {
+		session.mu.Unlock()
+		return
+	}
 	if session.closed {
 		session.mu.Unlock()
 		a.streamError(socket, streamID, fail("SHELL_CLOSED", "Worker shell is closed."))
@@ -2045,7 +2054,7 @@ func (a *Agent) handleStreamOpen(socket *safeSocket, message map[string]any) {
 	}
 }
 
-func (a *Agent) handleStreamInput(socket *safeSocket, message map[string]any) {
+func (a *Agent) handleStreamInput(ctx context.Context, socket *safeSocket, message map[string]any) {
 	streamID := payloadString(message, "stream_id")
 	if err := a.guardTaskStart(socket, "shell.send"); err != nil {
 		a.streamError(socket, streamID, err)
@@ -2062,6 +2071,10 @@ func (a *Agent) handleStreamInput(socket *safeSocket, message map[string]any) {
 		return
 	}
 	session.mu.Lock()
+	if ctx.Err() != nil || session.closed || session.subscribers[streamID] != socket {
+		session.mu.Unlock()
+		return
+	}
 	_, err = session.terminal.Write(data)
 	session.mu.Unlock()
 	if err != nil {
@@ -2069,7 +2082,7 @@ func (a *Agent) handleStreamInput(socket *safeSocket, message map[string]any) {
 	}
 }
 
-func (a *Agent) handleStreamResize(socket *safeSocket, message map[string]any) {
+func (a *Agent) handleStreamResize(ctx context.Context, socket *safeSocket, message map[string]any) {
 	streamID := payloadString(message, "stream_id")
 	session := a.findShellByStream(streamID)
 	if session == nil {
@@ -2078,6 +2091,10 @@ func (a *Agent) handleStreamResize(socket *safeSocket, message map[string]any) {
 	cols := clamp(payloadInt(message, "cols", 80), 2, 500)
 	rows := clamp(payloadInt(message, "rows", 24), 2, 200)
 	session.mu.Lock()
+	if ctx.Err() != nil || session.closed || session.subscribers[streamID] != socket {
+		session.mu.Unlock()
+		return
+	}
 	err := session.terminal.Resize(cols, rows)
 	session.mu.Unlock()
 	if err != nil {
@@ -2090,7 +2107,9 @@ func (a *Agent) handleStreamClose(socket *safeSocket, message map[string]any) {
 	session := a.findShellByStream(streamID)
 	if session != nil {
 		session.mu.Lock()
-		delete(session.subscribers, streamID)
+		if session.subscribers[streamID] == socket {
+			delete(session.subscribers, streamID)
+		}
 		session.mu.Unlock()
 	}
 	_ = socket.sendJSON(map[string]any{"type": "stream_closed", "stream_id": streamID, "reason": "detached"})
@@ -2103,9 +2122,12 @@ func (a *Agent) stopOnAuthoritativeClose(err error) bool {
 	if !errors.As(err, &closeErr) {
 		return false
 	}
+	if closeErr.Code == 4003 && closeErr.Text == "worker-disabled" {
+		return a.pauseDisabledWorker()
+	}
 	removed := closeErr.Code == 4004 && closeErr.Text == "worker-removed"
 	disabled := closeErr.Code == 4003 && (closeErr.Text == "owner-disabled" ||
-		closeErr.Text == "worker-disabled" || closeErr.Text == "owner-status-unavailable" ||
+		closeErr.Text == "owner-status-unavailable" ||
 		closeErr.Text == "worker-status-unavailable" ||
 		closeErr.Text == "worker-capability-revoked" || closeErr.Text == "worker-identity-changed")
 	if !removed && !disabled {
@@ -2128,6 +2150,9 @@ func (a *Agent) stopOnHandshakeRejection(resp *http.Response) bool {
 	if resp.Body != nil {
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&response)
 		_ = resp.Body.Close()
+	}
+	if resp.StatusCode == http.StatusForbidden && response.Code == "WORKER_DISABLED" {
+		return a.pauseDisabledWorker()
 	}
 	rejected := resp.StatusCode == http.StatusUnauthorized ||
 		resp.StatusCode == http.StatusForbidden ||
@@ -2174,7 +2199,7 @@ func (a *Agent) connectOnce() (bool, error) {
 	_ = socket.sendJSON(runtimeHeartbeat())
 	heartbeatDone := make(chan struct{})
 	resourceGuardDone := make(chan struct{})
-	go a.monitorMemoryPressure(socket, resourceGuardDone)
+	a.connectionHandlers.Go(func() { a.monitorMemoryPressure(socket, resourceGuardDone) })
 	go func() {
 		ticker := time.NewTicker(20 * time.Second)
 		defer ticker.Stop()
@@ -2222,18 +2247,18 @@ func (a *Agent) connectOnce() (bool, error) {
 				_ = socket.sendJSON(map[string]any{"type": "result", "job_id": payloadString(msg, "job_id"), "ok": false, "error": map[string]any{"code": "WORKER_BUSY", "message": "Worker concurrent job limit reached."}})
 				continue
 			}
-			go func(job map[string]any) {
+			a.connectionHandlers.Go(func() {
 				defer a.jobCount.Add(-1)
-				a.handleJob(connectionContext, socket, job)
-			}(msg)
+				a.handleJob(connectionContext, socket, msg)
+			})
 		case "stream_open":
-			go a.handleStreamOpen(socket, msg)
+			a.connectionHandlers.Go(func() { a.handleStreamOpen(connectionContext, socket, msg) })
 		case "stream_input":
-			go a.handleStreamInput(socket, msg)
+			a.connectionHandlers.Go(func() { a.handleStreamInput(connectionContext, socket, msg) })
 		case "stream_resize":
-			go a.handleStreamResize(socket, msg)
+			a.connectionHandlers.Go(func() { a.handleStreamResize(connectionContext, socket, msg) })
 		case "stream_close":
-			go a.handleStreamClose(socket, msg)
+			a.connectionHandlers.Go(func() { a.handleStreamClose(socket, msg) })
 		}
 	}
 	cancelJobs()
@@ -2245,7 +2270,13 @@ func (a *Agent) connectOnce() (bool, error) {
 	}
 	a.activeMu.Unlock()
 	_ = ws.Close()
-	return a.stopOnAuthoritativeClose(connectionError), nil
+	if a.stopOnAuthoritativeClose(connectionError) {
+		return true, nil
+	}
+	if closeErr, ok := connectionError.(*websocket.CloseError); ok && closeErr.Code == 4003 && closeErr.Text == "worker-disabled" {
+		return false, connectionError
+	}
+	return false, nil
 }
 
 func (a *Agent) run() error {
@@ -2268,6 +2299,13 @@ func (a *Agent) run() error {
 	attempt := 0
 	for !a.shutting.Load() {
 		removed, err := a.connectOnce()
+		if a.cleanupFailed.Load() {
+			// Exiting here would let Restart=always admit work before an operator
+			// verifies cleanup. Stay disconnected until explicitly stopped.
+			fmt.Fprintln(a.logOutput(), "[WORKER] WORKER_DISABLE_CLEANUP_FAILED: daemon quarantined; verify workloads before manual restart.")
+			<-shutdownComplete
+			return nil
+		}
 		if removed || a.shutting.Load() {
 			return nil
 		}
@@ -2291,6 +2329,75 @@ func (a *Agent) run() error {
 	}
 	return nil
 }
+
+// pauseDisabledWorker stops authority-bound work but keeps the Agent and its
+// anchored roots alive. Only an exact temporary-disable response can use it.
+// All old connection contexts have been canceled before this is called.
+func (a *Agent) pauseDisabledWorker() bool {
+	return a.pauseDisabledWorkerWithin(disabledCleanupTimeout)
+}
+
+func (a *Agent) pauseDisabledWorkerWithin(timeout time.Duration) bool {
+	if a.shutting.Load() {
+		return true
+	}
+	// The deadline covers lock acquisition, OS termination and handler drain.
+	// Do not call synchronous shutdown on timeout: it could wait on the same lock.
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	drained := make(chan bool, 1)
+	go func() {
+		fmt.Fprintln(a.logOutput(), "[WORKER] Worker disabled; stopping workloads before reconnect.")
+		_ = os.Remove(connectionReceiptPath())
+		failed := a.stopWorkerOwnedWorkloads().terminationFailed
+
+		a.shellMu.Lock()
+		shells := make([]*shellSession, 0, len(a.shells))
+		for _, session := range a.shells {
+			shells = append(shells, session)
+		}
+		a.shellMu.Unlock()
+		for _, session := range shells {
+			// A pending PTY write may hold the session mutex.
+			select {
+			case <-session.done:
+				continue
+			default:
+				if err := platformTerminateWorkload(session.cmd, true); err != nil {
+					failed = true
+				}
+				if err := session.terminal.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+					failed = true
+				}
+			}
+		}
+		a.connectionHandlers.Wait()
+		a.processMu.RLock()
+		processes := make([]*managedProcess, 0, len(a.processes))
+		for _, record := range a.processes {
+			processes = append(processes, record)
+		}
+		a.processMu.RUnlock()
+		for _, record := range processes {
+			<-record.done
+		}
+		for _, session := range shells {
+			<-session.done
+		}
+		drained <- !failed
+	}()
+	select {
+	case success := <-drained:
+		if success {
+			return a.shutting.Load()
+		}
+	case <-deadline.C:
+	}
+	a.cleanupFailed.Store(true)
+	a.shutting.Store(true)
+	return true
+}
+
 func (a *Agent) shutdown() {
 	if a.shutting.Swap(true) {
 		return

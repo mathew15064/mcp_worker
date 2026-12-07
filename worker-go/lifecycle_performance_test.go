@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -204,7 +205,6 @@ func TestServerRevocationStopsManagedWorkloadsWithoutRetry(t *testing.T) {
 		text string
 	}{
 		{"owner-disabled", 4003, "owner-disabled"},
-		{"worker-disabled", 4003, "worker-disabled"},
 		{"owner-db-unavailable", 4003, "owner-status-unavailable"},
 		{"worker-db-unavailable", 4003, "worker-status-unavailable"},
 		{"worker-capability-revoked", 4003, "worker-capability-revoked"},
@@ -266,5 +266,84 @@ func TestManagedStatusTailMarksLongPartialLine(t *testing.T) {
 	s, cut := managedLogTail(path, 20)
 	if !cut || len(s) != int(managedStatusTailBytes) {
 		t.Fatalf("unexpected bounded tail len=%d truncated=%v", len(s), cut)
+	}
+}
+
+type blockedCleanupTerminal struct {
+	closeStarted chan struct{}
+	release      chan struct{}
+	closeErr     error
+	done         chan struct{}
+}
+
+func (t *blockedCleanupTerminal) Read([]byte) (int, error)    { return 0, io.EOF }
+func (t *blockedCleanupTerminal) Write(p []byte) (int, error) { return len(p), nil }
+func (t *blockedCleanupTerminal) Resize(int, int) error       { return nil }
+func (t *blockedCleanupTerminal) Close() error {
+	close(t.closeStarted)
+	<-t.release
+	if t.done != nil {
+		close(t.done)
+	}
+	return t.closeErr
+}
+
+func TestDisabledCleanupDeadlineIncludesBlockedPTYAndLocks(t *testing.T) {
+	for _, blocked := range []string{"pty-close", "shell-lock", "command-lock"} {
+		t.Run(blocked, func(t *testing.T) {
+			t.Setenv("MCP_WORKER_WORKER_HOME", t.TempDir())
+			agent := &Agent{shells: map[string]*shellSession{}}
+			terminal := &blockedCleanupTerminal{closeStarted: make(chan struct{}), release: make(chan struct{})}
+			session := &shellSession{terminal: terminal, done: make(chan struct{})}
+			agent.shells["blocked"] = session
+
+			switch blocked {
+			case "shell-lock":
+				agent.shellMu.Lock()
+				defer agent.shellMu.Unlock()
+			case "command-lock":
+				agent.commandMu.Lock()
+				defer agent.commandMu.Unlock()
+			}
+			// Release the fixture only after verifying the deadline. The cleanup
+			// goroutine can then complete without leaving a test goroutine stuck.
+			defer close(session.done)
+			defer close(terminal.release)
+			result := make(chan bool, 1)
+			go func() { result <- agent.pauseDisabledWorkerWithin(50 * time.Millisecond) }()
+			if blocked == "pty-close" {
+				select {
+				case <-terminal.closeStarted:
+				case <-time.After(time.Second):
+					t.Fatal("PTY cleanup did not start")
+				}
+			}
+			select {
+			case stopped := <-result:
+				if !stopped || !agent.shutting.Load() || !agent.cleanupFailed.Load() {
+					t.Fatal("cleanup timeout did not prohibit reconnect")
+				}
+			case <-time.After(time.Second):
+				t.Fatal("cleanup deadline blocked on lock or PTY")
+			}
+		})
+	}
+}
+
+func TestDisabledCleanupTerminationErrorProhibitsReconnect(t *testing.T) {
+	t.Setenv("MCP_WORKER_WORKER_HOME", t.TempDir())
+	done := make(chan struct{})
+	terminal := &blockedCleanupTerminal{
+		closeStarted: make(chan struct{}),
+		release:      make(chan struct{}),
+		closeErr:     fmt.Errorf("fixture PTY close failed"),
+		done:         done,
+	}
+	close(terminal.release)
+	agent := &Agent{shells: map[string]*shellSession{
+		"failed": {terminal: terminal, done: done},
+	}}
+	if !agent.pauseDisabledWorkerWithin(time.Second) || !agent.shutting.Load() || !agent.cleanupFailed.Load() {
+		t.Fatal("termination error must prohibit reconnect even after handlers drain")
 	}
 }
