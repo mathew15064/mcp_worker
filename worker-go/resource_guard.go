@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	workerMemoryEmergencyPercent = 90.0
+	workerMemoryEmergencyPercent = 98.0
 	workerMemorySampleInterval   = 500 * time.Millisecond
 )
 
@@ -205,7 +205,7 @@ func (a *Agent) monitorMemoryPressure(socket *safeSocket, done <-chan struct{}) 
 			}
 			return
 		}
-		// No hysteresis: below 90% is immediately eligible for the next task.
+		// No hysteresis: below the hard limit is immediately eligible for the next task.
 		a.resourceEmergency.Store(false)
 	}
 

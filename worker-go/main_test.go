@@ -652,29 +652,106 @@ func TestResourceGuardStopsWorkerManagedProcessAndBlocksNewExecution(t *testing.
 }
 
 func TestTaskScopedMemoryGuardDecisions(t *testing.T) {
-	high := memorySnapshot{TotalBytes: 1000, AvailableBytes: 50}
-	low := memorySnapshot{TotalBytes: 1000, AvailableBytes: 101}
-
-	if !resourceGuardShouldRejectStart(high) {
-		t.Fatal("task start at 95% RAM must be rejected")
+	cases := []struct {
+		name            string
+		snapshot        memorySnapshot
+		expectEmergency bool
+	}{
+		{"unknown total", memorySnapshot{}, false},
+		{"old threshold", memorySnapshot{TotalBytes: 1000, AvailableBytes: 100}, false},
+		{"below limit", memorySnapshot{TotalBytes: 1000, AvailableBytes: 21}, false},
+		{"exact limit", memorySnapshot{TotalBytes: 1000, AvailableBytes: 20}, true},
+		{"above limit", memorySnapshot{TotalBytes: 1000, AvailableBytes: 19}, true},
+		{"no available memory", memorySnapshot{TotalBytes: 1000}, true},
 	}
-	if resourceGuardShouldRejectStart(low) {
-		t.Fatal("task start below 90% RAM must be allowed")
-	}
-	if resourceGuardShouldStopActiveTask(false, high) {
-		t.Fatal("idle Worker must ignore high host RAM")
-	}
-	if !resourceGuardShouldStopActiveTask(true, high) {
-		t.Fatal("active Worker task must stop at 90%+ RAM")
-	}
-	if resourceGuardShouldStopActiveTask(true, low) {
-		t.Fatal("active Worker task below 90% RAM must continue")
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if resourceGuardShouldRejectStart(testCase.snapshot) != testCase.expectEmergency {
+				t.Fatal("unexpected task start decision")
+			}
+			if resourceGuardShouldStopActiveTask(true, testCase.snapshot) != testCase.expectEmergency {
+				t.Fatal("unexpected active task decision")
+			}
+			if resourceGuardShouldStopActiveTask(false, testCase.snapshot) {
+				t.Fatal("idle Worker must ignore host RAM")
+			}
+		})
 	}
 	if resourceGuardBlocksOperation("file.write") || resourceGuardBlocksOperation("process.stop") || resourceGuardBlocksOperation("shell.read") {
 		t.Fatal("recovery/read operations must remain available during high RAM")
 	}
-	if !resourceGuardBlocksOperation("workspace.exec") || !resourceGuardBlocksOperation("process.start") || !resourceGuardBlocksOperation("shell.send") {
+	if !resourceGuardBlocksOperation("workspace.exec") || !resourceGuardBlocksOperation("process.start") || !resourceGuardBlocksOperation("shell.send") || !resourceGuardBlocksOperation("tmux.send") {
 		t.Fatal("execution operations must use RAM preflight")
+	}
+}
+
+func TestMemoryGuardErrorContract(t *testing.T) {
+	snapshot := memorySnapshot{TotalBytes: 1000, AvailableBytes: 20}
+	startErr := taskStartMemoryError(snapshot)
+	stopErr := (&Agent{}).resourceEmergencyError()
+	if errorCode(startErr) != "WORKER_MEMORY_EMERGENCY" || errorCode(stopErr) != "WORKER_MEMORY_EMERGENCY" {
+		t.Fatal("RAM guard error code changed")
+	}
+	if !strings.Contains(startErr.Error(), "hard limit of 98%") || !strings.Contains(stopErr.Error(), "hard limit of 98%") {
+		t.Fatalf("unexpected RAM guard messages: %v; %v", startErr, stopErr)
+	}
+}
+
+func TestMemoryGuardAlertContract(t *testing.T) {
+	alerts := make(chan map[string]any, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for range 2 {
+			var alert map[string]any
+			if err := conn.ReadJSON(&alert); err != nil {
+				return
+			}
+			alerts <- alert
+		}
+	}))
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	agent := &Agent{state: State{WorkerID: "fixture-id", Name: "fixture-worker"}}
+	socket := &safeSocket{ws: conn}
+	snapshot := memorySnapshot{TotalBytes: 1000, AvailableBytes: 20}
+	agent.sendResourceAlert(socket, "WORKER_MEMORY_EMERGENCY", "critical", "task_start", snapshot, stoppedWorkloads{})
+	agent.sendResourceAlert(socket, "WORKER_MEMORY_EMERGENCY", "critical", "task_running", snapshot, stoppedWorkloads{WorkspaceCommands: 2, ManagedProcesses: 1})
+	for _, phase := range []string{"task_start", "task_running"} {
+		select {
+		case alert := <-alerts:
+			if alert["type"] != "resource_alert" || alert["code"] != "WORKER_MEMORY_EMERGENCY" || alert["severity"] != "critical" || alert["phase"] != phase ||
+				alert["threshold_percent"] != float64(98) || alert["memory_used_percent"] != float64(98) ||
+				alert["memory_total_bytes"] != float64(1000) || alert["memory_available_bytes"] != float64(20) ||
+				alert["worker_id"] != "fixture-id" || alert["worker_name"] != "fixture-worker" {
+				t.Fatalf("unexpected %s alert: %+v", phase, alert)
+			}
+			if _, err := time.Parse(time.RFC3339Nano, payloadString(alert, "at")); err != nil {
+				t.Fatalf("invalid alert timestamp: %v", err)
+			}
+			stopped, ok := alert["stopped"].(map[string]any)
+			if !ok {
+				t.Fatal("missing stopped workload counts")
+			}
+			workspaceCount, processCount := float64(0), float64(0)
+			if phase == "task_running" {
+				workspaceCount, processCount = 2, 1
+			}
+			if stopped["workspace_commands"] != workspaceCount || stopped["managed_processes"] != processCount || stopped["shell_sessions"] != float64(0) {
+				t.Fatalf("unexpected stopped counts: %+v", stopped)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for resource alert")
+		}
 	}
 }
 

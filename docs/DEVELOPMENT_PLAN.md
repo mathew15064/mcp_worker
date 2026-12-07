@@ -1,10 +1,38 @@
 # MCP Worker 4.1 — current release checkpoint
 
 Updated 2026-12-07 ICT. Owner-operated Personal Self-hosted only.
-RC1 is live; Stable candidate and publication are HOLD. This documentation
-update does not change the RC1 runtime or authorize another deployment.
 
-## Current release evidence index
+## RC2 baseline and next Worker development
+
+RC2 is the accepted owner-managed production baseline. Prior qualification recorded
+670 Rust tests passing and strict Clippy, Go regression/race and lifecycle fixtures,
+and native Linux/Windows lifecycle acceptance within their recorded scope. Eight
+reachable Workers were upgraded to 2.4.4; one known offline Worker remained pending.
+These are historical results for the exact RC2 artifacts, not new verification.
+The signed distribution remains fail-closed; owner-managed artifacts are separate.
+Stable and off-host recovery remain outside this development pass.
+
+The next Worker source candidate changes the task-scoped RAM emergency threshold
+from 90% to 98%. At or above 98%, reject execution starts and stop active Worker-owned
+workloads; idle host RAM is ignored. Below the threshold, the next task is eligible
+without persistent hysteresis. The 500 ms sampling interval, operation policy,
+alert codes/fields and lifecycle behavior are unchanged. The alert carries the
+actual threshold; the Gateway's legacy missing-threshold fallback remains 90%.
+This is not a guarantee against OOM: 2% headroom on a 960 MiB host is only about
+19 MiB, and the OS can exhaust memory before the next sample. Backup and Gateway
+maintenance guards are independent and must not be relaxed.
+
+Follow the reusable workflow in AGENTS.md and RELEASE_ENGINEERING.md: context
+and scope first, preserve unrelated edits, verify the affected contracts, retain
+exact evidence, and report any unrun checks. Worker 2.4.5 source qualification: Go 1.26.10 full and race suites each
+passed 59 tests and 28 subtests with two environment-dependent systemd skips.
+The isolated WebSocket fixture verifies the 98% alert payload for both phases;
+Gateway alert formatting and its legacy fallback are unchanged, not newly
+exercised through a live Gateway. Module verification, vet and formatting passed.
+Keep private operational evidence outside public Git. Publication and deployment
+require separate explicit owner scope; source qualification alone is not approval.
+
+## Historical RC1 release evidence index
 
 Source: `dev/laravel-rust-v4`, immutable tag `v4.1.0-rc.1` at
 `d1d1f12b64e4be6e57cb94a1becba8894072f86a`. All 327 original source
