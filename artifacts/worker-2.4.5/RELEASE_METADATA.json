@@ -1,0 +1,24 @@
+{
+  "version": "2.4.5",
+  "source_commit": "3ee78b4c254a767911bd81e30a663146192a599e",
+  "toolchain": "go1.26.10",
+  "builder_image": "sha256:87c65a688975c0b1d4585d204874c45ca78354670e3a5f11368c5a492303d696",
+  "distribution": "owner-managed immutable Git artifacts",
+  "canonical_signed_release": false,
+  "gateway_version_unchanged": "4.1.0-rc.2",
+  "memory_emergency_threshold_percent": 98,
+  "memory_sample_interval_ms": 500,
+  "qualification": {
+    "go_full": "59 tests and 28 subtests passed; 2 systemd environment skips; exit 0",
+    "go_race": "59 tests and 28 subtests passed; 2 systemd environment skips; exit 0",
+    "go_module_verify_vet_format": "exit 0",
+    "alert": "isolated WebSocket payload, task_start and task_running; live Gateway alert not re-exercised",
+    "platform": "Linux and Windows amd64 build; Windows runtime acceptance remains separate"
+  },
+  "assets": {
+    "owner-managed-2.4.5-worker_mcp-linux-amd64": "626f1be14bbadb3bdf1a97031cffe3ebcfeac46e7e9cd568f524290ee1c0e3ba",
+    "owner-managed-2.4.5-worker_mcp-windows-amd64.exe": "d003057862523057d207bcff04739436011fa4590c566f9c5c2a91a6c2bb45b6"
+  },
+  "redistribution_notices_sha256": "bf352478fc0b1f393427afc30ddd8a9ffcb89430d7ad7d172bcc5c2f94ddfb74",
+  "notice_scope": "Go exact binary dependency inventory and same Go toolchain; prior notices reused; not a full SBOM or new advisory scan"
+}
