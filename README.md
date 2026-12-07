@@ -88,10 +88,14 @@ There are **two separate installations**: the **MCP Server** (central gateway) a
 
 **Rust 4.1.0-rc.1 — owner-operated Personal Self-hosted production RC.** The RC is deployed in the reviewed environment; Stable and public redistribution are not approved. See the [current release checkpoint](docs/DEVELOPMENT_PLAN.md).
 
-Use a reviewed local image, Docker Engine, OpenSSL and flock. Configure a trusted
-HTTPS reverse proxy first and specify its actual immediate peer IP. Quick Setup
-pins the local image ID, initializes only a new private volume and preserves setup
-credentials. It never pulls or replaces an installed image automatically.
+Build the application locally and distribute reviewed versioned artifacts through
+GitHub Release after approval. Use Docker Engine, the pinned official Debian
+runtime, OpenSSL and flock. Configure a trusted HTTPS reverse proxy and specify
+its actual immediate peer IP. Quick Setup verifies the independently pinned
+artifact manifest, mounts the application and host CA bundle read-only, initializes
+only a new private volume and preserves setup credentials. No custom application
+image or server-side compilation is required. Existing image-based installations
+require an explicit migration; the new workflow has not been deployed.
 
 See [Quickstart](docs/QUICKSTART.md) for the installation workflow and
 [backup/restore](docs/BACKUP_RESTORE.md) for an existing installation.

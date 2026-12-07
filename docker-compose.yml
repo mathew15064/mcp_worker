@@ -1,9 +1,20 @@
-# Explicit local candidate; never run beside Node on the same app-data volume.
-# Build the image from a reviewed binary and React assets using the root Dockerfile.
+# Verify the release manifest before use; never share app-data with another writer.
+# Use an explicitly selected, pre-initialized volume; never create an empty replacement.
 services:
   server:
-    image: ${MCP_WORKER_RUNTIME_IMAGE:?select a reviewed Rust candidate}
+    image: docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+    platform: linux/amd64
     pull_policy: never
+    user: "1000:1000"
+    working_dir: /app
+    entrypoint: ["/app/mcp-worker"]
+    command: ["serve"]
+    healthcheck:
+      test: ["CMD", "/app/mcp-worker", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
     restart: unless-stopped
     init: true
     stop_grace_period: 40s
@@ -25,6 +36,7 @@ services:
       APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?preserve application key}
       MCP_PUBLIC_BASE_URL: ${MCP_PUBLIC_BASE_URL:?configure public origin}
       DATABASE_PATH: /app/data/mcp_worker.sqlite
+      SSL_CERT_FILE: /etc/ssl/certs/ca-certificates.crt
       ADMIN_SESSION_MAX: ${ADMIN_SESSION_MAX:-500}
       LOGIN_RATE_LIMIT_MAX: ${LOGIN_RATE_LIMIT_MAX:-5}
       LOGIN_RATE_LIMIT_WINDOW_MS: ${LOGIN_RATE_LIMIT_WINDOW_MS:-900000}
@@ -39,8 +51,34 @@ services:
     ports:
       - "127.0.0.1:${MCP_WORKER_PORT:-3333}:80"
     volumes:
+      - type: bind
+        source: ${MCP_WORKER_RELEASE_DIR:?select verified release}/mcp-worker
+        target: /app/mcp-worker
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MCP_WORKER_RELEASE_DIR:?select verified release}/ui
+        target: /app/public/ui
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MCP_WORKER_RELEASE_DIR:?select verified release}/worker-personal
+        target: /app/worker-personal
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MCP_WORKER_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}
+        target: /etc/ssl/certs/ca-certificates.crt
+        read_only: true
+        bind:
+          create_host_path: false
       - app-data:/app/data
     tmpfs:
-      - /tmp:rw,nosuid,nodev,mode=1777
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777
 volumes:
   app-data:
+    external: true
+    name: ${MCP_WORKER_VOLUME:?select existing initialized SQLite volume}

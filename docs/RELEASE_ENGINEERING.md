@@ -1,6 +1,9 @@
 # SQLite-only release engineering (Personal Self-hosted)
 
-This branch builds **one application image and one SQLite app-data volume**. There is no MySQL image, MySQL driver, online database conversion or dual database mode. The earlier `v2.0.0-rc.2` image/tag is historical and is **not** evidence for this source commit.
+The artifact-runtime workflow distributes locally built application files
+independently of one pinned official Debian runtime and one persistent SQLite
+volume. No custom application image, GHCR or GitHub Actions build is required.
+The earlier image-based release artifacts remain available for recovery.
 
 ## Source checks
 
@@ -12,30 +15,36 @@ No root npm server package or Node runtime build is required.
 
 ## Package an isolated candidate
 
-Build the optimized Rust binary and React assets independently. Prepare a new
-private context containing exactly the reviewed root Dockerfile, mcp-worker,
-ui/ (web/dist contents) and worker-personal/ (the reviewed manifest and eight
-binaries). Verify hashes before and after the Docker build. Use a new local tag
-and the pinned local base image; never send the full source checkout or a
-database to Docker. Example:
+Build the optimized Rust binary and React assets locally, and retain the
+reviewed Personal Worker bundle. For RC2, reuse the already qualified artifacts:
+mcp-worker, ui/ and worker-personal/ (unchanged pinned 2.4.3 bundle). Do not include
+source, private environment, credentials, SQLite, or recovery keys. Owner-managed
+2.4.4 Worker executables are separate artifacts, not canonical signed distribution.
+
+Create a private staging directory containing only those application files.
+Normalize directory permissions to 0755, binary mode to 0555, and readable
+UI/manifest files to 0644; retain Worker executable modes. Generate a canonical
+SHA256SUMS of regular files with relative paths (no leading ./), for example from
+inside the staging directory:
 
 ```sh
-docker build --network=none --pull=false -t mcp-worker-local:review /private/reviewed-context
+find mcp-worker ui worker-personal -type f -print | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
+sha256sum SHA256SUMS
 ```
 
-Run isolated fresh init, readiness, stop/restart, Admin login, OAuth PKCE,
-16 MCP tools, Worker identity and distribution gates. Preserve exact source and
-image inventory, gate exits and independent maintenance/rollback artifacts.
-A local dirty workspace fingerprint is not immutable release provenance.
+Archive the staging contents and record the archive and manifest SHA-256 in
+independently reviewed release metadata with exact source commit and runtime pin.
+Upload via GitHub Release only after explicit publication approval; do not commit
+binaries or publish private material. Do not reuse an existing version for
+different content.
 
-The separately approved offline Trivy / CycloneDX gate now accepts only the application image:
-
-```sh
-T5_ALLOW_LOCAL_TRIVY_SCAN=1 MCP_WORKER_TRIVY_CACHE=/private/scanner-cache \
-  sh scripts/release-scan.sh mcp-worker-local:review /private/evidence
-```
-
-The scanner image, vulnerability DB and application image must already be cached. This command never pulls, pushes or signs; check vulnerability DB freshness and findings explicitly.
+Use the pinned Debian Bookworm Slim runtime in Quick Setup. Qualify the exact
+artifact bytes mounted read-only with host CA, UID 1000, fresh synthetic SQLite,
+readiness, restart, login, OAuth PKCE, 16 tools, Code Mode, WSS and distribution.
+Test installer lifecycle and preservation of the existing synthetic volume.
+Retain prior image evidence; the root Dockerfile is legacy packaging, not a
+requirement for this workflow. The existing offline Trivy/CycloneDX image scan
+does not scan mounted application artifacts; do not claim a new scan was run.
 
 ## Release boundary
 

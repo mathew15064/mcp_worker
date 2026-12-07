@@ -52,6 +52,16 @@ explicit reverse migration with an approved origin. No automatic cutover.
 
 ## Rollback
 
+For the artifact-mounted installer, retain the previous verified version directory,
+manifest pin and pinned official runtime. After independently verifying the
+current database is compatible with the previous binary, stop the managed
+container and select the prior artifacts with --rollback as described in
+[Quick Setup](QUICKSTART.md). Keep the current database and setup credentials.
+Do not restore a stale snapshot merely to roll back executable files. The existing
+image-based production deployment requires its own explicitly approved cutover;
+never convert its bind mount into a fresh named volume.
+
+
 Keep the independently verified Node rollback runtime and previous accepted
 Rust image. Stop Rust before starting Node against the CURRENT compatible
 database to preserve post-cutover writes. Keep the verified backups.

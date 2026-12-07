@@ -1,37 +1,52 @@
-# Quick Setup — Rust 4.1
+# Quick Setup — Rust 4.1 artifact runtime
 
-The 4.1 RC1 has been deployed in the reviewed Personal Self-hosted environment.
-This guide is not a public release or authorization for another deployment.
-Review the exact image ID and deployment preflight separately; Stable remains
-on hold pending recovery and candidate qualification.
+RC1 remains deployed in the reviewed Personal Self-hosted environment. The
+artifact-mounted runtime is a development candidate, not release or cutover approval.
+Existing image-based installations require explicit migration; do not run --init
+against existing data. Stable remains on hold.
 
 ## Fresh installation
 
-Use Docker Engine, OpenSSL and flock. Quick Setup uses an explicitly reviewed
-local Rust image; it does not download a replacement image or build Node.js.
-Set the public HTTPS origin and actual immediate trusted proxy IP. The backend
-binds only to 127.0.0.1. Configure and verify the TLS proxy independently.
-For explicit loopback-only development, use http://127.0.0.1:3333 without a
-proxy or Personal distribution pins.
+Use Linux amd64, Docker Engine, OpenSSL, flock, GNU coreutils/findutils and a
+host-maintained readable CA certificate bundle. Pull the reviewed official image
+once, independently of application releases:
 
 ```sh
-MCP_WORKER_RUNTIME_IMAGE=<reviewed-local-image-id> \
+docker pull --platform linux/amd64 docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+```
+
+Obtain the reviewed release archive through an owner-authorized GitHub Release
+(or local build), verify the archive digest against independently approved release
+metadata before extraction, and extract only expected regular files into a new
+owner-controlled version directory. See [Release engineering](RELEASE_ENGINEERING.md).
+Do not overwrite an existing release or use writable/untrusted artifact directories.
+The manifest lists exactly the binary, UI and Personal Worker files relative to
+the release root. Set the independently reviewed manifest SHA-256, not a digest
+calculated from an untrusted download alone.
+
+```sh
+MCP_WORKER_RELEASE_DIR=/absolute/path/releases/4.1.0-rc.2 \
+MCP_WORKER_RELEASE_SHA256=<reviewed-manifest-sha256> \
 MCP_WORKER_PUBLIC_URL=https://mcp.example.com \
 MCP_WORKER_TRUSTED_PROXY_IP=<verified-immediate-peer-ip> \
 sh quick-setup.sh --init
 ```
 
-The private .env.setup contains the image pin, installation identity and
-generated credentials; never share or regenerate them over an existing volume.
-Quick Setup defaults to an already configured external proxy. Explicit
-MCP_WORKER_TLS_MODE=auto uses the checksum-pinned HTTPS provisioning helper
-on a supported host; actual certificate issuance must be verified separately.
+Configure and verify the external TLS proxy independently. The backend is bound
+to loopback only. Explicit loopback development may use http://127.0.0.1:3333
+without proxy settings or Personal distribution pins. The host CA path defaults
+to /etc/ssl/certs/ca-certificates.crt; set MCP_WORKER_CA_FILE at initialization
+if a different trusted bundle is required. Never substitute a trust bypass.
+The release root and directories must be traversable by UID 1000 inside the
+read-only mounts, mcp-worker executable (0555), manifest and UI readable (0644).
+The installer initializes ownership only on a newly created empty named volume.
 
-Source mode uses the same installer with a separate container and named volume.
-Run ./setup.sh --init only with a reviewed local image and fresh source volume.
-The root Dockerfile packages a reviewed optimized Rust binary, web/dist assets
-as ui/ and the Personal Worker bundle; the repository itself is not the build context.
-See [Release engineering](RELEASE_ENGINEERING.md).
+The private .env.setup holds installation identity, runtime and release pins,
+CA path and credentials. Preserve it and the original volume. Automatic TLS
+provisioning, if explicitly selected with MCP_WORKER_TLS_MODE=auto, retains its
+checksum-pinned helper; actual certificate issuance requires separate verification.
+
+Source mode uses the same installer with its own named volume and container.
 
 ## Lifecycle
 
@@ -40,11 +55,33 @@ sh quick-setup.sh --down
 sh quick-setup.sh --start
 ```
 
-Source mode uses ./setup.sh --down and ./setup.sh (or --start).
-No automatic image replacement, public HTTP rebind or issuer change is supported.
-An existing Node installation needs a separately approved migration; preserve its
-container, secrets and volume. See [Backup and restore](BACKUP_RESTORE.md).
+For an approved compatible update, verify the new release and recovery first,
+stop the existing Gateway, then select a new immutable artifact directory:
 
-The authenticated Personal Worker installer requires HTTPS and both reviewed
-bundle pins. Public signed distribution remains fail-closed. Verify readiness,
-login, OAuth and Worker connection before relying on an installation.
+```sh
+sh quick-setup.sh --down
+MCP_WORKER_RELEASE_DIR=/absolute/path/releases/NEW_VERSION \
+MCP_WORKER_RELEASE_SHA256=<reviewed-new-manifest-sha256> \
+sh quick-setup.sh --update
+```
+
+Rollback uses the same procedure with --rollback and the previous verified
+directory and manifest pin. Both commands refuse a running managed container,
+preserve the existing volume and credentials, and recreate only the stopped
+container. No automatic rollback or schema downgrade: verify compatibility first.
+If readiness fails, stop the candidate and explicitly select the prior release;
+do not initialize data again. A failed container creation can be recovered by
+selecting the previous release with --rollback. Retain both artifact directories.
+
+The Compose file expresses the same runtime contract for manually managed setups.
+It requires a pre-initialized external named volume (MCP_WORKER_VOLUME) and
+verified artifact directory, does not itself validate the release manifest, and
+must not run alongside Quick Setup or another writer on the same volume.
+
+Existing image-based or bind-mounted production installations are not automatically
+adopted by this named-volume installer. Preserve their exact data mount, environment,
+proxy and rollback container in a separately approved cutover.
+
+Personal distribution requires authenticated HTTPS and both reviewed bundle pins.
+Those pins remain unchanged across artifact updates; any bundle change needs
+separate review. Public signed distribution remains fail-closed.
