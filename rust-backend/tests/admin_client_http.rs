@@ -365,6 +365,7 @@ async fn rotate_changes_hash_keeps_tokens_valid_and_returns_secret_once() {
 
     let path = format!("/admin/clients/{record_id}/rotate");
     let response = post_form(&fixture.router, &path, action_form(&fixture.csrf), Some(&fixture.cookie)).await;
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     let (status, body) = read_json(response).await;
     assert_eq!(status, StatusCode::OK);
     let rotated_secret = body["client_secret"].as_str().expect("rotated secret").to_owned();
@@ -379,6 +380,14 @@ async fn rotate_changes_hash_keeps_tokens_valid_and_returns_secret_once() {
     .bind(&record_id).fetch_one(&mut *connection).await.expect("read hash");
     assert_ne!(stored_hash, original_hash, "hash must change");
     assert_eq!(stored_hash, new_hash);
+    let old = oauth_resource_service::authenticate_client(
+        &mut connection, &client_id, Some(&original_secret),
+    ).await;
+    assert!(matches!(old, Err(AuthenticationError::InvalidClient)));
+    let new = oauth_resource_service::authenticate_client(
+        &mut connection, &client_id, Some(&rotated_secret),
+    ).await;
+    assert!(new.is_ok());
 
     // Baseline rotate does NOT revoke issued tokens: the seeded grant stays valid.
     let principal = oauth_resource_service::verify_access_token(

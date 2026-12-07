@@ -392,7 +392,16 @@ async fn integrated_catalog_preserves_implemented_baseline_schemas_and_owner_lis
     let fixture: serde_json::Value = serde_json::from_str(include_str!("fixtures/baseline-contracts.json")).expect("baseline");
     assert_eq!(actual.len(),16);
     for (index,name) in ["runtime_info","terminal_list","workspace_exec","artifact_collect","file_read","file_write","file_patch","process_start","process_status","process_stop","process_logs","repo_snapshot","git_diff","code_search","check_run"].into_iter().enumerate() {
-        let expected = fixture["tools"].as_array().expect("baseline").iter().find(|tool| tool["name"]==name).expect("baseline tool");
+        let mut expected = fixture["tools"].as_array().expect("baseline").iter().find(|tool| tool["name"]==name).expect("baseline tool").clone();
+        if ["file_read","file_write","file_patch","process_start","repo_snapshot","git_diff","code_search","check_run"].contains(&name) {
+            assert!(expected["inputSchema"]["properties"]["run_as"].is_object());
+            expected["inputSchema"]["properties"]["run_as"]["description"] = serde_json::json!("Deprecated legacy field. Omit it; Go Worker account switching is not supported.");
+            expected["inputSchema"]["properties"]["run_as"]["deprecated"] = serde_json::json!(true);
+        }
+        if name=="workspace_exec" {
+            let description = expected["description"].as_str().expect("baseline description");
+            expected["description"] = serde_json::json!(format!("{description} Executes as the existing local Worker OS account; run_as is not supported."));
+        }
         for field in ["name","description","inputSchema","annotations"] {
             assert_eq!(actual[index][field],expected[field],"{name} {field}");
         }
@@ -409,6 +418,46 @@ async fn integrated_catalog_preserves_implemented_baseline_schemas_and_owner_lis
     let (_,_,denied) = invoke(&router,"POST","/mcp",Some(&read),&call).await;
     assert_eq!(tool_error_code(&denied),"INSUFFICIENT_SCOPE");
     assert!(denied["result"]["isError"].as_bool().expect("error flag"));
+}
+
+#[tokio::test]
+async fn integrated_run_as_rejected_before_dispatch_and_never_ignored() {
+
+    let (router,worker) = integrated_fixture().await;
+    let auth = format!("Bearer {TERMINAL_TOKEN}");
+    let cases = [
+        ("workspace_exec",serde_json::json!({"command":"printf fixture"})),
+        ("check_run",serde_json::json!({"command":"printf fixture"})),
+        ("repo_snapshot",serde_json::json!({"repo":"/fixture"})),
+        ("git_diff",serde_json::json!({"repo":"/fixture"})),
+        ("code_search",serde_json::json!({"cwd":"/fixture","query":"fixture"})),
+        ("file_read",serde_json::json!({"path":"/fixture/file.txt"})),
+        ("file_write",serde_json::json!({"path":"/fixture/file.txt","content":"fixture"})),
+        ("file_patch",serde_json::json!({"path":"/fixture/file.txt","old_text":"old","new_text":"new"})),
+        ("process_start",serde_json::json!({"command":"printf fixture"})),
+    ];
+    for (name,mut args) in cases {
+        args["worker"] = serde_json::json!(OWNER_WORKER);
+        let (_,_,ordinary) = invoke(&router,"POST","/mcp",Some(&auth),&tool_call(name,args.clone())).await;
+        assert_eq!(tool_error_code(&ordinary),"WORKER_OFFLINE","{name} without run_as");
+        for (value,code) in [
+            (serde_json::json!("fixture-user"),"WORKER_RUN_AS_UNSUPPORTED"),
+            (serde_json::json!("invalid user"),"INVALID_RUN_AS"),
+            (serde_json::json!(null),"INVALID_ARGUMENTS"),
+        ] {
+            args["run_as"] = value;
+            let (_,_,denied) = invoke(&router,"POST","/mcp",Some(&auth),&tool_call(name,args.clone())).await;
+            assert_eq!(tool_error_code(&denied),code,"{name}");
+            if code=="WORKER_RUN_AS_UNSUPPORTED" {
+                let message = denied["result"]["content"][0]["text"].as_str().expect("error text");
+                assert!(message.contains("No operation was dispatched."));
+            }
+        }
+    }
+    let mut connection = worker.database().connection().expect("fixture DB").lock().await;
+    let count:i64 = sqlx::query_scalar("SELECT COUNT(*) FROM terminal_connection_audit")
+        .fetch_one(&mut *connection).await.expect("no dispatch");
+    assert_eq!(count,0);
 }
 
 #[tokio::test]

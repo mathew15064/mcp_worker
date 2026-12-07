@@ -13,6 +13,7 @@ use tower::util::ServiceExt;
 use app::auth::admin_identity_service::AdminIdentity;
 use app::auth::memory_session_store::MemorySessionStore;
 use app::auth::passkey_bindings::PasskeyBindings;
+use app::auth::{password_service, user_login_service};
 use app::auth::session_security::{self, SessionSigner};
 use app::database::migrations;
 use app::database::runtime::DatabaseRuntime;
@@ -503,6 +504,21 @@ async fn reset_password_changes_hash_revokes_tokens_and_validates_first() {
     let (cookie, csrf) = establish_admin_cookie(&fixture.context).await;
     seed_user(&fixture, "usr_one", "fixture_one", "user", "active", 1).await;
     seed_owner_tokens(&fixture, "usr_one").await;
+    let original_password = "synthetic-prior-password";
+    let new_password = "synthetic-new-password";
+    let original_hash = password_service::hash_new_password(original_password)
+        .await.expect("hash synthetic prior password");
+    {
+        let mut connection = fixture.connection().await;
+        sqlx::query("UPDATE users SET password_hash=? WHERE id='usr_one'")
+            .bind(&original_hash).execute(&mut *connection).await.expect("seed prior credential");
+    }
+    let path = "/admin/users/usr_one/reset-password";
+    let (user_cookie, user_csrf) = establish_user_cookie(&fixture.context).await;
+    let denied = post_form(&router, path, form(&[("_csrf", &user_csrf), ("password", new_password)]), Some(&user_cookie)).await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let denied = post_form(&router, path, form(&[("_csrf", "wrong-csrf"), ("password", new_password)]), Some(&cookie)).await;
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
 
     let weak = form(&[("_csrf", &csrf), ("password", "short")]);
     let response = post_form(&router, "/admin/users/usr_one/reset-password", weak, Some(&cookie)).await;
@@ -513,20 +529,33 @@ async fn reset_password_changes_hash_revokes_tokens_and_validates_first() {
         .fetch_one(&mut *connection)
         .await
         .expect("read hash");
-    assert_eq!(unchanged, "synthetic-hash");
+    assert_eq!(unchanged, original_hash);
     drop(connection);
 
-    let valid = form(&[("_csrf", &csrf), ("password", "synthetic-new-password")]);
-    let response = post_form(&router, "/admin/users/usr_one/reset-password", valid, Some(&cookie)).await;
+    let valid = form(&[("_csrf", &csrf), ("password", new_password)]);
+    let response = post_form(&router, path, valid, Some(&cookie)).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let body = to_bytes(response.into_body(), 65536).await.expect("reset response");
+    assert!(!String::from_utf8_lossy(&body).contains(new_password));
 
     let mut connection = fixture.connection().await;
     let changed: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id='usr_one'")
         .fetch_one(&mut *connection)
         .await
         .expect("read changed hash");
-    assert_ne!(changed, "synthetic-hash");
+    assert_ne!(changed, original_hash);
     assert!(changed.starts_with("$2"));
+    assert!(!String::from_utf8_lossy(&body).contains(&changed));
+    let old = user_login_service::authenticate_user(
+        &mut connection, "fixture_one", original_password, FIXTURE_TIME,
+    ).await.expect("verify prior password");
+    assert!(old.is_none());
+    let updated = user_login_service::authenticate_user(
+        &mut connection, "fixture_one", new_password, FIXTURE_TIME,
+    ).await.expect("verify updated password").expect("updated user");
+    assert_eq!(updated.id, "usr_one");
+    assert_eq!(updated.session_version, 2);
 
     let access_revoked: Option<String> = sqlx::query_scalar(
         "SELECT revoked_at FROM mcp_oauth_access_tokens WHERE id='tok_a'",
@@ -535,6 +564,10 @@ async fn reset_password_changes_hash_revokes_tokens_and_validates_first() {
     .await
     .expect("read access revocation");
     assert!(access_revoked.is_some());
+    let refresh_revoked: Option<String> = sqlx::query_scalar(
+        "SELECT revoked_at FROM mcp_oauth_refresh_tokens WHERE id='ref_a'",
+    ).fetch_one(&mut *connection).await.expect("read refresh revocation");
+    assert!(refresh_revoked.is_some());
 }
 
 #[tokio::test]

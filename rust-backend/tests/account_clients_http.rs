@@ -700,9 +700,25 @@ async fn rotate_replaces_the_hash_shows_the_secret_once_and_is_owner_scoped() {
     assert_eq!(stored_after_rotate, oauth_resource_service::hash_token(&new_secret));
 
     let list = get(&router, ACCOUNT_CLIENTS_PATH, Some(&cookie_a)).await;
+    assert_eq!(list.headers()[header::CACHE_CONTROL], "no-store");
     let body = read_json(list).await;
     assert_eq!(body["secret"]["clientId"], "br_client_rotate");
     assert_eq!(body["secret"]["clientSecret"], new_secret);
+    let list = get(&router, ACCOUNT_CLIENTS_PATH, Some(&cookie_a)).await;
+    let body = read_json(list).await;
+    assert!(body["secret"].is_null());
+    assert!(!body.to_string().contains(&new_secret));
+    {
+        let mut connection = fixture.context.database.connection().expect("fixture DB").lock().await;
+        let old = oauth_resource_service::authenticate_client(
+            &mut connection, "br_client_rotate", Some(old_secret),
+        ).await;
+        assert!(matches!(old, Err(oauth_resource_service::AuthenticationError::InvalidClient)));
+        let new = oauth_resource_service::authenticate_client(
+            &mut connection, "br_client_rotate", Some(&new_secret),
+        ).await;
+        assert!(new.is_ok());
+    }
 
     // A foreign owner acting on the same record is a uniform 404 with no write.
     let (cookie_b, csrf_b) = establish_user(&fixture.context, OWNER_B).await;

@@ -16,6 +16,7 @@ use tower::ServiceExt;
 use app::account_profile_controller;
 use app::auth::memory_session_store::MemorySessionStore;
 use app::auth::password_service;
+use app::auth::user_login_service;
 use app::auth::session_security::{self, SessionSigner};
 use app::database::migrations;
 use app::database::runtime::DatabaseRuntime;
@@ -503,16 +504,35 @@ async fn password_change_bumps_version_revokes_owner_tokens_and_invalidates_cook
 
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/login");
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     let set_cookie = response.headers()[header::SET_COOKIE].to_str().expect("clear cookie");
     assert!(set_cookie.starts_with("mcp_worker.sid=;"));
     assert!(set_cookie.contains("Max-Age=0"));
 
     assert_eq!(session_version(&fixture.shared, OWNER_ID).await, 2);
     let stored_hash = password_hash(&fixture.shared, OWNER_ID).await;
-    assert_ne!(stored_hash, password_service::hash_new_password(ORIGINAL_PASSWORD).await.unwrap());
-    let verified = password_service::verify_legacy_password(new_password, &stored_hash)
-        .await.expect("verify new password");
-    assert!(verified);
+    assert_ne!(stored_hash, new_password);
+    let body = to_bytes(response.into_body(), 65536).await.expect("password update response");
+    let text = String::from_utf8_lossy(&body);
+    assert!(!text.contains(new_password));
+    assert!(!text.contains(&stored_hash));
+    {
+        let mut connection = fixture.shared.database.connection().expect("fixture DB").lock().await;
+        let login_time = "2026-12-07T00:00:00Z";
+        let rejected = user_login_service::authenticate_user(
+            &mut connection, "fixture-a", ORIGINAL_PASSWORD, login_time,
+        ).await.expect("verify prior credential rejection");
+        assert!(rejected.is_none());
+        let authenticated = user_login_service::authenticate_user(
+            &mut connection, "fixture-a", new_password, login_time,
+        ).await.expect("verify updated credential").expect("updated account");
+        assert_eq!(authenticated.id, OWNER_ID);
+        assert_eq!(authenticated.session_version, 2);
+        let unrelated = user_login_service::authenticate_user(
+            &mut connection, "fixture-b", ORIGINAL_PASSWORD, login_time,
+        ).await.expect("verify unrelated account").expect("unrelated account");
+        assert_eq!(unrelated.id, OTHER_ID);
+    }
 
     // The old browser session must no longer resolve.
     assert!(!session_exists(&fixture.shared, &fixture.session_id).await);

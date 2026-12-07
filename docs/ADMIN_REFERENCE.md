@@ -21,6 +21,46 @@ The infrastructure Admin authenticates with `ADMIN_USERNAME` (default `admin`) a
 
 The installer creates `.env.setup` with the project/port and **three generated secrets** (mode `0600`). It refuses obsolete installer credentials or a conflicting project volume so a fresh setup cannot silently replace an existing installation. There is no MySQL client or importer in the source build.
 
+## Authorized credential administration (@su)
+
+Follow the [security model](SECURITY_MODEL.md#authorized-administration-convention-su).
+The prefix describes a scoped user request; it does not provide a new
+authentication mechanism or change an application's credential policy.
+
+| Requested operation | Existing supported interface | Verify without disclosing secrets |
+| --- | --- | --- |
+| Change own database-user password | Signed account session, CSRF-protected account password form | New sign-in succeeds; old password, sessions and owner OAuth grants are rejected |
+| Admin reset of a database-user password | Authenticated Admin Users action with CSRF and the exact user record | New sign-in succeeds; prior sessions and owner OAuth grants are invalidated |
+| Rotate a confidential OAuth client secret | Authenticated Admin or owner-scoped client rotation action with CSRF | Client authenticates using the new secret; old client secret is rejected |
+| Revoke existing OAuth grants | Existing authorized client revoke action | Prior access/refresh grants are no longer accepted |
+
+Enter a new password through the application's protected form or another
+approved secret-input interface, not in a chat prompt, shell argument, MCP
+payload or audit record. A password update does not require retrieving the
+previous password or its hash. Successful password changes require a fresh
+session; do not report successful authentication solely from a healthy service
+or a mutation response. The infrastructure Admin is configured separately from
+database users; its environment-managed credential is not changed by the User
+reset action. Do not reinitialize the deployment or rotate the application
+encryption key as a password recovery method.
+
+OAuth client rotation retains previously issued grants by design. Revoke them
+separately when explicitly required. The existing authorized browser interface
+displays newly issued client secrets once (and uses no-store responses); this
+is not a general-purpose secret retrieval API. Use the protected browser
+interface to supply the destination through its approved configuration or secret
+manager. Never route the value through AI context, command arguments or MCP
+output. If delivery is uncertain after rotation, verify state before retrying;
+a lost response is not evidence of rollback.
+
+For external applications or cross-Worker access, use the target application's
+supported administration interface and destination-specific credentials or an
+existing independently authorized secret-manager sharing mechanism. No integrated
+cross-Worker secret manager has been established by this project review. If the
+secure input or sharing mechanism is unavailable, stop and report the
+prerequisite rather than introducing a generic secret transfer or extraction
+path. Test only with disposable databases and synthetic credentials.
+
 ## Admin application
 
 Use `/admin` for the overall runtime status, `/admin/onboarding` for Getting Started, `/admin/settings/database` for SQLite state, and `/admin/settings/mcp`, `/admin/settings/telegram`, `/admin/settings/turnstile`, `/admin/settings/runtime` for configuration. OAuth clients, Workers, terminal profiles and request audit are protected by the existing Admin and user-scoped authorization checks.

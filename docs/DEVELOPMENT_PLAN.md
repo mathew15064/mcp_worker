@@ -44,6 +44,34 @@ was completed. Keep private operational evidence outside public Git. Future
 publication and deployment require separate explicit owner scope; source
 qualification alone is not approval.
 
+## RC3 draft release notes — authorized administration
+
+Status: source preparation only; not built, published, signed or deployed.
+RC2 remains the accepted production Gateway. Stable remains on hold.
+
+- Gateway 4.1.0-rc.3 documents the scoped @su administration convention;
+  the prefix grants no additional authorization, OS privilege or standing approval.
+- The 16-tool catalog is retained. Eight legacy run_as properties are marked
+  deprecated; unsupported account switching is rejected before Worker dispatch,
+  including workspace execution and the shared Code Mode dispatcher.
+- Existing authenticated credential update and rotation interfaces are reused.
+  Synthetic tests verify new credential authentication, old credential rejection,
+  owner isolation, session/token behavior and one-time secret handoff.
+  Cross-Worker secret sharing and external application administration are not
+  newly implemented or qualified.
+- Dev evidence before the version bump: 129 passing Rust regression tests and
+  10 passing dynamic Code Mode scenarios using an isolated temporary harness.
+  This is not qualification of the RC3 release binary. Re-run the applicable
+  release gates against the frozen source and exact candidate artifacts.
+- No database schema, Go Worker, UI, installer or signed-trust changes are
+  included. Retain the Personal Worker 2.4.3 bundle and separately distributed
+  owner-managed Worker 2.4.5; reuse unchanged artifacts only after hash checks.
+- Preserve the immutable RC2 distribution and independent recovery material.
+  New publication and deployment need separate approval; signed distribution
+  remains fail-closed. Off-host recovery and exact artifact qualification
+  remain open prerequisites. No production credential access or privilege
+  expansion is part of this candidate.
+
 ## Historical RC1 release evidence index
 
 Source: `dev/laravel-rust-v4`, immutable tag `v4.1.0-rc.1` at

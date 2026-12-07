@@ -153,6 +153,7 @@ pub(crate) async fn list_terminals(connection: &mut SqliteConnection,auth: &McpT
 
 pub(crate) fn validate_workspace(arguments: Map<String,Value>) -> Result<McpJobRequest,ToolFailure> {
 
+    validate_run_as_argument(arguments.get("run_as"))?;
     for field in ["worker","profile","cwd","timeout_ms"] {
         if arguments.get(field).is_some_and(Value::is_null) {
             return Err(ToolFailure("INVALID_ARGUMENTS"));
@@ -377,6 +378,7 @@ struct ProcessLogsArguments {
 /// MCP input. The caller cannot choose arbitrary wire fields or operations.
 pub(crate) fn validate_direct_job(name: &str,arguments: Map<String,Value>) -> Result<McpJobRequest,ToolFailure> {
 
+    validate_run_as_argument(arguments.get("run_as"))?;
     for field in ["worker","profile","cwd","run_as","path","process_id","lines","force","grace_ms","cursor","max_bytes","start_line","end_line","timeout_ms","tail_lines","query","glob","regex","case_sensitive","hidden","max_results","repo","base","paths","context_lines","max_diff_bytes"] {
         if arguments.get(field).is_some_and(Value::is_null) {
             return Err(ToolFailure("INVALID_ARGUMENTS"));
@@ -389,9 +391,6 @@ pub(crate) fn validate_direct_job(name: &str,arguments: Map<String,Value>) -> Re
             let target = args.target.validate()?;
             if args.command.trim().is_empty() || args.command.encode_utf16().count()>32000 || args.command.contains('\0') {
                 return Err(ToolFailure("INVALID_COMMAND"));
-            }
-            if args.run_as.as_deref().is_some_and(|name| !valid_local_user(name)) {
-                return Err(ToolFailure("INVALID_RUN_AS"));
             }
             if !(100..=300000).contains(&args.timeout_ms) || !(10..=1000).contains(&args.tail_lines) {
                 return Err(ToolFailure("INVALID_ARGUMENTS"));
@@ -406,9 +405,6 @@ pub(crate) fn validate_direct_job(name: &str,arguments: Map<String,Value>) -> Re
             let target = args.target.validate()?;
             let repo = validated_cwd(Some(args.repo))?.ok_or(ToolFailure("INVALID_CWD"))?;
             let base = validate_git_ref(args.base)?.unwrap_or_else(|| "HEAD".to_owned());
-            if args.run_as.as_deref().is_some_and(|name| !valid_local_user(name)) {
-                return Err(ToolFailure("INVALID_RUN_AS"));
-            }
             if args.paths.len()>100 || args.paths.iter().any(|path| path.is_empty() || path.encode_utf16().count()>2000
                 || path.chars().any(|character| character<'\u{20}' || character=='\u{7f}')) {
                 return Err(ToolFailure("INVALID_PATH_FILTER"));
@@ -427,9 +423,6 @@ pub(crate) fn validate_direct_job(name: &str,arguments: Map<String,Value>) -> Re
             let target = args.target.validate()?;
             let repo = validated_cwd(Some(args.repo))?.ok_or(ToolFailure("INVALID_CWD"))?;
             let base = validate_git_ref(args.base)?;
-            if args.run_as.as_deref().is_some_and(|name| !valid_local_user(name)) {
-                return Err(ToolFailure("INVALID_RUN_AS"));
-            }
             let command = crate::services::coding_result_service::snapshot_command(base.as_deref());
             let payload = json!({"command":command,"cwd":repo,"run_as":args.run_as,"timeout_ms":30000,"max_output_bytes":512*1024});
             (target,McpJobKind::RepoSnapshot {repo,base},payload,30000)
@@ -438,9 +431,6 @@ pub(crate) fn validate_direct_job(name: &str,arguments: Map<String,Value>) -> Re
             let args: SearchArguments = serde_json::from_value(value).map_err(|_| ToolFailure("INVALID_ARGUMENTS"))?;
             let target = args.target.validate()?;
             let cwd = validated_cwd(Some(args.cwd))?.ok_or(ToolFailure("INVALID_CWD"))?;
-            if args.run_as.as_deref().is_some_and(|name| !valid_local_user(name)) {
-                return Err(ToolFailure("INVALID_RUN_AS"));
-            }
             if args.query.is_empty() || args.query.encode_utf16().count()>4000 || args.query.contains('\0') {
                 return Err(ToolFailure("INVALID_SEARCH_QUERY"));
             }
@@ -490,9 +480,6 @@ pub(crate) fn validate_direct_job(name: &str,arguments: Map<String,Value>) -> Re
             {
                 return Err(ToolFailure("INVALID_ARGUMENTS"));
             }
-            if args.run_as.as_deref().is_some_and(|name| !valid_local_user(name)) {
-                return Err(ToolFailure("INVALID_RUN_AS"));
-            }
             for line in [args.start_line,args.end_line].into_iter().flatten() {
                 if !(1..=9_007_199_254_740_991).contains(&line) {
                     return Err(ToolFailure("INVALID_LINE_RANGE"));
@@ -509,9 +496,6 @@ pub(crate) fn validate_direct_job(name: &str,arguments: Map<String,Value>) -> Re
             let target = args.target.validate()?;
             if args.command.trim().is_empty() || args.command.encode_utf16().count()>32000 || args.command.contains('\0') {
                 return Err(ToolFailure("INVALID_COMMAND"));
-            }
-            if args.run_as.as_deref().is_some_and(|name| !valid_local_user(name)) {
-                return Err(ToolFailure("INVALID_RUN_AS"));
             }
             let cwd = match args.cwd {
                 Some(cwd) => {
@@ -628,6 +612,7 @@ pub(crate) struct PreparedFileMutation {
 /// and exact UTF-16 schema limits as well as UTF-8 byte limits.
 pub(crate) fn validate_file_mutation(name:&str,arguments:Map<String,Value>) -> Result<FileMutationRequest,ToolFailure> {
 
+    validate_run_as_argument(arguments.get("run_as"))?;
     for field in ["worker","profile","path","run_as","expected_sha256","content","create_dirs",
         "old_text","new_text","expected_count","max_bytes"] {
         if arguments.get(field).is_some_and(Value::is_null) {
@@ -661,9 +646,6 @@ pub(crate) fn validate_file_mutation(name:&str,arguments:Map<String,Value>) -> R
     if input.path.encode_utf16().count()>2000 || input.path.trim().is_empty()
         || input.path.chars().any(|character| character<'\u{20}' || character=='\u{7f}') {
         return Err(ToolFailure("INVALID_ARTIFACT_PATH"));
-    }
-    if input.run_as.as_deref().is_some_and(|name| !valid_local_user(name)) {
-        return Err(ToolFailure("INVALID_RUN_AS"));
     }
     if input.expected_sha256.as_deref().is_some_and(|hash| hash.len()!=64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())) {
         return Err(ToolFailure("INVALID_SHA256"));
@@ -820,6 +802,23 @@ fn valid_process_id(id: &str) -> bool {
 
     id.strip_prefix("brproc-").is_some_and(|suffix| suffix.len()==16
         && suffix.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+}
+
+/// validate_run_as_argument
+///
+/// @description Reject account-switching requests before dispatch. Keep the
+/// legacy username validation error, but never silently ignore a supplied user.
+fn validate_run_as_argument(value: Option<&Value>) -> Result<(),ToolFailure> {
+
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let name = value.as_str().ok_or(ToolFailure("INVALID_ARGUMENTS"))?;
+    if !valid_local_user(name) {
+        return Err(ToolFailure("INVALID_RUN_AS"));
+    }
+
+    Err(ToolFailure("WORKER_RUN_AS_UNSUPPORTED"))
 }
 
 fn valid_local_user(name: &str) -> bool {

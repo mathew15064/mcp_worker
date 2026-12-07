@@ -15,7 +15,7 @@ use tower::ServiceExt;
 use crate::services::mcp_tool_service::{self,McpToolAuth,ToolFailure};
 use crate::worker_controller::WorkerEndpoint;
 
-const SERVER_INSTRUCTIONS: &str = "mcp_worker is a deterministic MCP-only local development execution harness.\n\nUse runtime_info to verify runtime identity, repo_snapshot near the start of a repository task, git_diff for bounded review, code_search before broad file reads, and file_read for bounded source inspection. Use check_run for finite checks, managed process tools for long-running tasks, artifact_collect for evidence, terminal_list for enrolled Worker targets, and workspace_exec only as the generic fallback.\n\nUse file_write for intentional full replacements and file_patch for exact localized edits. expected_sha256 is an advisory read/check/write guard, not atomic compare-and-swap. If a mutation result is uncertain, read back the file; never retry blindly. Review actual changes and run relevant checks before claiming task completion. Keep execution deterministic and bounded. Do not invent file references, credentials, deployment state, or test results.";
+const SERVER_INSTRUCTIONS: &str = "mcp_worker is a deterministic MCP-only local development execution harness.\n\nUse runtime_info to verify runtime identity, repo_snapshot near the start of a repository task, git_diff for bounded review, code_search before broad file reads, and file_read for bounded source inspection. Use check_run for finite checks, managed process tools for long-running tasks, artifact_collect for evidence, terminal_list for enrolled Worker targets, and workspace_exec only as the generic fallback.\n\nUse file_write for intentional full replacements and file_patch for exact localized edits. expected_sha256 is an advisory read/check/write guard, not atomic compare-and-swap. If a mutation result is uncertain, read back the file; never retry blindly. Review actual changes and run relevant checks before claiming task completion. Keep execution deterministic and bounded. Worker operations execute as the existing local OS account; run_as is a deprecated unsupported field. Do not supply it. Do not invent file references, credentials, deployment state, or test results.";
 
 pub(crate) const LEGACY_TOOLS: [&str;15] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","file_read","file_write","file_patch","process_start","process_status","process_stop","process_logs","repo_snapshot","git_diff","code_search","check_run"];
 pub(crate) const IMPLEMENTED_TOOLS: [&str;16] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","file_read","file_write","file_patch","process_start","process_status","process_stop","process_logs","repo_snapshot","git_diff","code_search","check_run","code_mode"];
@@ -211,6 +211,7 @@ fn tool_error(error: ToolFailure) -> CallToolResult {
         "WORKER_BUSY" => "Worker request capacity is exhausted.",
         "WORKER_DISCONNECTED" => "Worker disconnected while a job was running.",
         "INVALID_RUN_AS" => "run_as must be a valid local username.",
+        "WORKER_RUN_AS_UNSUPPORTED" => "Account switching via run_as is not supported by the Go Worker. No operation was dispatched.",
         "INVALID_GIT_REF" => "Git ref is invalid.",
         "INVALID_LINE_RANGE" => "Invalid file line range.",
         "INVALID_FILE_CONTENT" => "File content must be text.",
@@ -261,6 +262,21 @@ pub(crate) fn implemented_catalog() -> Option<Vec<Tool>> {
     let baseline:BaselineCatalog = serde_json::from_str(include_str!("../tests/fixtures/baseline-contracts.json")).ok()?;
     let mut catalog:Vec<Tool> = baseline.tools.into_iter()
         .filter(|tool| LEGACY_TOOLS.contains(&tool.name.as_ref())).collect();
+    // Keep the captured legacy fixture immutable. The compatibility field
+    // remains visible, but must not advertise account switching.
+    for tool in &mut catalog {
+        if let Some(properties) = Arc::make_mut(&mut tool.input_schema).get_mut("properties")
+            .and_then(serde_json::Value::as_object_mut)
+            && let Some(run_as) = properties.get_mut("run_as").and_then(serde_json::Value::as_object_mut)
+        {
+            run_as.insert("description".to_owned(),serde_json::json!("Deprecated legacy field. Omit it; Go Worker account switching is not supported."));
+            run_as.insert("deprecated".to_owned(),serde_json::json!(true));
+        }
+        if tool.name=="workspace_exec" {
+            let description = tool.description.as_deref().unwrap_or_default();
+            tool.description = Some(format!("{description} Executes as the existing local Worker OS account; run_as is not supported.").into());
+        }
+    }
     catalog.push(serde_json::from_value(serde_json::json!({
         "name":"code_mode",
         "description":"Execute bounded JavaScript orchestration on one explicit Worker. Use synchronous tools.<name>(arguments), omit worker/profile inside calls, and return JSON. Maximum 20 calls. Stops on tool error; completed writes are not rolled back. Never retry uncertain outcomes.",
