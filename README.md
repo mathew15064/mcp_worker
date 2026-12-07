@@ -86,7 +86,7 @@ There are **two separate installations**: the **MCP Server** (central gateway) a
 
 ### Step 1 — Deploy the MCP Server
 
-**Rust 4.0 local candidate — not published or deployment-authorized.**
+**Rust 4.1.0-rc.1 — owner-operated Personal Self-hosted production RC.** The RC is deployed in the reviewed environment; Stable and public redistribution are not approved. See the [current release checkpoint](docs/DEVELOPMENT_PLAN.md).
 
 Use a reviewed local image, Docker Engine, OpenSSL and flock. Configure a trusted
 HTTPS reverse proxy first and specify its actual immediate peer IP. Quick Setup
@@ -158,9 +158,9 @@ See the detailed [Remote MCP & OAuth guide](docs/REMOTE_MCP.md).
 | Repositories | `repo_snapshot`, `git_diff`, `code_search` | Inspect source, changes and code |
 | Checks | `check_run` | Run configured checks/tests |
 | Processes | `process_start`, `process_status`, `process_logs`, `process_stop` | Start, inspect and stop managed tasks |
-| Code Mode | `code_mode` | Bounded synchronous JavaScript orchestration of existing tools (Linux development candidate) |
+| Code Mode | `code_mode` | Bounded synchronous JavaScript orchestration of existing tools (Linux Personal Self-hosted RC) |
 
-Code Mode accepts an explicit Worker UUID, a JavaScript function body, and an optional timeout. Call tools synchronously as `tools.repo_snapshot({repo: "/workspace/project"})`, omitting the Worker/profile in subcalls, then return JSON. Each operation retains its existing authorization. No automatic retries or transactional rollback. Limits: 20 calls, 32 KiB script, 120 s wall time, 16 MiB engine heap, 128 KiB returned JSON. Code Mode subcalls share an in-memory per-OAuth-client rolling 60-second budget using the existing MCP rate setting. Token refresh does not reset that budget; process restart does. A global capacity cap fails closed. Legacy standalone tools and OAuth endpoint limits remain unchanged. Candidate is development-only pending release qualification.
+Code Mode accepts an explicit Worker UUID, a JavaScript function body, and an optional timeout. Call tools synchronously as `tools.repo_snapshot({repo: "/workspace/project"})`, omitting the Worker/profile in subcalls, then return JSON. Each operation retains its existing authorization. No automatic retries or transactional rollback. Limits: 20 calls, 32 KiB script, 120 s wall time, 16 MiB engine heap, 128 KiB returned JSON. Code Mode subcalls share an in-memory per-OAuth-client rolling 60-second budget using the existing MCP rate setting. Token refresh does not reset that budget; process restart does. A global capacity cap fails closed. Legacy standalone tools and OAuth endpoint limits remain unchanged. RC1 is operational in the reviewed owner deployment; independent automatic client tool selection is not yet verified. See [security boundaries](docs/SECURITY_MODEL.md).
 
 Tools accept `worker: "<UUID>"` for explicit Worker selection. Legacy `profile` arguments remain supported for compatible older workflows.
 

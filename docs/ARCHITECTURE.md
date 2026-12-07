@@ -1,4 +1,4 @@
-# MCP Worker 4.0 architecture
+# MCP Worker 4.1 architecture
 
 The Rust gateway is the only active application backend. React renders the
 same-origin dashboard; standalone Go Workers initiate authenticated outbound
@@ -16,7 +16,12 @@ service. The retired Node runtime is an independent rollback artifact.
   integration mode, not a production installation path.
 - gateway_router composes controllers over one database, session store and
   Worker broker. Routes -> Controller -> Service -> Repository -> SQLite.
-  MCP uses the same authorized services and exact 15-tool catalog.
+  MCP uses the same authorized services: fifteen unchanged legacy tools
+  plus `code_mode`. Code Mode runs bounded synchronous JavaScript in a
+  dedicated Linux subprocess, with no OS/module API; the parent validates
+  frames, binds one explicit Worker UUID and rechecks authorization before
+  each subcall. Subcall metadata is audited; completed operations are not
+  transactional or automatically rolled back.
 - SQLite uses WAL, foreign keys, bounded busy timeout, additive legacy-compatible
   schema validation, transactions and an exclusive cooperating Rust lease.
   Node does not honor that lease: stop it before cutover or rollback.
@@ -31,6 +36,6 @@ service. The retired Node runtime is an independent rollback artifact.
   is OS-account authority, not a sandbox.
 
 Follow AGENTS.md for code style and review. No speculative Batch Execute,
-Smart Context, stronger CAS, automated retention or Code Mode changes.
+Smart Context, stronger CAS, automated retention or additional Code Mode features.
 See [Security model](SECURITY_MODEL.md), [Release engineering](RELEASE_ENGINEERING.md)
 and [current development checkpoint](DEVELOPMENT_PLAN.md).

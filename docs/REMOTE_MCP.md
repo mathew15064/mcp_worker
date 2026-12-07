@@ -7,7 +7,9 @@ mcp_worker is model-agnostic: it can be used from **any client that implements t
 The default standalone endpoint is loopback HTTP; a cloud connector cannot
 reach it. Do not forward the standalone HTTP port or expose the SQLite database volume. Remote
 configuration is an advanced deployment, not an automatically enabled
-feature. The external HTTPS flow is not yet end-to-end release-certified.
+feature. RC1 external HTTPS, OAuth/PKCE and actual ChatGPT tool calls have
+been verified in the reviewed Personal Self-hosted deployment. Independent
+automatic tool selection, other clients and other deployments remain unverified.
 
 Use a trusted HTTPS origin: either an operator-controlled hostname
 (`https://mcp.example.com`) or a public IP with an IP-address certificate

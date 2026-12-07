@@ -1,7 +1,9 @@
-# Quick Setup — Rust 4.0
+# Quick Setup — Rust 4.1
 
-This is an isolated local candidate, not a published release or authorization to
-deploy. Review the selected image ID and the deployment preflight separately.
+The 4.1 RC1 has been deployed in the reviewed Personal Self-hosted environment.
+This guide is not a public release or authorization for another deployment.
+Review the exact image ID and deployment preflight separately; Stable remains
+on hold pending recovery and candidate qualification.
 
 ## Fresh installation
 

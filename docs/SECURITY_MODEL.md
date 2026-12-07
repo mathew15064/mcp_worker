@@ -43,9 +43,32 @@ routes. Do not treat an unsigned local artifact as an authenticated
 public release. See [Worker lifecycle](../worker/README.md) and
 [release engineering](RELEASE_ENGINEERING.md).
 
-Historical candidates passed isolated Linux tests and scoped dependency scans. This is
-not a security certification, and does not establish native macOS/Windows
-installer safety, systemd rollback, or an external HTTPS deployment.
+RC1 passed isolated Linux tests, scoped dependency scans and actual external
+HTTPS/ChatGPT integration in the reviewed owner deployment. This is not a
+security certification or evidence for native macOS/Windows installers,
+systemd lifecycle, untrusted multi-tenant hosting or other deployments.
+
+## Code Mode (Linux Personal Self-hosted)
+
+- The QuickJS-NG 0.18.0 runner (rquickjs 0.15.0) accepts source and JSON only,
+  without OS/module APIs. It runs in a fresh subprocess with cleared
+  environment, closed inherited descriptors, fail-closed seccomp, 128 MiB
+  address-space limit, 16 MiB JS heap and 5 s CPU limit.
+- One runner at a time; 32 KiB script, 20 subcalls, 120 s maximum wall time
+  and 128 KiB final JSON. The parent binds an explicit Worker UUID, rejects
+  Worker/profile overrides and rechecks authorization for each subcall.
+- Subcalls share the rolling per-OAuth-client rate budget; token refresh
+  does not reset it, process restart does. Legacy tool limits are unchanged.
+  Admission and completion metadata are audited without raw subcall payloads;
+  other audit records remain subject to their existing redaction rules.
+- Completed writes are not rolled back if a later call fails. Uncertain
+  outcomes require read-back, not blind retries. Expected-hash writes remain
+  advisory, not atomic compare-and-swap.
+- The scoped native review retained two allocation/error-path leak risks
+  and optional refcount hardening as accepted residuals for owner use.
+  It was not a complete engine audit. Keep the hardened Linux runtime and
+  trusted-owner scope; do not expose Code Mode as a general sandbox for
+  untrusted tenants. See the [release evidence](DEVELOPMENT_PLAN.md).
 
 ## Retired distribution modes
 

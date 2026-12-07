@@ -56,5 +56,16 @@ Keep the independently verified Node rollback runtime and previous accepted
 Rust image. Stop Rust before starting Node against the CURRENT compatible
 database to preserve post-cutover writes. Keep the verified backups.
 Check integrity, OAuth, Passkey, encrypted settings and Worker identity.
-The isolated rollback drill passed; actual production paths, backups,
-credentials and deployment have not been inspected or authorized.
+The isolated current-database rollback drill passed. For the reviewed 4.1 RC1
+production cutover, the local online encrypted backup passed HMAC, AES-GCM,
+both SHA-256 checks, SQLite integrity and foreign-key verification. Previous
+Rust and Node rollback runtimes were retained. This does not authorize
+another cutover or a post-acceptance rollback. Use the current compatible
+database; do not overwrite newer writes with the pre-cutover snapshot.
+
+Off-host recovery remains blocked: a dedicated SSH host pin is verified,
+but existing SSH authentication was denied and independent recovery key
+custody is unverified. No off-host backup transfer or restore has occurred.
+Retain all existing backups and keys privately. Stable requires a verified
+off-host encrypted snapshot and independent recovery material, followed
+by an isolated restore check.

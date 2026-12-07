@@ -1,5 +1,27 @@
 # Changelog
 
+## v4.1.0-rc.1 — 2026-12-07 (Personal Self-hosted RC)
+
+- Source tag resolves to commit `d1d1f12b64e4be6e57cb94a1becba8894072f86a`.
+- Adds bounded Linux Code Mode as the sixteenth MCP tool; preserves the
+  fifteen legacy contracts, OAuth, WSS, SQLite and existing Worker/UI artifacts.
+- Owner-approved production cutover completed with verified local encrypted
+  backup and previous Rust/Node rollback artifacts retained.
+- Final source regression: 668 passed, zero failed or ignored (70 suites);
+  strict all-target Clippy passed. Actual ChatGPT integration: six of seven
+  gates passed; independent automatic tool selection remains unverified.
+- Personal Self-hosted only. No public binary release or Stable approval.
+  Off-host recovery remains blocked. See [release evidence](docs/DEVELOPMENT_PLAN.md).
+
+## v4.0.0-personal-rc.1 — 2026-12-06 (historical Personal Self-hosted candidate)
+
+- Source commit `9b8aef7537c29b3db236c3c09e92cb06fe5bbb1d`.
+- Rust-only active gateway, fifteen MCP tools, SQLite and pinned Personal
+  Worker distribution; retained independent Node rollback.
+- Superseded in the reviewed owner deployment by 4.1 RC1. Historical
+  qualification remains separate from the current release.
+
+
 ## v2.0.0-rc.2 — 2026-11-15 (public Docker image candidate)
 
 - Published Linux/amd64 Docker image `mathew15604/mcp-worker:2.0.0-rc.2` from

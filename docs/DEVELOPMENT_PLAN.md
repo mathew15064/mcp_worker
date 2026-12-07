@@ -1,3 +1,78 @@
+# MCP Worker 4.1 — current release checkpoint
+
+Updated 2026-12-07 ICT. Owner-operated Personal Self-hosted only.
+RC1 is live; Stable candidate and publication are HOLD. This documentation
+update does not change the RC1 runtime or authorize another deployment.
+
+## Current release evidence index
+
+Source: `dev/laravel-rust-v4`, immutable tag `v4.1.0-rc.1` at
+`d1d1f12b64e4be6e57cb94a1becba8894072f86a`. All 327 original source
+inventory entries matched at S02 qualification (before this docs update).
+The 4.0 rollback source is `9b8aef7537c29b3db236c3c09e92cb06fe5bbb1d`.
+
+| Evidence | Result / identity |
+| --- | --- |
+| RC1 source fingerprint | `729ef0b32350307c541fbb4e86c94373d0754e856953bb7a900b53196aec6a36` |
+| Full catalog hash (16 tools) | `f4c92c43367155e76e6027aac834ae2d53ea70c0c469d6a65dd64e49deb7766d` |
+| Arch qualified binary SHA-256 | `1ab70d3308d0d07c1ea9b5018d1b6768050058dd0bfc3ec24fccff6119530e37` |
+| VPS binary SHA-256 | `848c6c8b9d4d7c4961d071b51a021ca9cb02e5a21fc00c13a1bc372920c16d4e` |
+| VPS local Docker image ID | `sha256:dc873d6ff999e7887ea848ce288a1b6f3d0b4272698e7397cd4c07ce53e53449` |
+| Go Worker 2.4.3 manifest SHA-256 | `174f096f7f370094ef702cdbb13ebb496dda461a92158f6e52936dfcab82b93e` |
+| UI inventory SHA-256 | `60ef1cf7cc804b0572b6ef9da8a3d7474cc564290b442e9c1f2ecc87b5a35113` |
+| S02 full regression | 668 passed, 0 failed, 0 ignored; 70 suites; exit 0 |
+| S02 strict all-target Clippy | exit 0, warnings denied; cached check reused |
+| Actual ChatGPT integration | 6/7; independent automatic selection unverified |
+| Local recovery | encrypted snapshot verified; previous Rust/Node retained |
+| Off-host recovery | BLOCKED: SSH authentication and independent key custody |
+
+The VPS and Arch binaries differ in bytes; build-path differences were
+observed and the owner accepted the VPS artifact for RC1. The hashes above
+are not registry publication digests. Runtime Git SHA/build time are not
+embedded; source and image identity are recorded independently.
+
+Evidence paths below are relative to the Arch `rust-backend/` directory;
+these local artifacts are not tracked release downloads. Preserve them
+outside disposable caches before release or host migration.
+
+| Evidence file | SHA-256 |
+| --- | --- |
+| `target/code-mode-b03/qualification/source-inventory.json` | `ef7856a0ba726ce85c1f84ec4fa869aaf106b35464bf69d1cfef36a99b977f97` |
+| `target/code-mode-b03/qualification/qualification-record.json` | `b54a3ebc76fe1edd8450688be08574d142acecdc6feda0d55eeb1ecc6ce9b649` |
+| `target/code-mode-b03/qualification/native-security-disposition.json` | `a4a99c48ee353cb121153e54dd295149d5f781c0b896d851a82e3af9d44dff80` |
+| `target/stable-s02/tests.log` | `a056ffd9ce996f3d6868924d3fb5e38cf1ab340f9049bc16f138986442b5be1f` |
+| `target/stable-s02/clippy.log` | `d6f14fa414f78cc9fa069b992a2381a482fd9b613d9c0482bf01a39931f158e1` |
+
+S02 ran 2026-12-07 00:59:00–01:02:54 UTC in the pinned Rust 1.99.1
+offline builder; `tests.exit` and `clippy.exit` are both zero. The earlier
+668-test run predates the last queue change; the new full run closes that
+gap. The original qualification and native disposition records retain
+their historical HOLD wording; later owner acceptance and production
+integration do not rewrite those records.
+
+The scoped benchmark used 30 samples per mode, local HTTPS/Go WSS:
+median 418.844 to 49.597 ms, response bytes 45198 to 1535. This is not
+end-to-end ChatGPT latency or a VPS benchmark. The dated dependency scan
+and accepted native risks are scoped, not a full security certification.
+
+## Stable release gates
+
+S01 disk cleanup is complete (89% to 84% VPS utilization at verification);
+off-host recovery is blocked. S02 final qualification is complete for RC1.
+S03 documentation and evidence are prepared; Stable version preparation
+and exact candidate qualification remain on hold until recovery is verified.
+No public signing/distribution, untrusted multi-tenant hosting, or automatic
+tool-selection guarantee is in scope. Retain the native/platform,
+redistribution-notice and external-provider limitations below.
+See [release checklist](RELEASE_CHECKLIST.md) and [backup/restore](BACKUP_RESTORE.md).
+
+---
+
+## Historical 4.0 checkpoint (preserved verbatim)
+
+The following text describes the previous 4.0 development checkpoint, not
+the current production or release authorization.
+
 # MCP Worker 4.0 — current development and cleanup checkpoint
 
 Updated 2026-12-06 ICT. Isolated workspace only; deployment NOT AUTHORIZED.

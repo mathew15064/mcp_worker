@@ -1,4 +1,4 @@
-# SQLite-only release engineering (development)
+# SQLite-only release engineering (Personal Self-hosted)
 
 This branch builds **one application image and one SQLite app-data volume**. There is no MySQL image, MySQL driver, online database conversion or dual database mode. The earlier `v2.0.0-rc.2` image/tag is historical and is **not** evidence for this source commit.
 
@@ -39,4 +39,4 @@ The scanner image, vulnerability DB and application image must already be cached
 
 ## Release boundary
 
-A passing local build is a **source candidate**, not proof that production signing roots, external HTTPS/ChatGPT OAuth, off-host recovery, supply-chain/license review or target-platform Worker installers have been approved. Until independent release-signing approval, `/worker/install*` and `/worker/dist/*` remain HTTP 503. A new immutable tag/digest requires explicit release authorization; do not rewrite `v2.0.0-rc.2`.
+A passing local build is a **source candidate**, not a deployment or publication approval. RC1 has actual HTTPS/ChatGPT OAuth evidence for the reviewed owner deployment; off-host recovery, full redistribution notices, signing and native installer acceptance remain separate gates. Stable requires an exact candidate qualification after any version/source change. See [current release evidence](DEVELOPMENT_PLAN.md). Until independent release-signing approval, `/worker/install*` and `/worker/dist/*` remain HTTP 503. A new immutable tag/digest requires explicit release authorization; do not rewrite `v2.0.0-rc.2`.
