@@ -16,6 +16,7 @@ use url::Url;
 use crate::auth::oauth_resource_service::{self, AuthenticationError};
 use crate::database::runtime::DatabaseRuntime;
 use crate::services::mcp_audit_service::{self,RequestAudit,RESPONSE_AUDIT_LIMIT};
+use crate::services::mcp_performance::{Perf,RequestPerf,Stage};
 
 const MCP_REQUEST_LIMIT: usize = 1024*1024;
 const MCP_JSON_RESPONSE_LIMIT: usize = 8*1024*1024;
@@ -96,14 +97,36 @@ async fn transport(
     State(context): State<Arc<McpEndpoint>>,
     Extension(slots): Extension<Arc<Semaphore>>,
     Extension(subcall_rate): Extension<Arc<tokio::sync::Mutex<crate::auth::rate_limiter::SubcallRateLimiter>>>,
+    request: Request,
+) -> Response {
+
+    let mut timing = RequestPerf::begin();
+    let perf = timing.as_ref().map(|timing| timing.perf.clone()).unwrap_or_default();
+    let response = transport_inner(context,slots,subcall_rate,request,&perf,&mut timing).await;
+    if let Some(mut timing) = timing {
+        timing.response(response.status().as_u16());
+        timing.complete("handler_return");
+    }
+    response
+}
+
+async fn transport_inner(
+    context: Arc<McpEndpoint>,
+    slots: Arc<Semaphore>,
+    subcall_rate: Arc<tokio::sync::Mutex<crate::auth::rate_limiter::SubcallRateLimiter>>,
     mut request: Request,
+    perf: &Perf,
+    timing: &mut Option<RequestPerf>,
 ) -> Response {
 
     if let Some(response) = unavailable(&context) {
         return response;
     }
 
-    let base = match current_public_base(&context).await {
+    let base_started = perf.start();
+    let base_result = current_public_base(&context).await;
+    perf.record(Stage::PublicBase,base_started);
+    let base = match base_result {
         Ok(base) => base,
         Err(response) => return response,
     };
@@ -115,19 +138,26 @@ async fn transport(
     // Bound handler work before queuing for the database or reading a body.
     // Invalid bearer syntax still follows the authentication contract. A full
     // gate refuses immediately; no unverified principal is used for audit.
-    let Ok(slot) = slots.try_acquire_owned() else {
+    let Ok(slot) = slots.clone().try_acquire_owned() else {
+        perf.admission(false,MCP_IN_FLIGHT_LIMIT-slots.available_permits());
         return status_failure(StatusCode::TOO_MANY_REQUESTS,"Too many MCP requests","MCP_BUSY");
     };
 
+    perf.admission(true,MCP_IN_FLIGHT_LIMIT-slots.available_permits());
     let resource = format!("{base}/mcp");
     let Some(connection) = context.database.connection() else {
         return status_failure(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable", "UNCONFIGURED");
     };
+    let lock_started = perf.start();
     let mut connection = connection.lock().await;
+    perf.record(Stage::AuthDbWait,lock_started);
+    let auth_started = perf.start();
     let now = DateTime::<Utc>::from(SystemTime::now());
-    let principal = match oauth_resource_service::verify_access_token(
+    let verified = oauth_resource_service::verify_access_token(
         &mut connection, token, &resource, now,
-    ).await {
+    ).await;
+    perf.record(Stage::Auth,auth_started);
+    let principal = match verified {
         Ok(principal) => principal,
         Err(error) => return authentication_failure(&base, error),
     };
@@ -135,25 +165,30 @@ async fn transport(
     let started = Instant::now();
     let token = zeroize::Zeroizing::new(token.to_owned());
     let auth = Arc::new(crate::services::mcp_tool_service::McpToolAuth {
-        token:token.clone(),resource:resource.clone(),strict_worker:false,
+        token:token.clone(),resource:resource.clone(),strict_worker:false,perf:perf.clone(),
     });
     drop(connection);
     request.headers_mut().remove(header::AUTHORIZATION);
     let (parts,body) = request.into_parts();
     let method = parts.method.as_str().to_owned();
-    let bytes = match tokio::time::timeout(MCP_BODY_READ_TIMEOUT,to_bytes(body,MCP_REQUEST_LIMIT)).await {
+    let body_started = perf.start();
+    let body_result = tokio::time::timeout(MCP_BODY_READ_TIMEOUT,to_bytes(body,MCP_REQUEST_LIMIT)).await;
+    perf.record(Stage::BodyRead,body_started);
+    let bytes = match body_result {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(_)) => {
             let mut audit = RequestAudit::capture(&method,None,0,&token,started);
+            audit.perf = perf.clone();
             audit.mark_request_truncated();
             let response = status_failure(StatusCode::PAYLOAD_TOO_LARGE,"Request body unavailable or too large","MCP_REQUEST_LIMIT");
-            return finish_response(context,principal,audit,token,response,slot).await;
+            return finish_response(context,principal,audit,token,response,slot,timing.take()).await;
         }
         Err(_) => {
             let mut audit = RequestAudit::capture(&method,None,0,&token,started);
+            audit.perf = perf.clone();
             audit.mark_request_truncated();
             let response = status_failure(StatusCode::REQUEST_TIMEOUT,"MCP request body timed out","MCP_REQUEST_TIMEOUT");
-            return finish_response(context,principal,audit,token,response,slot).await;
+            return finish_response(context,principal,audit,token,response,slot,timing.take()).await;
         }
     };
     // GET audit metadata follows the baseline method/query projection.
@@ -163,7 +198,8 @@ async fn transport(
     } else {
         serde_json::from_slice::<serde_json::Value>(&bytes).ok()
     };
-    let audit = RequestAudit::capture(&method,parsed.as_ref(),bytes.len(),&token,started);
+    let mut audit = RequestAudit::capture(&method,parsed.as_ref(),bytes.len(),&token,started);
+    audit.perf = perf.clone();
     let legacy_task = parsed.as_ref().is_some_and(|value| {
         value.get("method").and_then(serde_json::Value::as_str)==Some("tools/call")
             && value.get("params").is_some_and(|params| params.get("task").is_some())
@@ -186,7 +222,7 @@ async fn transport(
         None => status_failure(StatusCode::SERVICE_UNAVAILABLE,"MCP runtime unavailable","UNCONFIGURED"),
     };
 
-    finish_response(context,principal,audit,token,response,slot).await
+    finish_response(context,principal,audit,token,response,slot,timing.take()).await
 }
 
 /// finish_response
@@ -200,6 +236,7 @@ async fn finish_response(
     token: zeroize::Zeroizing<String>,
     response: Response,
     slot: OwnedSemaphorePermit,
+    mut timing: Option<RequestPerf>,
 ) -> Response {
 
     let response = if has_content_type(&response,"text/event-stream") {
@@ -218,8 +255,23 @@ async fn finish_response(
         finish_audit(&context,&principal,audit,&token,response).await
     };
     let (parts,body) = response.into_parts();
-    let body = Body::from_stream(stream::unfold((body.into_data_stream(),slot), |(mut body,slot)| async move {
-        body.next().await.map(|chunk| (chunk,(body,slot)))
+    if let Some(timing) = timing.as_mut() {
+        timing.response(parts.status.as_u16());
+    }
+    let body = Body::from_stream(stream::unfold((body.into_data_stream(),slot,timing), |(mut body,slot,mut timing)| async move {
+        match body.next().await {
+            Some(chunk) => {
+                if chunk.is_err() && let Some(timing) = timing.as_mut() {
+                    timing.perf.stream_failed();
+                    timing.complete("stream_error");
+                }
+                Some((chunk,(body,slot,timing)))
+            }
+            None => {
+                if let Some(timing) = timing.as_mut() { timing.complete("complete"); }
+                None
+            }
+        }
     }));
     Response::from_parts(parts,body)
 }
@@ -277,7 +329,10 @@ async fn finish_stream_audit(state: StreamAudit,failed: bool) {
 
     let payload = mcp_audit_service::capture_sse_payload(&state.captured,state.truncated,&state.token);
     if let Some(database) = state.database.connection() {
+        let lock_started = state.audit.perf.start();
         let mut connection = database.lock().await;
+        state.audit.perf.record(Stage::AuditDbWait,lock_started);
+        if failed { state.audit.perf.stream_failed(); }
         state.audit.finish(&mut connection,&state.principal,state.status,payload,failed).await;
     }
 }
@@ -326,7 +381,9 @@ async fn finish_audit(
     };
 
     if let Some(database) = context.database.connection() {
+        let lock_started = audit.perf.start();
         let mut connection = database.lock().await;
+        audit.perf.record(Stage::AuditDbWait,lock_started);
         audit.finish(&mut connection,principal,response.status().as_u16(),payload,false).await;
     }
 
@@ -521,7 +578,7 @@ mod tests {
             .body(Body::from_stream(stream::iter(chunks.into_iter().map(Ok::<_,std::io::Error>)))).expect("stream");
         let slot = slots.clone().try_acquire_owned().expect("admit");
         let audit = RequestAudit::capture("POST",None,0,"",Instant::now());
-        let response = finish_response(context.clone(),principal,audit,zeroize::Zeroizing::new(String::new()),response,slot).await;
+        let response = finish_response(context.clone(),principal,audit,zeroize::Zeroizing::new(String::new()),response,slot,None).await;
         assert_eq!(slots.available_permits(),0);
         let mut connection = context.database.connection().expect("DB").lock().await;
         let count:i64 = laravel::db::sqlx::query_scalar("SELECT COUNT(*) FROM mcp_request_audit")
@@ -550,7 +607,7 @@ mod tests {
         let response = Response::builder().header(header::CONTENT_TYPE,"text/event-stream").body(body).expect("stream");
         let slot = slots.clone().try_acquire_owned().expect("admit");
         let audit = RequestAudit::capture("POST",None,0,"",Instant::now());
-        let response = finish_response(context.clone(),principal,audit,zeroize::Zeroizing::new(String::new()),response,slot).await;
+        let response = finish_response(context.clone(),principal,audit,zeroize::Zeroizing::new(String::new()),response,slot,None).await;
         assert!(to_bytes(response.into_body(),MCP_JSON_RESPONSE_LIMIT+1024).await.is_err());
         assert_eq!(slots.available_permits(),1);
         let mut connection = context.database.connection().expect("DB").lock().await;
@@ -564,7 +621,7 @@ mod tests {
         let slot = slots.clone().try_acquire_owned().expect("admit again");
         let audit = RequestAudit::capture("POST",None,0,"",Instant::now());
         let (_,principal,_) = stream_fixture().await;
-        let response = finish_response(context.clone(),principal,audit,zeroize::Zeroizing::new(String::new()),response,slot).await;
+        let response = finish_response(context.clone(),principal,audit,zeroize::Zeroizing::new(String::new()),response,slot,None).await;
         assert_eq!(slots.available_permits(),0);
         drop(response);
         assert_eq!(slots.available_permits(),1);

@@ -62,9 +62,11 @@ impl ServerHandler for McpTools {
         // rmcp's typed request drops the legacy task field. Reject it before
         // any operation, and refuse unsupported multi-round-trip retries.
         if self.legacy_task || request.input_responses.is_some() || request.request_state.is_some() {
+            self.auth.perf.tool_error();
             return Err(ErrorData::invalid_params("Task execution and request resumption are not supported",None));
         }
 
+        self.auth.perf.tool(request.name.as_ref());
         let arguments = request.arguments.unwrap_or_default();
         let result = if request.name.as_ref()=="code_mode" {
             let authorized = async {
@@ -76,7 +78,7 @@ impl ServerHandler for McpTools {
             match authorized {
                 Ok(()) => {
                     let mut tools=self.clone();
-                    tools.auth=Arc::new(McpToolAuth {token:self.auth.token.clone(),resource:self.auth.resource.clone(),strict_worker:true});
+                    tools.auth=Arc::new(McpToolAuth {token:self.auth.token.clone(),resource:self.auth.resource.clone(),strict_worker:true,perf:self.auth.perf.clone()});
                     let result=tokio::select! {
                         biased;
                         _=context.ct.cancelled()=>Err(ToolFailure("CODE_MODE_OUTCOME_UNKNOWN")),
@@ -87,10 +89,12 @@ impl ServerHandler for McpTools {
                     };
                     if result.is_ok() {
                         let Some(database)=self.worker.database().connection() else {
+                            self.auth.perf.tool_error();
                             return Ok(tool_error(ToolFailure("DATABASE_UNAVAILABLE")).into());
                         };
                         let mut connection=database.lock().await;
                         if let Err(error)=mcp_tool_service::verify_terminal(&mut connection,&self.auth).await {
+                            self.auth.perf.tool_error();
                             return Ok(tool_error(error).into());
                         }
                     }
@@ -101,13 +105,18 @@ impl ServerHandler for McpTools {
         } else if LEGACY_TOOLS.contains(&request.name.as_ref()) {
             self.dispatch_existing(request.name.as_ref(),arguments).await
         } else {
+            self.auth.perf.tool_error();
             return Err(ErrorData::invalid_params("Unknown or unavailable tool",None));
         };
 
+        if result.is_err() { self.auth.perf.tool_error(); }
         let response = match result {
             Ok(value) => {
                 let mut response = CallToolResult::structured(value.clone());
-                let text = serde_json::to_string_pretty(&value).map_err(|_| ErrorData::internal_error("Serialization failed",None))?;
+                let text = serde_json::to_string_pretty(&value).map_err(|_| {
+                    self.auth.perf.tool_error();
+                    ErrorData::internal_error("Serialization failed",None)
+                })?;
                 response.content = vec![ContentBlock::text(text)];
                 response
             }
@@ -130,19 +139,27 @@ impl McpTools {
                 .map_err(|_|ToolFailure("DATABASE_UNAVAILABLE"))?;
             if !self.subcall_rate.lock().await.admit(&principal.client_id,limit,std::time::Instant::now()) {
                 code_mode_subcall(&mut connection,&principal,name,&invocation,"denied",Some("CODE_MODE_RATE_LIMIT")).await
-                    .map_err(|_|ToolFailure("CODE_MODE_AUDIT_UNAVAILABLE"))?;
+                    .map_err(|_|{
+                        self.auth.perf.audit_failed();
+                        ToolFailure("CODE_MODE_AUDIT_UNAVAILABLE")
+                    })?;
                 return Err(ToolFailure("CODE_MODE_RATE_LIMIT"));
             }
             code_mode_subcall(&mut connection,&principal,name,&invocation,"admitted",None).await
-                .map_err(|_|ToolFailure("CODE_MODE_AUDIT_UNAVAILABLE"))?;
+                .map_err(|_|{
+                    self.auth.perf.audit_failed();
+                    ToolFailure("CODE_MODE_AUDIT_UNAVAILABLE")
+                })?;
             principal
         };
         let result=self.dispatch_existing(name,arguments).await;
+        if result.is_err() { self.auth.perf.tool_error(); }
         let mut connection=database.lock().await;
         let error=result.as_ref().err().map(|error|error.0);
         // Admission already records the operation if the waiter is canceled.
         // Never retry a tool because recording its completion failed.
         if code_mode_subcall(&mut connection,&principal,name,&invocation,"completed",error).await.is_err() {
+            self.auth.perf.audit_failed();
             return Err(ToolFailure("CODE_MODE_OUTCOME_UNKNOWN"));
         }
         result

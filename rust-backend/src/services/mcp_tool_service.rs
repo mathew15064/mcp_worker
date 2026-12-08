@@ -11,6 +11,7 @@ pub(crate) struct McpToolAuth {
     pub token: Zeroizing<String>,
     pub resource: String,
     pub strict_worker: bool,
+    pub perf: crate::services::mcp_performance::Perf,
 }
 
 #[derive(Debug)]

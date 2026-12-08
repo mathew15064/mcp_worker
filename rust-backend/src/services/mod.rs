@@ -22,6 +22,7 @@ pub mod mcp_tool_service;
 pub(crate) mod runtime_info_service;
 pub(crate) mod coding_result_service;
 pub mod mcp_audit_service;
+pub(crate) mod mcp_performance;
 pub(crate) mod ui_state_service;
 
 pub(crate) mod passkey_service;

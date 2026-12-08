@@ -895,3 +895,53 @@ async fn file_write_preserves_baseline_json_body_limit() {
         .fetch_one(&mut *connection).await.expect("no dispatch");
     assert_eq!(count,0);
 }
+
+/// Explicit opt-in benchmark: real authenticated router, disposable SQLite,
+/// bounded concurrency and response drain; never contacts an enrolled Worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+#[ignore = "explicit performance fixture"]
+async fn performance_authenticated_fixture_benchmark() {
+
+    let requests = std::env::var("MCP_PERF_BENCH_REQUESTS").ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| (400..=10_000).contains(value) && value % 8 == 0)
+        .unwrap_or(400);
+    for concurrency in [1, 4, 8] {
+        let (router, _) = fixture(true).await;
+        let authorization = format!("Bearer {TOKEN}");
+        for _ in 0..50 {
+            let (status, _, json) = invoke(&router,"POST","/mcp",Some(&authorization),CALL).await;
+            assert_eq!(status,StatusCode::OK);
+            assert_eq!(json["result"]["structuredContent"]["tool_count"],16);
+        }
+        for round in 1..=3 {
+            let started = std::time::Instant::now();
+            let mut tasks = Vec::new();
+            for _ in 0..concurrency {
+                let router = router.clone();
+                let authorization = authorization.clone();
+                tasks.push(tokio::spawn(async move {
+                    let mut durations = Vec::new();
+                    for _ in 0..(requests/concurrency) {
+                        let started = std::time::Instant::now();
+                        let (status, _, json) = invoke(&router,"POST","/mcp",Some(&authorization),CALL).await;
+                        assert_eq!(status,StatusCode::OK);
+                        assert_eq!(json["result"]["structuredContent"]["tool_count"],16);
+                        durations.push(started.elapsed().as_micros() as u64);
+                    }
+                    durations
+                }));
+            }
+            let mut durations = Vec::new();
+            for task in tasks { durations.extend(task.await.expect("fixture task")); }
+            let elapsed = started.elapsed().as_secs_f64();
+            durations.sort_unstable();
+            let percentile = |p: usize| durations[(durations.len()*p).div_ceil(100)-1];
+            println!("PERF_BENCH {}",serde_json::json!({
+                "concurrency":concurrency,"round":round,"requests":durations.len(),
+                "rps":durations.len() as f64/elapsed,"p50_us":percentile(50),
+                "p95_us":percentile(95),"p99_us":percentile(99)
+            }));
+        }
+    }
+}

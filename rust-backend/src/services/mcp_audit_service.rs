@@ -7,6 +7,7 @@ use regex::Regex;
 use serde_json::{Map,Value,json};
 
 use crate::auth::oauth_resource_service::AuthenticatedPrincipal;
+use crate::services::mcp_performance::{Perf,Stage};
 use crate::repositories::mcp_audit_repository::{self,AuditPayload,AuditResult,McpAudit};
 
 pub(crate) const REQUEST_AUDIT_LIMIT: usize = 32*1024;
@@ -19,6 +20,7 @@ pub(crate) struct RequestAudit {
     tool_name: Option<String>,
     payload: AuditPayload,
     started: Instant,
+    pub(crate) perf: Perf,
 }
 
 impl RequestAudit {
@@ -39,7 +41,7 @@ impl RequestAudit {
                 None => omitted_payload(body_bytes>0),
             }
         };
-        Self {method,tool_name,payload,started}
+        Self {method,tool_name,payload,started,perf:Perf::default()}
     }
 
     pub(crate) fn mark_request_truncated(&mut self) {
@@ -70,7 +72,10 @@ impl RequestAudit {
             actor_id:&principal.actor_id,method:&self.method,tool_name:self.tool_name.as_deref(),
             result,http_status,duration_ms,request:self.payload,response,created_at:&created_at,
         };
-        let _ = mcp_audit_repository::record(connection,&audit).await;
+        let write_started = self.perf.start();
+        let written = mcp_audit_repository::record(connection,&audit).await;
+        self.perf.record(Stage::AuditWrite,write_started);
+        if written.is_err() { self.perf.audit_failed(); }
     }
 }
 

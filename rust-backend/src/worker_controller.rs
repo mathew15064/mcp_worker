@@ -9,6 +9,7 @@ use tokio::sync::{Mutex, watch, mpsc, oneshot, Semaphore, OwnedSemaphorePermit};
 use crate::database::runtime::DatabaseRuntime;
 use crate::repositories::worker_repository::{self, WorkerScope};
 use crate::services::worker_execution_service::{self, ExecutionError};
+use crate::services::mcp_performance::{Perf,Stage};
 use crate::services::worker_action_service::{RemoteUninstallAuthorization,AuthorizedMutationError,WorkerActionError};
 use crate::services::mcp_tool_service::{self as mcp_tools,McpToolAuth,ToolFailure,McpJobRequest,FileMutationRequest,McpJobKind,ResolvedTarget};
 use crate::auth::oauth_resource_service::AuthenticatedPrincipal;
@@ -151,7 +152,7 @@ struct LiveConnection {
 enum FrameTarget {
     ConnectionProbe,
     Job(String),
-    McpJob { id:String, auth:Arc<McpToolAuth>, target:String, principal_id:String, client_id:String, owner:Option<String>, profile_id:Option<String> },
+    McpJob { id:String, auth:Arc<McpToolAuth>, target:String, principal_id:String, client_id:String, owner:Option<String>, profile_id:Option<String>, queued_at:Option<Instant> },
     UpdateCheck(String),
     RemoteUninstall {id:String,authorization:Arc<RemoteUninstallAuthorization>},
     Stream { id: String, closing: bool },
@@ -655,9 +656,15 @@ impl WorkerEndpoint {
     /// logical operation by execute_file_mutation.
     async fn execute_mcp_stage(&self,auth: Arc<McpToolAuth>,request: McpJobRequest,binding:Option<&MutationBinding>) -> Result<serde_json::Value,ToolFailure> {
 
+        let perf = &auth.perf;
+        let dispatch_started = perf.start();
         let (job,target,principal) = {
+            let state_started = perf.start();
             let mut state = self.state.lock().await;
+            perf.record(Stage::DispatchStateWait,state_started);
+            let lock_started = perf.start();
             let mut connection = self.database.connection().ok_or(ToolFailure("DATABASE_UNAVAILABLE"))?.lock().await;
+            perf.record(Stage::DispatchDbWait,lock_started);
             let principal = mcp_tools::verify_terminal(&mut connection,&auth).await?;
             let scope = mcp_tools::fleet_scope(&principal)?;
             let target = mcp_tools::resolve_mcp_target(&mut connection,&scope,&request.target,&auth).await?;
@@ -693,15 +700,19 @@ impl WorkerEndpoint {
             };
             let queued = QueuedJob {
                 target:FrameTarget::McpJob { id:prepared.job_id.clone(), auth:auth.clone(), target:request.target.clone(),
-                    principal_id:principal.principal_id.clone(), client_id:principal.client_id.clone(), owner:principal.owner_user_id.clone(), profile_id:target.profile_id.clone() },frame:prepared.frame,
+                    principal_id:principal.principal_id.clone(), client_id:principal.client_id.clone(), owner:principal.owner_user_id.clone(), profile_id:target.profile_id.clone(), queued_at:perf.start() },frame:prepared.frame,
                 deadline:prepared.deadline,_budget:budget,
             };
             slot.send(queued);
             (prepared.outcome,target,principal)
         };
 
+        perf.record(Stage::DispatchPrepare,dispatch_started);
         let mutation_write = matches!(request.kind,McpJobKind::FileMutation {..});
-        let result = match tokio::time::timeout(Duration::from_millis(request.timeout_ms+3000),job).await {
+        let roundtrip_started = perf.start();
+        let outcome = tokio::time::timeout(Duration::from_millis(request.timeout_ms+3000),job).await;
+        perf.record(Stage::WorkerRoundtrip,roundtrip_started);
+        let result = match outcome {
             Ok(Ok(JobOutcome::Success(value))) => mcp_tools::job_result(&request.kind,&target,value),
             Ok(Ok(JobOutcome::Failure(_))) => Err(ToolFailure("WORKER_EXECUTION_FAILED")),
             Ok(Ok(JobOutcome::NotDispatched)) => Err(ToolFailure("WORKER_AUTHORITY_CHANGED")),
@@ -717,7 +728,9 @@ impl WorkerEndpoint {
         };
         let authority = async {
             let state = if binding.is_some() { Some(self.state.lock().await) } else { None };
+            let lock_started = perf.start();
             let mut connection = self.database.connection().ok_or(ToolFailure("DATABASE_UNAVAILABLE"))?.lock().await;
+            perf.record(Stage::ResultDbWait,lock_started);
             if binding.is_none() {
                 mcp_tools::audit_job(&mut connection,&principal,&target,&request.kind,&result).await;
             }
@@ -1214,7 +1227,17 @@ async fn send_queued_frame(
     queued: QueuedJob,
 ) -> Result<(),SocketClose> {
 
-    if !authorize_queued_frame(context,handle,&queued).await? {
+    let perf = match &queued.target {
+        FrameTarget::McpJob {auth,queued_at,..} => {
+            auth.perf.record(Stage::QueueWait,*queued_at);
+            auth.perf.clone()
+        }
+        _ => Perf::default(),
+    };
+    let authorize_started = perf.start();
+    let authorized = authorize_queued_frame(context,handle,&queued).await;
+    perf.record(Stage::WsAuthorize,authorize_started);
+    if !authorized? {
         return Ok(());
     }
 
@@ -1235,7 +1258,10 @@ async fn send_queued_frame(
         Message::Text(text.into())
     };
     let timeout = SEND_TIMEOUT.min(remaining);
-    if !matches!(tokio::time::timeout(timeout,socket.send(message)).await,Ok(Ok(()))) {
+    let send_started = perf.start();
+    let sent = tokio::time::timeout(timeout,socket.send(message)).await;
+    perf.record(Stage::WsSend,send_started);
+    if !matches!(sent,Ok(Ok(()))) {
         // A partial send is ambiguous; close without retry.
         return Err(SocketClose::NORMAL);
     }
@@ -1288,7 +1314,7 @@ async fn authorize_queued_frame(context: &WorkerEndpoint,handle: &ConnectionHand
             live.handle==*handle && live.probe.as_ref().is_some_and(|probe|
                 probe.nonce==queued.frame && probe.deadline>now && !probe.reply.is_closed())),
         FrameTarget::Job(id) => state.broker.job_is_pending(handle,id,now),
-        FrameTarget::McpJob {id,auth,target,principal_id,client_id,owner,profile_id} => {
+        FrameTarget::McpJob {id,auth,target,principal_id,client_id,owner,profile_id,..} => {
             let verified = mcp_tools::verify_terminal(&mut connection,auth).await;
             if let Ok(principal) = verified
                 && let Ok(scope) = mcp_tools::fleet_scope(&principal)
@@ -1764,7 +1790,7 @@ mod tests {
             .execute(&mut connection).await.expect("synthetic worker");
         let auth = Arc::new(McpToolAuth {
             token:zeroize::Zeroizing::new("synthetic-bound-mutation".to_owned()),
-            resource:"https://example.invalid/mcp".to_owned(),strict_worker:false,
+            resource:"https://example.invalid/mcp".to_owned(),strict_worker:false,perf:Perf::default(),
         });
         sqlx::query("INSERT INTO mcp_oauth_access_tokens
             (id,token_hash,client_id,principal_id,owner_user_id,resource,scopes_json,expires_at,created_at)
@@ -1976,7 +2002,7 @@ mod tests {
                 .execute(&mut *connection).await.expect("synthetic grant");
         }
         let context = Arc::new(context);
-        let auth = Arc::new(McpToolAuth {token:zeroize::Zeroizing::new(TOKEN.to_owned()),resource:RESOURCE.to_owned(),strict_worker:false});
+        let auth = Arc::new(McpToolAuth {token:zeroize::Zeroizing::new(TOKEN.to_owned()),resource:RESOURCE.to_owned(),strict_worker:false,perf:Perf::default()});
         let canceled_context=context.clone();
         let canceled_auth=auth.clone();
         let canceled_args=json!({"worker":worker_id,"command":"fixture-canceled","timeout_ms":30000});
