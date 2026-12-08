@@ -1,0 +1,3 @@
+# Gateway 4.1.0-rc.4
+
+Owner-managed RC candidate for immutable Git distribution; unsigned, not approved for production or Stable. Canonical signed distribution remains fail-closed HTTP 503. Includes opt-in MCP audit retention and two equivalent email validation lint fixes. Set MCP_AUDIT_MAX_RECORDS=200 only after separately approved recovery and data-retention scope. Default unlimited; older audit details expire when enabled, compact onboarding evidence retained, terminal audit unchanged. No startup pruning or VACUUM. The existing UI and Personal Worker payloads are unchanged. Security gate FAIL; Stable HOLD. Exact artifact synthetic qualification passed; full browser/installer rollback/off-host recovery not qualified.

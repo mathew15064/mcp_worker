@@ -1,0 +1,57 @@
+{
+  "status": "OWNER_MANAGED_RC_CANDIDATE_NOT_PRODUCTION_APPROVED",
+  "gateway_version": "4.1.0-rc.4",
+  "source_commit": "6bb6adcc0536a08a2ff385751aba06dca5b148ac",
+  "gateway_source_fingerprint": "7d7c35eb5e8211a6468121cde12cbf5cd5abf39ed182b5adb7218e8a0cf46c7b",
+  "builder_image_id": "sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c",
+  "runtime": "docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+  "runtime_amd64_manifest": "sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f",
+  "architecture": "linux/amd64",
+  "runtime_user": "1000:1000",
+  "host_ca_required": true,
+  "gateway_binary_sha256": "7e705861e247e1e76c4ab79638c93950e229b08ccbe4c9c48699edc31a17568c",
+  "gateway_archive_sha256": "7448bd504bde43bb2149c65094bd266f4436c5ae83bf52d03923283240bc042a",
+  "gateway_archive_bytes": 37459358,
+  "gateway_inner_manifest_sha256": "5050b993e20af682867e6340fd4676378341dfd18f0217c46198f42a57e01d73",
+  "gateway_payload_files": 21,
+  "reused_rc3_inner_manifest_sha256": "e9112ad97679b8435e756732e48f29e94e96a72691c4cd592d949094dfcbf8f6",
+  "personal_bundle": {
+    "version": "2.4.3",
+    "commit": "5fabbfda331449ddab8be4f1dedbb74f40fa339b",
+    "manifest_sha256": "174f096f7f370094ef702cdbb13ebb496dda461a92158f6e52936dfcab82b93e",
+    "unchanged": true
+  },
+  "notices": {
+    "sha256": "a84066d8365ae4d0852eecf7132c419ef680947c793626957edc6bf43641579d",
+    "scope": "Unchanged dependency inventory except own version; reused conservative RC3 notices, not linked-component SBOM."
+  },
+  "qualification": {
+    "source": "65 distinct scoped tests and strict all-target Clippy, no full suite rerun",
+    "build": "Single locked offline optimized build, exit 0, 7m05s",
+    "artifact": "PASS exact unpacked payload, official pinned runtime, synthetic HTTPS/OAuth PKCE/admin/owner/catalog16/Worker2.4.5 WSS/Code Mode/run_as/Disable-Enable/205 extra authorized requests/restart",
+    "tool_schema_sha256": "e4ef61a1b30303e0fdf26c29ed35874313d73f4c0f0d3771a26e22ac2790614c",
+    "sqlite": {
+      "mcp_audit_count": 200,
+      "terminal_fixture_count": 1,
+      "integrity": [
+        [
+          "ok"
+        ]
+      ],
+      "foreign_key_violations": 0
+    },
+    "onboarding": "Synthetic preseeded successful runtime_info witness preserved after original row eviction; not a new real admin OAuth runtime call",
+    "limitations": "No full browser/native installer rollback, new security scan, actual production startup/retention activation or off-host restore."
+  },
+  "security": {
+    "status": "FAIL",
+    "basis": "Unchanged pinned official runtime; prior 22 HIGH and 1 CRITICAL findings. No new scan, no exception or suppression. Stable HOLD."
+  },
+  "canonical_signed_distribution": false,
+  "publication_authorized": true,
+  "deployment": false,
+  "stable": false,
+  "distribution": "Ordinary Git-tracked immutable artifacts on dev/laravel-rust-v4, unsigned owner-managed candidate; not canonical signed distribution.",
+  "publication_scope": "Owner-approved RC4 artifact and exact source provenance publication only; no production deployment, Stable approval, signing or tag.",
+  "publication_verification": "Verify all six files by commit-pinned unauthenticated HTTPS downloads against recorded SHA256."
+}

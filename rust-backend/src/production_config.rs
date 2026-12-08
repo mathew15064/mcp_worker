@@ -59,6 +59,7 @@ pub(crate) fn read() -> Result<ProductionConfig,&'static str> {
         Ok("true")|Err(std::env::VarError::NotPresent) => true,
         _ => return Err("invalid MCP_ENABLED"),
     };
+    crate::repositories::mcp_audit_repository::configured_retention_limit()?;
     let mcp_defaults = crate::services::admin_settings_service::McpSettingsView {
         enabled,public_base_url:origin.clone(),
         access_token_ttl_seconds:bounded_integer("MCP_ACCESS_TOKEN_TTL_SECONDS",900,60,86400)?,
