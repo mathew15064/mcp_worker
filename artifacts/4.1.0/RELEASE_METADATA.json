@@ -1,0 +1,47 @@
+{
+  "status": "OWNER_MANAGED_STABLE_QUALIFIED_PUBLICATION_AUTHORIZED",
+  "gateway_version": "4.1.0",
+  "rc4_publication_baseline": "2ef05177c92a87c507efd4458d5d88fc1640b165",
+  "source_commit": "4efea7879fca2d234865e82871f54b711e83fa53",
+  "architecture": "linux/amd64",
+  "runtime": "docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+  "runtime_amd64_manifest": "sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f",
+  "runtime_user": "1000:1000",
+  "host_ca_required": true,
+  "payload_reuse": {
+    "rc4_archive_sha256": "7448bd504bde43bb2149c65094bd266f4436c5ae83bf52d03923283240bc042a",
+    "rc4_inner_manifest_sha256": "5050b993e20af682867e6340fd4676378341dfd18f0217c46198f42a57e01d73",
+    "personal_bundle": {
+      "version": "2.4.3",
+      "commit": "5fabbfda331449ddab8be4f1dedbb74f40fa339b",
+      "manifest_sha256": "174f096f7f370094ef702cdbb13ebb496dda461a92158f6e52936dfcab82b93e",
+      "unchanged": true
+    },
+    "notices": {
+      "sha256": "a84066d8365ae4d0852eecf7132c419ef680947c793626957edc6bf43641579d",
+      "scope": "Unchanged dependency inventory except own version; reused conservative RC3 notices, not linked-component SBOM."
+    },
+    "ui": "Exact 20/20 RC4 UI and Personal Worker payload entries unchanged; verified before and after archive extraction"
+  },
+  "gateway_binary_sha256": "3bd994b0345098c12f1bec157ce123d185cfc1eedbed2d52c93f7f5b6e437e02",
+  "gateway_archive_sha256": "dee2640b43e93679ee217e925975c49178d3fb991e94217d4353edd15af65577",
+  "gateway_inner_manifest_sha256": "120212846433d884d1f6482340cb089dc5bad663108f0033c333fd028f2275f5",
+  "qualification": {
+    "prior_rc4_evidence": "65 scoped tests, strict Clippy and exact artifact qualification; historical evidence only",
+    "stable": "PASS single locked offline optimized build (Rust/Cargo 1.99.1); isolated exact unpacked artifact fresh SQLite/startup/HTTPS/admin-owner login/OAuth PKCE/runtime_info version and fingerprint/16-tool catalog and schema hash/legacy signed route 503/unauthenticated MCP denial; integrity and FK PASS. No new full regression, Worker WSS, installer or browser test.",
+    "tool_schema_sha256": "e4ef61a1b30303e0fdf26c29ed35874313d73f4c0f0d3771a26e22ac2790614c"
+  },
+  "distribution": "Unsigned owner-managed immutable GitHub artifacts; separate from canonical signed distribution",
+  "canonical_signed_distribution": false,
+  "publication_authorized": true,
+  "deployment": false,
+  "infrastructure_risks": "Prior Debian runtime scan FAIL (22 HIGH and 1 CRITICAL); independent off-host recovery not qualified. Outside software-only release scope; no security clearance or deployment approval implied.",
+  "limitations": "Full browser and native installer qualification incomplete; Rust Updater excluded.",
+  "gateway_source_fingerprint": "3b1bd239fb4cfa3b52b6fc03674eaa57c4903d8f7c9ec491e8d978b3bb406e53",
+  "builder_image_id": "sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c",
+  "gateway_archive_bytes": 37459932,
+  "gateway_payload_files": 21,
+  "stable": true,
+  "publication_scope": "Owner-approved immutable Git-tracked Gateway 4.1.0 software-only artifact publication on dev/laravel-rust-v4; no production deployment, canonical signing, main merge or tag.",
+  "publication_verification": "Verify all six files by commit-pinned unauthenticated HTTPS downloads against recorded SHA-256."
+}
