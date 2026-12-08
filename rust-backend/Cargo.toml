@@ -1,6 +1,6 @@
 [package]
 name = "mcp-worker-v4-poc"
-version = "4.1.0-rc.4"
+version = "4.1.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
