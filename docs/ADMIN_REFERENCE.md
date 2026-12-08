@@ -15,6 +15,21 @@ Storage state:
 
 An obsolete bootstrap file causes a **fail-closed startup refusal**. Fresh initialization requires a clean project and empty volume; existing compatible SQLite volumes require a separately approved migration.
 
+### MCP request audit retention
+
+The owner may explicitly set `MCP_AUDIT_MAX_RECORDS=200` in the Gateway process
+configuration (positive integer 1–100000). Unset means unlimited, preserving
+existing behavior. Invalid production configuration refuses startup. When enabled,
+each new audit write atomically retains the newest configured number of MCP request
+records, ordered by `created_at DESC, id DESC`, regardless of outcome or owner.
+This includes Code Mode audit rows. Older audit detail is no longer available;
+retain any required independent historical archive before enabling the policy.
+A compact witness of actual successful `runtime_info` calls is kept per OAuth
+client row outside the rolling audit window, with current active/unowned client
+checks still required for onboarding. Terminal connection audit is unaffected.
+There is no automatic VACUUM or startup pruning; pages are available for SQLite
+reuse. Changing the environment requires a separately authorized restart.
+
 ## Identity and security
 
 The infrastructure Admin authenticates with `ADMIN_USERNAME` (default `admin`) and `ADMIN_PASSWORD`. Application Users have independent database-backed identities, sessions, OAuth clients and Worker ownership constraints. Encrypted settings and credentials rely on the stable `APP_ENCRYPTION_KEY`. Keep `ADMIN_PASSWORD`, `SESSION_SECRET`, and `APP_ENCRYPTION_KEY` private and persistent, and restore the matching set with a recovery snapshot. Do not create new secrets atop an existing volume.

@@ -449,11 +449,7 @@ fn is_email_shape(email: &str) -> bool {
     let Some((domain_label, domain_rest)) = domain_part.split_once('.') else {
         return false;
     };
-    if domain_label.is_empty() || domain_rest.is_empty() {
-        return false;
-    }
-
-    true
+    !(domain_label.is_empty() || domain_rest.is_empty())
 }
 
 fn normalize_display_name(
