@@ -1,0 +1,48 @@
+{
+  "status": "OWNER_MANAGED_STABLE_QUALIFIED_PUBLICATION_AUTHORIZED",
+  "gateway_version": "4.1.2",
+  "source_commit": "9a635cfb61aebaf46199683beed0a75ee4e7e3a4",
+  "architecture": "linux/amd64",
+  "runtime": "docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+  "runtime_amd64_manifest": "sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f",
+  "runtime_user": "1000:1000",
+  "host_ca_required": true,
+  "payload_reuse": {
+    "rc4_archive_sha256": "7448bd504bde43bb2149c65094bd266f4436c5ae83bf52d03923283240bc042a",
+    "rc4_inner_manifest_sha256": "5050b993e20af682867e6340fd4676378341dfd18f0217c46198f42a57e01d73",
+    "personal_bundle": {
+      "version": "2.4.3",
+      "commit": "5fabbfda331449ddab8be4f1dedbb74f40fa339b",
+      "manifest_sha256": "174f096f7f370094ef702cdbb13ebb496dda461a92158f6e52936dfcab82b93e",
+      "unchanged": true
+    },
+    "notices": {
+      "sha256": "a84066d8365ae4d0852eecf7132c419ef680947c793626957edc6bf43641579d",
+      "scope": "Unchanged dependency inventory except own version; reused conservative RC3 notices, not linked-component SBOM."
+    },
+    "ui": "20/20 exact unchanged 4.1.1 UI and Personal Worker entries verified",
+    "stable_archive_sha256": "d2b0ef20a44ee17f8859721f62a722d877a60bbf0295e30de0b89c83bc5b7a8e",
+    "stable_inner_manifest_sha256": "190f583b64a4c7721c39488c6cdea049682e238557b55d19027a86915aebc0a0"
+  },
+  "gateway_binary_sha256": "07ec1cccc1cb78abfe6cd2943d9bee5c65c3e2b2c078219c56709cdc670ec4af",
+  "gateway_archive_sha256": "dace9edaa9bea2f8e68acac7a7eb669c886cd7a543da75a7bd2bc0ef37dbdd0f",
+  "gateway_inner_manifest_sha256": "aa3d07f2cdde6192fdb6d269bbddb4341dc5f10b2482db10d70435c03310b7f9",
+  "qualification": {
+    "prior_stable_evidence": "4.1.1 qualification and production acceptance reused only for unchanged behavior/payloads",
+    "patch": "PASS single locked offline optimized build and focused exact unpacked artifact HTTPS, fresh SQLite, OAuth PKCE, exact @su initialize instructions, retained Code Mode description and identical catalog hash, 16 tools, runtime identity, signed distribution fail-closed, integrity/FK. No new full regression, Clippy, Worker WSS, browser or installer run.",
+    "tool_schema_sha256": "b1816ea53ac34bf40f68e88f4c4494877211d2e516e16a2242240f7a9460715a"
+  },
+  "distribution": "Unsigned owner-managed immutable GitHub artifacts; separate from canonical signed distribution",
+  "canonical_signed_distribution": false,
+  "publication_authorized": true,
+  "deployment": false,
+  "infrastructure_risks": "Prior Debian runtime scan FAIL (22 HIGH and 1 CRITICAL); independent off-host recovery not qualified. Outside software-only release scope; no security clearance or deployment approval implied.",
+  "limitations": "Full browser and native installer qualification incomplete; Rust Updater excluded.",
+  "gateway_source_fingerprint": "46c702f81a4cb44acf4ebff8fcd99cb42233b8788fa6a8ded226a71bf29d8d43",
+  "builder_image_id": "sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c",
+  "gateway_archive_bytes": 37452450,
+  "gateway_payload_files": 21,
+  "stable": true,
+  "stable_publication_baseline": "ff6d1b6277866985caba5ca2d249cd2cb4b6c2dd",
+  "publication_scope": "Owner-approved immutable Git-tracked patch on dev/laravel-rust-v4. Production acceptance recorded separately."
+}
