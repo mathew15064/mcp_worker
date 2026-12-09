@@ -1,0 +1,63 @@
+{
+  "status": "OWNER_MANAGED_EXPERIMENTAL_STATIC_MUSL_RELEASE_CANDIDATE",
+  "distribution": "owner-managed immutable Git artifacts",
+  "canonical_signed_release": false,
+  "platform": "linux/amd64",
+  "target": "x86_64-unknown-linux-musl",
+  "linkage": "static PIE; no PT_INTERP, DT_NEEDED or GLIBC version symbols",
+  "source": {
+    "worker": {
+      "version": "3.0.2",
+      "source_commit": "5fa4e681bc011c5799551f3921c5fb562093cf25",
+      "cargo_toml_sha256": "a9f2a8c1aa08b6c465ee703a81e0a736f069b8bbbc995b0c8746c624d3fa3e46",
+      "cargo_lock_sha256": "24746ae9b0b36981a9987ed5b6994356b7994815716a36e8bb6954fef7e3b813"
+    },
+    "updater": {
+      "version": "0.1.2",
+      "source_commit": "5fa4e681bc011c5799551f3921c5fb562093cf25",
+      "cargo_toml_sha256": "227919f4c468a7c62721d4eee1d31071709890c649d2c4197f2002b2b3b2c219",
+      "cargo_lock_sha256": "c545977acbfddf4d448ff753b3b53d805e11dbb385be89fd6eb98dfadbb63683"
+    }
+  },
+  "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25) (Arch Linux rust 1:1.100.1-1)",
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05) (Arch Linux rust 1:1.100.1-1)",
+  "build": "cargo build --offline --locked --release --target x86_64-unknown-linux-musl; target rustflags -C target-feature=+crt-static -C link-self-contained=yes; CC_x86_64_unknown_linux_musl=musl-gcc; CARGO_PROFILE_RELEASE_STRIP=true",
+  "build_toolchain_packages": [
+    "rust 1:1.100.1-1",
+    "rust-musl 1:1.100.1-1",
+    "musl 1.2.6-2"
+  ],
+  "assets": {
+    "owner-managed-3.0.2-worker_mcp-linux-amd64": {
+      "sha256": "3c866c8e9f77af03c9be9a4aa55b1acd9768c09ea005db4b206bd5d8b2153c0a",
+      "bytes": 3831128
+    },
+    "owner-managed-0.1.2-mcp-worker-updater-linux-amd64": {
+      "sha256": "868f405197cd2c992bd48a55f80ea875a883bb02d823ebbe4d7978b4dcf1f977",
+      "bytes": 759816
+    }
+  },
+  "redistribution_notices_sha256": "b15c4e8502f43adeac69761943eb667a8d417040e24755d5e0a6193d5e55812d",
+  "dependency_inventory_counts": {
+    "worker": 62,
+    "updater": 118
+  },
+  "notice_scope": "unchanged checksum-verified Cargo dependencies plus installed MUSL/Rust runtime notices; not a full advisory or legal review",
+  "qualification": {
+    "focused_checks": "Worker 3 and Updater 1 MUSL tests passed; strict Clippy library/bin passed",
+    "release_build": "both static ELF and exact embedded source/version/compiler verified",
+    "compat_runtime": "separate exact-artifact evidence; not claimed by pre-qualification metadata",
+    "live_cutover": "NOT RUN",
+    "rust_to_rust_update": "NOT RUN"
+  },
+  "publication_authorized": true,
+  "deployment_authorized": false,
+  "artifact_publication_commit": null,
+  "independent_manifest_pin_approved": false,
+  "limitations": [
+    "Linux amd64 only; requires kernel support for existing operations including openat2",
+    "Static linking removes GLIBC runtime requirement, not kernel, shell, CA, DNS or service requirements",
+    "Existing root-managed systemd installer only; configured tmux and non-systemd not qualified",
+    "Compatibility runtime process-group cleanup is not cgroup containment"
+  ]
+}
