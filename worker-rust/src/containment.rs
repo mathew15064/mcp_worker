@@ -176,7 +176,7 @@ fn require_cgroup2(file: &std::fs::File) -> std::io::Result<()> {
     }
     // SAFETY: fstatfs initialized the output.
     let filesystem = unsafe { filesystem.assume_init() };
-    if filesystem.f_type != libc::CGROUP2_SUPER_MAGIC {
+    if i128::from(filesystem.f_type) != i128::from(libc::CGROUP2_SUPER_MAGIC) {
         return Err(std::io::Error::other("WORKER_SCOPE_NOT_CGROUP2"));
     }
     Ok(())

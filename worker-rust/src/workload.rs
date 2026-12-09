@@ -994,7 +994,7 @@ pub(crate) fn timestamp() -> io::Result<String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?;
-    let seconds = libc::time_t::try_from(now.as_secs()).map_err(io::Error::other)?;
+    let seconds = now.as_secs().try_into().map_err(io::Error::other)?;
     let mut calendar = std::mem::MaybeUninit::<libc::tm>::uninit();
     // SAFETY: input and output are valid for reentrant UTC conversion.
     if unsafe { libc::gmtime_r(&seconds, calendar.as_mut_ptr()) }.is_null() {
