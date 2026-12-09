@@ -1,0 +1,61 @@
+{
+  "status": "OWNER_MANAGED_EXPERIMENTAL_GO_COMPAT_RELEASE_CANDIDATE",
+  "distribution": "owner-managed immutable Git artifacts",
+  "canonical_signed_release": false,
+  "platform": "linux/amd64",
+  "source": {
+    "worker": {
+      "version": "3.0.1",
+      "source_commit": "83772e36655bbcbb9517e936eb8734b0435e1f2d",
+      "cargo_toml_sha256": "b860e510102dbb4c236f110f37b0a6ddefe588311c75d3493727042389e47adc",
+      "cargo_lock_sha256": "0f66a4dd0d40ffaf2fd2eeb2c2893ea084404e3922691957a56df60f8368fb71"
+    },
+    "updater": {
+      "version": "0.1.1",
+      "source_commit": "83772e36655bbcbb9517e936eb8734b0435e1f2d",
+      "cargo_toml_sha256": "bd0e3739503b6c9fdbabe872fb9564e5f5205e6943ba8475ca08fba34724f9ed",
+      "cargo_lock_sha256": "2adbc62dd4bc24b324f92d439cf243d1b55225d9f990ea15aa80cec8c8e4c71b"
+    }
+  },
+  "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25) (Arch Linux rust 1:1.100.1-1)",
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05) (Arch Linux rust 1:1.100.1-1)",
+  "build": "cargo build --offline --locked --release from clean combined source commit",
+  "builder_glibc": "glibc 2.44",
+  "highest_observed_glibc_symbol": "GLIBC_2.39",
+  "assets": {
+    "owner-managed-0.1.1-mcp-worker-updater-linux-amd64": {
+      "sha256": "b784c02a76f52da54d56f6175ed47df7b5e6e73000872277f4e88794aae2ea6f",
+      "bytes": 635448
+    },
+    "owner-managed-3.0.1-worker_mcp-linux-amd64": {
+      "sha256": "a926403354bf10676fe16e7aac8b77a42fd415002495be08c8aaa6aee1cc5b6b",
+      "bytes": 3664472
+    }
+  },
+  "redistribution_notices_sha256": "018ffc9e12fa287d6c3990a8960092d8ac4776f74b35f25b01b8e6ea2416717b",
+  "dependency_inventory_counts": {
+    "worker": 62,
+    "updater": 118
+  },
+  "notice_scope": "Same checksum-verified dependency inventory and notices as 3.0.0; no new full advisory scan or legal review",
+  "qualification": {
+    "focused_checks": "Worker 5 focused tests, Updater 1 focused test and strict Clippy PASS on identical task source",
+    "release_build": "both exit 0; exact embedded commit/version/compiler verified",
+    "compat_runtime": "See separate exact-artifact qualification evidence; not claimed by pre-qualification metadata",
+    "company_cutover": "NOT RUN",
+    "rust_to_rust_update": "NOT RUN",
+    "remote_gateway": "NOT RUN",
+    "reboot_recovery": "NOT RUN"
+  },
+  "publication_authorized": true,
+  "deployment_authorized": false,
+  "artifact_publication_commit": null,
+  "independent_manifest_pin_approved": false,
+  "limitations": [
+    "Linux amd64 GLIBC 2.39+ and openat2-capable kernel",
+    "Compatibility runtime process-group cleanup is not cgroup containment",
+    "Local updater supports existing root-managed systemd installation with KillMode=control-group only",
+    "Existing configured tmux session unsupported",
+    "Go signed records preserved; not canonical signed migration"
+  ]
+}
