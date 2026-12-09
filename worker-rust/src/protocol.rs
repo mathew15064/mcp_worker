@@ -1,0 +1,177 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+pub const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+pub const HEARTBEAT_INTERVAL_MS: u64 = 20_000;
+pub const HANDSHAKE_TIMEOUT_MS: u64 = 12_000;
+pub const MAX_CONCURRENT_JOBS: usize = 32;
+
+fn default_job_timeout() -> u64 {
+    u64::MAX
+}
+
+fn default_cols() -> u32 {
+    80
+}
+fn default_rows() -> u32 {
+    24
+}
+
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMessage {
+    Connected {
+        worker_id: String,
+        server_time: String,
+    },
+    HeartbeatAck {
+        server_time: String,
+    },
+    Job {
+        job_id: String,
+        operation: String,
+        payload: Map<String, Value>,
+        #[serde(default = "default_job_timeout")]
+        timeout_ms: u64,
+    },
+    StreamOpen {
+        stream_id: String,
+        operation: String,
+        payload: Map<String, Value>,
+    },
+    StreamInput {
+        stream_id: String,
+        data: String,
+    },
+    StreamResize {
+        stream_id: String,
+        #[serde(default = "default_cols")]
+        cols: u32,
+        #[serde(default = "default_rows")]
+        rows: u32,
+    },
+    StreamClose {
+        stream_id: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+pub struct WorkerError {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WorkerMessage {
+    Heartbeat {
+        at: String,
+        runtime: String,
+        version: String,
+        commit: String,
+        platform: String,
+        uptime_seconds: u64,
+        update_check_protocol: u32,
+        capabilities: Vec<String>,
+    },
+    Result {
+        job_id: String,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<WorkerError>,
+    },
+    StreamState {
+        stream_id: String,
+        state: String,
+    },
+    StreamOutput {
+        stream_id: String,
+        data: String,
+    },
+    StreamError {
+        stream_id: String,
+        error: WorkerError,
+    },
+    StreamClosed {
+        stream_id: String,
+        reason: String,
+    },
+    ResourceAlert {
+        code: String,
+        severity: String,
+        phase: String,
+        worker_id: String,
+        worker_name: String,
+        memory_used_percent: f64,
+        memory_total_bytes: u64,
+        memory_available_bytes: u64,
+        threshold_percent: f64,
+        stopped: Map<String, Value>,
+        at: String,
+    },
+}
+
+#[derive(Debug)]
+pub enum ProtocolError {
+    MessageTooLarge,
+    InvalidResult,
+    InvalidEnvelope(serde_json::Error),
+}
+
+pub fn decode_server(bytes: &[u8]) -> Result<ServerMessage, ProtocolError> {
+    if bytes.len() > MAX_MESSAGE_BYTES {
+        return Err(ProtocolError::MessageTooLarge);
+    }
+    serde_json::from_slice(bytes).map_err(ProtocolError::InvalidEnvelope)
+}
+
+pub fn encode_worker(message: &WorkerMessage) -> Result<Vec<u8>, ProtocolError> {
+    // The Go worker emits exactly one result or error, consistent with ok.
+    if let WorkerMessage::Result {
+        ok, result, error, ..
+    } = message
+    {
+        let valid = if *ok {
+            result.is_some() && error.is_none()
+        } else {
+            result.is_none() && error.is_some()
+        };
+        if !valid {
+            return Err(ProtocolError::InvalidResult);
+        }
+    }
+    let mut output = BoundedMessage {
+        bytes: Vec::new(),
+        overflow: false,
+    };
+    if let Err(error) = serde_json::to_writer(&mut output, message) {
+        return Err(if output.overflow {
+            ProtocolError::MessageTooLarge
+        } else {
+            ProtocolError::InvalidEnvelope(error)
+        });
+    }
+    Ok(output.bytes)
+}
+
+struct BoundedMessage {
+    bytes: Vec<u8>,
+    overflow: bool,
+}
+impl std::io::Write for BoundedMessage {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > MAX_MESSAGE_BYTES - self.bytes.len() {
+            self.overflow = true;
+            return Err(std::io::Error::other("message too large"));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}

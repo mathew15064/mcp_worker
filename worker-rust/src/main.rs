@@ -1,0 +1,130 @@
+fn main() {
+    #[cfg(target_os = "linux")]
+    {
+        let args: Vec<_> = std::env::args_os().collect();
+        if args.len() == 4 && args[1] == "run" {
+            let Some(origin) = args[3].to_str() else {
+                std::process::exit(1);
+            };
+            if let Err(error) = worker_rust::native_daemon::run_installed_dev(
+                std::path::Path::new(&args[2]),
+                origin,
+            ) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        if args.len() == 4 && args[1] == "dev-release-run" {
+            let Some(origin) = args[3].to_str() else {
+                std::process::exit(1);
+            };
+            if let Err(error) =
+                worker_rust::native_daemon::run_dev_release(std::path::Path::new(&args[2]), origin)
+            {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        if args.len() == 3 && args[1] == "dev-recover-runtime" {
+            if let Err(error) =
+                worker_rust::native_recovery::recover(std::path::Path::new(&args[2]))
+            {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        if args.len() == 2 && args[1] == "version" {
+            match worker_rust::release::version_output() {
+                Ok(identity) => print!("{identity}"),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        if args.len() == 2 && args[1] == "dev-version" {
+            print!("{}", worker_rust::native_install::DEV_VERSION_OUTPUT);
+            return;
+        }
+        if args
+            .get(1)
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| {
+                matches!(
+                    value,
+                    "dev-install"
+                        | "dev-update"
+                        | "dev-rollback"
+                        | "dev-accept"
+                        | "dev-selected"
+                        | "dev-recover-install"
+                        | "dev-recover-stage"
+                        | "dev-recover-trial"
+                        | "dev-uninstall"
+                        | "dev-unit"
+                        | "experimental-install"
+                        | "experimental-recover-install"
+                        | "experimental-update"
+                        | "experimental-recover-stage"
+                        | "experimental-rollback"
+                        | "experimental-recover-trial"
+                        | "experimental-accept"
+                        | "experimental-selected"
+                        | "experimental-unit"
+                        | "experimental-uninstall"
+                        | "owner-managed-install"
+                        | "owner-managed-recover-install"
+                        | "owner-managed-update"
+                        | "owner-managed-recover-stage"
+                        | "owner-managed-rollback"
+                        | "owner-managed-recover-trial"
+                        | "owner-managed-accept"
+                        | "owner-managed-selected"
+                        | "owner-managed-unit"
+                        | "owner-managed-uninstall"
+                )
+            })
+        {
+            if let Err(error) = worker_rust::native_install::maintenance(&args[1..]) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        if args.len() == 5 && args[1] == "dev-migrate-state" {
+            let Some(worker_id) = args[3].to_str() else {
+                std::process::exit(1);
+            };
+            let Some(config_hash) = args[4].to_str() else {
+                std::process::exit(1);
+            };
+            match worker_rust::private_state::migrate_dev_state(
+                std::path::Path::new(&args[2]),
+                worker_id,
+                config_hash,
+            ) {
+                Ok(_) => println!("WORKER_DEV_MIGRATION_COMPLETE"),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        if args.len() == 3 && args[1] == "dev-daemon" {
+            if let Err(error) =
+                worker_rust::native_daemon::run_dev_daemon(std::path::Path::new(&args[2]))
+            {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
+    eprintln!("Rust Worker 3.0.0 DEV scaffold only; execution is unavailable.");
+    std::process::exit(1);
+}

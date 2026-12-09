@@ -1,0 +1,1 @@
+non-executable synthetic fixture bytes

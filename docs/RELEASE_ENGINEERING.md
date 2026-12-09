@@ -148,6 +148,103 @@ signed updater or silently replace the Personal bundle. Follow the maintenance
 and rollback requirements below only for an explicitly approved target.
 No native macOS/ARM 2.4.5 artifact is provided.
 
+## Rust Worker Experimental — owner-managed immutable artifacts
+
+Owner decision: publish Worker 3.0.0 and Updater 0.1.0 for Linux amd64
+through the existing owner-managed immutable Git artifact workflow, without
+RSA signing. This is an artifact distribution choice, not permission to
+deploy, adopt signed trust, or execute an unsigned automatic update.
+
+Use the existing immutable release pattern: review both crate source trees
+and lockfiles, record their exact clean full Git source commits, build once
+with the actual compiler and locked dependencies, and execute the binaries'
+release identity commands. Worker uses `version`; Updater uses
+`release-version`. Never substitute a DEV fingerprint or the parent HEAD
+for the source commit of uncommitted code.
+
+The owner-managed artifact directory follows the Worker 2.4.5 layout:
+the two Linux amd64 executables, LICENSE, third-party notices,
+RELEASE_METADATA.json, RELEASE_NOTES.md and SHA256SUMS. Metadata includes
+both source commits, toolchain, exact binary hashes, platform, dependency
+and qualification scope, and canonical_signed_release=false. The owner
+independently approves the immutable artifact commit and manifest SHA-256;
+a checksum retrieved only alongside the download is not a trust root.
+Use HTTPS and the pinned immutable commit, verify all bytes before execution,
+and do not rebuild per host. Source commit, artifact publication and target
+deployment remain separately authorized. A local dirty-source DEV packet
+may carry exact fingerprints and hashes but must not be labeled immutable
+release output.
+
+The Rust signed installer and signed Updater remain signature-requiring.
+The separate owner-managed channel is implemented in the shared native
+slot transaction engine, not a signature-verification override. The
+`owner-managed-*` operations require embedded release provenance and
+a distinct fresh installation channel; signed, Personal and DEV trust
+cannot be adopted implicitly. The independent Updater exposes
+`owner-managed`, separate from `dev-owner` and `experimental-owner`.
+
+For every release (including initial Go 2.4.5 recovery), the OS owner
+independently verifies the immutable artifact commit and complete manifest,
+then provisions a separate approval JSON outside the Worker home, download
+and MCP writable paths. The file must be regular root-owned mode 0444,
+single-linked, with root-owned non-group/world-writable directory ancestors
+and no symlinks. Supply its independently verified SHA-256; the Worker UID
+cannot create or replace that approval. Retain approvals for all recorded
+fallback, candidate and retired releases. Missing or changed approvals fail
+closed. This is a local OS-owner trust model, not a public signature or
+a sandbox against arbitrary commands running as the Worker UID.
+
+Approval JSON has exactly the fields `channel` (owner-managed),
+`platform` (linux/amd64), `worker_id`, `config_sha256`,
+`public_key_sha256` (enrollment key digest), `artifact_commit`,
+`version`, `commit` (source), `manifest_sha256`, `binary_sha256`,
+and `updater` (null for pinned Go 2.4.5; otherwise object containing
+`version`, `commit`, `binary_sha256`). Commit fields must be actual
+independently reviewed immutable full Git SHAs, not DEV labels. The
+approval's existence does not replace the owner's Git/source review.
+The Rust metadata must have `canonical_signed_release=false`,
+`platform=linux/amd64` and `source.worker` / `source.updater` objects
+containing version and source_commit. The existing Go 2.4.5 metadata
+uses its historical top-level version and source_commit. The exact
+approved SHA256SUMS binds metadata, Worker, Updater and remaining
+distribution inventory. Verify all downloaded bytes before staging.
+
+The isolated installation uses the existing private bundle directory with
+regular files binary, manifest and metadata (the latter two are the exact
+SHA256SUMS and RELEASE_METADATA.json bytes). No RSA material is required.
+The owner provides the independent tools in a private 0700 directory
+disjoint from the home and allowed roots, containing 0500 executables
+updater and worker-maintenance. The helper is byte-identical to the
+approved Worker; both tool hashes and native identities are checked.
+The helper entrypoints accept the following argument shapes, with
+absolute paths and exact independently approved pins:
+
+    owner-managed-install HOME BUNDLE APPROVAL_FILE APPROVAL_SHA256
+    owner-managed-update HOME BUNDLE APPROVAL_FILE APPROVAL_SHA256 TOOLS_DIR
+
+Use the independent Updater's owner-managed wrapper with the separately
+reviewed helper SHA-256 followed by the selected operation and arguments.
+The corresponding recover-install and recover-stage operations use the
+same argument shapes; selected, accept, rollback, recover-trial, unit and
+uninstall take HOME. Runtime journal recovery continues to use the existing
+dev-recover-runtime operation before recovering an abruptly stopped trial.
+The owner stops the exact service safely, verifies authenticated MCP health,
+and accepts only after clean stop and existing trial proof. The same durable
+record preserves the last accepted Rust or initial Go fallback, refuses
+downgrade and changed same-version artifacts, and does not overwrite unknown
+damaged files. Keep approvals and independent recovery access available.
+
+No remote automatic update, trust downgrade, fixture identity substitution,
+or change to the public HTTP 503 gate is included. Code and focused
+verification are complete, but positive activation of a release-provenance
+owner-managed Rust bundle and actual unsigned update/recovery are not yet
+qualified. The current binaries have DEV identity and require GLIBC_2.39
+symbols; the existing Arch host is compatible, but older Linux targets
+require an independently reviewed compatible build and qualification.
+Until the isolated target is qualified, prepared DEV artifacts are for
+inspection only. The existing containment and loopback network restrictions
+remain. Non-loopback operation and reboot recovery are not established.
+
 ## Reusable owner-managed rollout and rollback
 
 Use the exact qualified artifact for each target platform. Build once per release,

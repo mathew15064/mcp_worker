@@ -1,0 +1,445 @@
+//! Strict synthetic dispatch policy. No remote authority or capability advertisement.
+use crate::{execution::MAX_COMMAND_BYTES, protocol::ServerMessage};
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use std::{collections::BTreeSet, path::PathBuf};
+
+pub const MAX_JOB_FRAME: usize = crate::protocol::MAX_MESSAGE_BYTES;
+pub const MAX_JOB_ID_BYTES: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Operation {
+    WorkspaceExec,
+    ProcessStart,
+    ProcessStatus,
+    ProcessLogs,
+    ProcessStop,
+    FileWrite,
+    ArtifactCollect,
+    ShellInspect,
+    ShellSend,
+    ShellRead,
+    ShellInterrupt,
+    ShellAttach,
+    TmuxInspect,
+    TmuxSend,
+    TmuxRead,
+    TmuxInterrupt,
+}
+
+impl Operation {
+    pub fn parse(operation: &str) -> Option<Self> {
+        match operation {
+            "workspace.exec" => Some(Self::WorkspaceExec),
+            "process.start" => Some(Self::ProcessStart),
+            "process.status" => Some(Self::ProcessStatus),
+            "process.logs" => Some(Self::ProcessLogs),
+            "process.stop" => Some(Self::ProcessStop),
+            "file.write" => Some(Self::FileWrite),
+            "artifact.collect" => Some(Self::ArtifactCollect),
+            "shell.inspect" => Some(Self::ShellInspect),
+            "shell.send" => Some(Self::ShellSend),
+            "shell.read" => Some(Self::ShellRead),
+            "shell.interrupt" => Some(Self::ShellInterrupt),
+            "shell.attach" => Some(Self::ShellAttach),
+            "tmux.inspect" => Some(Self::TmuxInspect),
+            "tmux.send" => Some(Self::TmuxSend),
+            "tmux.read" => Some(Self::TmuxRead),
+            "tmux.interrupt" => Some(Self::TmuxInterrupt),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rejection {
+    NotConfirmed,
+    StaleGeneration,
+    Closed,
+    Busy,
+    MemoryEmergency,
+    DuplicateJob,
+    InvalidEnvelope,
+    UnsupportedOperation,
+    CapabilityDenied,
+    ShellDisabled,
+    RunAsUnsupported,
+    InvalidPayload,
+    FileTooLarge,
+    JobTimeout,
+    ClockReversed,
+}
+
+impl Rejection {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NotConfirmed => "WORKER_CONNECTION_UNCONFIRMED",
+            Self::StaleGeneration => "STALE_CONNECTION_GENERATION",
+            Self::Closed => "WORKER_SHUTTING_DOWN",
+            Self::Busy => "WORKER_BUSY",
+            Self::MemoryEmergency => "WORKER_MEMORY_EMERGENCY",
+            Self::DuplicateJob => "WORKER_DUPLICATE_JOB",
+            Self::InvalidEnvelope => "WORKER_PROTOCOL_INVALID",
+            Self::UnsupportedOperation => "WORKER_OPERATION_UNSUPPORTED",
+            Self::CapabilityDenied => "WORKER_CAPABILITY_DENIED",
+            Self::ShellDisabled => "WORKER_SHELL_DISABLED",
+            Self::RunAsUnsupported => "WORKER_RUN_AS_UNSUPPORTED",
+            Self::InvalidPayload => "INVALID_PAYLOAD",
+            Self::FileTooLarge => "FILE_TOO_LARGE",
+            Self::JobTimeout => "WORKER_JOB_TIMEOUT",
+            Self::ClockReversed => "WORKER_CLOCK_REVERSED",
+        }
+    }
+}
+
+pub struct Policy {
+    allowed: BTreeSet<Operation>,
+    allow_shell: bool,
+    max_job_ms: u64,
+}
+
+impl Policy {
+    /// Grants come from the trusted local fixture harness, never the job payload
+    /// or heartbeat. This is not a production principal-authentication API.
+    pub fn new(
+        allowed: impl IntoIterator<Item = Operation>,
+        allow_shell: bool,
+        max_job_ms: u64,
+    ) -> Self {
+        Self {
+            allowed: allowed.into_iter().collect(),
+            allow_shell,
+            max_job_ms: if max_job_ms == 0 {
+                300_000
+            } else {
+                max_job_ms.clamp(1000, 300_000)
+            },
+        }
+    }
+
+    pub(crate) fn authorize(&self, operation: Operation) -> Result<(), Rejection> {
+        if !self.allowed.contains(&operation) {
+            return Err(Rejection::CapabilityDenied);
+        }
+        if !self.allow_shell
+            && matches!(
+                operation,
+                Operation::WorkspaceExec
+                    | Operation::ProcessStart
+                    | Operation::ShellInspect
+                    | Operation::ShellSend
+                    | Operation::ShellRead
+                    | Operation::ShellInterrupt
+                    | Operation::ShellAttach
+                    | Operation::TmuxInspect
+                    | Operation::TmuxSend
+                    | Operation::TmuxRead
+                    | Operation::TmuxInterrupt
+            )
+        {
+            return Err(Rejection::ShellDisabled);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate(&self, message: ServerMessage) -> Result<Job, Rejection> {
+        let ServerMessage::Job {
+            job_id,
+            operation,
+            payload,
+            timeout_ms,
+        } = message
+        else {
+            return Err(Rejection::InvalidEnvelope);
+        };
+        if job_id.is_empty()
+            || job_id.len() > MAX_JOB_ID_BYTES
+            || job_id.chars().any(char::is_control)
+        {
+            return Err(Rejection::InvalidEnvelope);
+        }
+        let operation = Operation::parse(&operation).ok_or(Rejection::UnsupportedOperation)?;
+        self.authorize(operation)?;
+        if payload
+            .get("run_as")
+            .is_some_and(|value| !value.is_null() && value.as_str() != Some(""))
+        {
+            return Err(Rejection::RunAsUnsupported);
+        }
+        let timeout_ms = timeout_ms.clamp(100, self.max_job_ms);
+        let action = match operation {
+            Operation::WorkspaceExec | Operation::ProcessStart => {
+                let mut payload: StartPayload = decode(payload)?;
+                if payload.command.trim().is_empty()
+                    || payload.command.len() > MAX_COMMAND_BYTES
+                    || payload.command.contains('\0')
+                    || payload.cwd.len() > 4096
+                    || payload.cwd.contains('\0')
+                {
+                    return Err(Rejection::InvalidPayload);
+                }
+                if payload.cwd.is_empty() {
+                    payload.cwd = ".".into();
+                }
+                let max_output_bytes = payload
+                    .max_output_bytes
+                    .unwrap_or(1024 * 1024)
+                    .clamp(1, crate::execution::MAX_STREAM_BYTES as i64)
+                    as usize;
+                let execution_ms = payload
+                    .timeout_ms
+                    .unwrap_or(30_000)
+                    .clamp(100, self.max_job_ms as i64) as u64;
+                Action::Start {
+                    managed: operation == Operation::ProcessStart,
+                    command: payload.command,
+                    cwd: PathBuf::from(payload.cwd),
+                    timeout_ms: timeout_ms.min(execution_ms),
+                    max_output_bytes,
+                }
+            }
+            Operation::ProcessStatus => {
+                let payload: StatusPayload = decode(payload)?;
+                validate_process_id(&payload.process_id)?;
+                Action::Status {
+                    process_id: payload.process_id,
+                    lines: payload.lines.unwrap_or(200).clamp(1, 1000) as usize,
+                }
+            }
+            Operation::ProcessLogs => {
+                let payload: LogsPayload = decode(payload)?;
+                validate_process_id(&payload.process_id)?;
+                Action::Logs {
+                    process_id: payload.process_id,
+                    cursor: payload.cursor.unwrap_or(0).max(0),
+                    max_bytes: payload.max_bytes.unwrap_or(64 * 1024).clamp(1, 512 * 1024),
+                }
+            }
+            Operation::ProcessStop => {
+                let payload: StopPayload = decode(payload)?;
+                validate_process_id(&payload.process_id)?;
+                Action::Stop {
+                    process_id: payload.process_id,
+                    grace_ms: payload.grace_ms.unwrap_or(1000).clamp(0, 30_000) as u64,
+                    force: payload.force.unwrap_or(true),
+                    lines: payload.lines.unwrap_or(200).clamp(1, 1000) as usize,
+                }
+            }
+            Operation::FileWrite => {
+                let payload: WritePayload = decode(payload)?;
+                validate_path(&payload.path)?;
+                if payload.content.len() > crate::files::MAX_FILE_WRITE {
+                    return Err(Rejection::FileTooLarge);
+                }
+                Action::Write {
+                    path: PathBuf::from(payload.path),
+                    content: payload.content,
+                    create_dirs: payload.create_dirs,
+                }
+            }
+            Operation::ArtifactCollect => {
+                let payload: ArtifactPayload = decode(payload)?;
+                validate_path(&payload.path)?;
+                Action::Collect {
+                    path: PathBuf::from(payload.path),
+                    max_bytes: payload
+                        .max_bytes
+                        .unwrap_or(2 * 1024 * 1024)
+                        .clamp(1, 10 * 1024 * 1024) as usize,
+                }
+            }
+            Operation::ShellInspect
+            | Operation::ShellSend
+            | Operation::ShellRead
+            | Operation::ShellInterrupt => {
+                let payload: TerminalPayload = decode(payload)?;
+                validate_terminal(
+                    &payload.session_key,
+                    &payload.text,
+                    operation == Operation::ShellSend,
+                )?;
+                Action::Terminal {
+                    operation,
+                    key: payload.session_key,
+                    text: payload.text,
+                    submit: payload.submit.unwrap_or(true),
+                    lines: payload.lines.unwrap_or(200).clamp(1, 10000) as usize,
+                }
+            }
+            Operation::TmuxInspect
+            | Operation::TmuxSend
+            | Operation::TmuxRead
+            | Operation::TmuxInterrupt => {
+                let payload: TmuxPayload = decode(payload)?;
+                validate_terminal(
+                    &payload.tmux_session,
+                    &payload.text,
+                    operation == Operation::TmuxSend,
+                )?;
+                crate::tmux::validate_session(&payload.tmux_session)
+                    .map_err(|_| Rejection::InvalidPayload)?;
+                Action::Terminal {
+                    operation,
+                    key: payload.tmux_session,
+                    text: payload.text,
+                    submit: payload.submit.unwrap_or(true),
+                    lines: payload.lines.unwrap_or(200).clamp(1, 10000) as usize,
+                }
+            }
+            Operation::ShellAttach => return Err(Rejection::InvalidEnvelope),
+        };
+        Ok(Job {
+            id: job_id,
+            timeout_ms,
+            action,
+        })
+    }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(mut payload: Map<String, Value>) -> Result<T, Rejection> {
+    payload.remove("run_as");
+    serde_json::from_value(Value::Object(payload)).map_err(|_| Rejection::InvalidPayload)
+}
+
+fn validate_process_id(id: &str) -> Result<(), Rejection> {
+    if id.strip_prefix("brproc-").is_some_and(|suffix| {
+        suffix.len() == 16
+            && suffix
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }) {
+        Ok(())
+    } else {
+        Err(Rejection::InvalidPayload)
+    }
+}
+
+fn validate_path(path: &str) -> Result<(), Rejection> {
+    if path.is_empty() || path.len() > 4096 || path.contains('\0') {
+        return Err(Rejection::InvalidPayload);
+    }
+    Ok(())
+}
+fn validate_terminal(key: &str, text: &str, send: bool) -> Result<(), Rejection> {
+    if key.trim() != key
+        || key.is_empty()
+        || key.len() > 200
+        || key.chars().any(char::is_control)
+        || text.len() > 64 * 1024
+        || (send && text.is_empty())
+    {
+        return Err(Rejection::InvalidPayload);
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopPayload {
+    process_id: String,
+    grace_ms: Option<i64>,
+    force: Option<bool>,
+    lines: Option<i64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WritePayload {
+    path: String,
+    content: String,
+    #[serde(default)]
+    create_dirs: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArtifactPayload {
+    path: String,
+    max_bytes: Option<i64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TerminalPayload {
+    session_key: String,
+    #[serde(default)]
+    text: String,
+    submit: Option<bool>,
+    lines: Option<i64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TmuxPayload {
+    tmux_session: String,
+    #[serde(default)]
+    text: String,
+    submit: Option<bool>,
+    lines: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartPayload {
+    command: String,
+    #[serde(default)]
+    cwd: String,
+    timeout_ms: Option<i64>,
+    max_output_bytes: Option<i64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatusPayload {
+    process_id: String,
+    lines: Option<i64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogsPayload {
+    process_id: String,
+    cursor: Option<i64>,
+    max_bytes: Option<i64>,
+}
+
+pub(crate) struct Job {
+    pub id: String,
+    pub timeout_ms: u64,
+    pub action: Action,
+}
+
+pub(crate) enum Action {
+    Stop {
+        process_id: String,
+        grace_ms: u64,
+        force: bool,
+        lines: usize,
+    },
+    Write {
+        path: PathBuf,
+        content: String,
+        create_dirs: bool,
+    },
+    Collect {
+        path: PathBuf,
+        max_bytes: usize,
+    },
+    Terminal {
+        operation: Operation,
+        key: String,
+        text: String,
+        submit: bool,
+        lines: usize,
+    },
+    Start {
+        managed: bool,
+        command: String,
+        cwd: PathBuf,
+        timeout_ms: u64,
+        max_output_bytes: usize,
+    },
+    Status {
+        process_id: String,
+        lines: usize,
+    },
+    Logs {
+        process_id: String,
+        cursor: i64,
+        max_bytes: i64,
+    },
+}

@@ -1,0 +1,3 @@
+/target/
+# Public synthetic verification fixture only; never allow private keys.
+!/tests/fixtures/offline-release/public.pem
