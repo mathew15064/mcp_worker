@@ -159,6 +159,12 @@ fn main() {
         Some("experimental-owner") => owner_maintenance(&args[2..], "experimental"),
         #[cfg(target_os = "linux")]
         Some("owner-managed") => owner_maintenance(&args[2..], "owner-managed"),
+        #[cfg(target_os = "linux")]
+        Some(
+            operation
+            @ ("compat-check" | "compat-install" | "compat-update" | "compat-rollback-go"),
+        ) => release_identity()
+            .and_then(|_| mcp_worker_updater::go_compat::execute(operation, &args[2..])),
         _ => Err(std::io::Error::other(
             "Updater DEV only; use version, dev-status or dev-owner. Remote activation is not enabled.",
         )),

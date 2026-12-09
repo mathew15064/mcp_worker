@@ -8,3 +8,5 @@ pub mod lifecycle;
 pub mod recovery;
 pub mod protocol;
 pub mod fixture_transport;
+#[cfg(target_os = "linux")]
+pub mod go_compat;

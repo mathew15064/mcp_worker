@@ -2,6 +2,22 @@ fn main() {
     #[cfg(target_os = "linux")]
     {
         let args: Vec<_> = std::env::args_os().collect();
+        if args.len() == 3 && args[1] == "compat-check" {
+            if let Err(error) =
+                worker_rust::native_daemon::check_go_compatible(std::path::Path::new(&args[2]))
+            {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        if args.len() == 2 && args[1] == "run" {
+            if let Err(error) = worker_rust::native_daemon::run_go_compatible() {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         if args.len() == 4 && args[1] == "run" {
             let Some(origin) = args[3].to_str() else {
                 std::process::exit(1);
@@ -125,6 +141,9 @@ fn main() {
             return;
         }
     }
-    eprintln!("Rust Worker 3.0.0 DEV scaffold only; execution is unavailable.");
+    eprintln!(
+        "Rust Worker {} DEV scaffold only; execution is unavailable.",
+        env!("CARGO_PKG_VERSION")
+    );
     std::process::exit(1);
 }

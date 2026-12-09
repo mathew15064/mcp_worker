@@ -648,6 +648,7 @@ impl Drop for StagedFile<'_> {
 pub struct Roots {
     entries: Vec<(std::path::PathBuf, Root)>,
     relative_base: std::path::PathBuf,
+    go_config: Option<(Vec<String>, std::path::PathBuf)>,
 }
 
 impl Roots {
@@ -667,7 +668,65 @@ impl Roots {
         Ok(Self {
             entries,
             relative_base: relative_base.to_owned(),
+            go_config: None,
         })
+    }
+
+    /// Go permits the current OS user's filesystem when its allowlist is
+    /// empty. Keep descriptor anchoring and exclude private enrollment state
+    /// from path-bearing operations. This does not sandbox shell commands.
+    pub(crate) fn open_go_compatible(
+        configured: &[String],
+        cwd: &Path,
+        private_home: &Path,
+    ) -> io::Result<Self> {
+        let mut paths = Vec::new();
+        for configured_path in configured {
+            let path = Path::new(configured_path.trim());
+            if path.as_os_str().is_empty() {
+                continue;
+            }
+            let absolute = if path.is_absolute() {
+                path.to_owned()
+            } else {
+                cwd.join(path)
+            };
+            let canonical = absolute.canonicalize()?;
+            if !paths.contains(&canonical) {
+                paths.push(canonical);
+            }
+        }
+        let base = paths.first().cloned().unwrap_or_else(|| cwd.to_owned());
+        if paths.is_empty() {
+            paths.push(std::path::PathBuf::from("/"));
+        }
+        let mut roots = Self::open(&paths, &base)?;
+        roots.go_config = Some((configured.to_vec(), private_home.to_owned()));
+        Ok(roots)
+    }
+
+    /// Keep the originally opened roots across transport reconnects, as Go does.
+    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+        let mut entries = Vec::with_capacity(self.entries.len());
+        for (path, root) in &self.entries {
+            entries.push((
+                path.clone(),
+                Root {
+                    directory: root.directory.try_clone()?,
+                },
+            ));
+        }
+        Ok(Self {
+            entries,
+            relative_base: self.relative_base.clone(),
+            go_config: self.go_config.clone(),
+        })
+    }
+
+    pub(crate) fn matches_go_config(&self, configured: &[String], private_home: &Path) -> bool {
+        self.go_config
+            .as_ref()
+            .is_some_and(|(roots, home)| roots == configured && home == private_home)
     }
 
     /// Require the same ordered roots as the loaded fixture config and keep
@@ -677,7 +736,8 @@ impl Roots {
         configured: &[String],
         private_home: &Path,
     ) -> bool {
-        self.entries.len() == configured.len()
+        self.go_config.is_none()
+            && self.entries.len() == configured.len()
             && self
                 .entries
                 .iter()
@@ -708,6 +768,13 @@ impl Roots {
         } else {
             self.relative_base.join(path)
         };
+        if self
+            .go_config
+            .as_ref()
+            .is_some_and(|(_, home)| absolute.starts_with(home))
+        {
+            return Err(path_denied());
+        }
         for (base, root) in &self.entries {
             if let Ok(relative) = absolute.strip_prefix(base) {
                 let relative = if relative.as_os_str().is_empty() {

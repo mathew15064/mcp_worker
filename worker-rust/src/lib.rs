@@ -32,6 +32,9 @@ pub mod containment;
 pub mod isolated;
 
 #[cfg(target_os = "linux")]
+mod go_compat;
+
+#[cfg(target_os = "linux")]
 pub mod native_daemon;
 #[cfg(target_os = "linux")]
 pub mod native_install;

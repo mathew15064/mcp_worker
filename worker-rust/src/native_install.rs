@@ -1250,6 +1250,17 @@ fn check_trial_scope(record: &Installation) -> io::Result<()> {
     }
 }
 
+/// Compatibility startup is a separate owner-approved executable, not a
+/// way to bypass a recorded native installation or its recovery state.
+pub(crate) fn require_no_dev_installation(root: &Root) -> io::Result<()> {
+    for name in [RECORD, PREVIOUS, CANDIDATE, PROOF, UNINSTALLED] {
+        if exists(root, name)? {
+            return Err(invalid("WORKER_DEV_INSTALL_CONFLICT"));
+        }
+    }
+    Ok(())
+}
+
 /// A native installed daemon can only start from its selected, verified slot.
 /// A partial install with no trust record is not silently treated as uninstalled.
 pub(crate) fn startup(

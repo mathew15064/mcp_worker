@@ -114,6 +114,7 @@ pub struct NativeLifecycle {
     cleanup_deadline: Option<Instant>,
     install_trial: Option<String>,
     install_receipt: Option<crate::receipt::ReceiptFields>,
+    go_compatible: bool,
 }
 
 impl NativeLifecycle {
@@ -143,6 +144,7 @@ impl NativeLifecycle {
             cleanup_deadline: None,
             install_trial: None,
             install_receipt: None,
+            go_compatible: false,
         })
     }
 
@@ -156,6 +158,33 @@ impl NativeLifecycle {
     ) -> io::Result<()> {
         self.revalidate()?;
         self.install_trial = crate::native_install::startup(&self.path, self, require_installed)?;
+        Ok(())
+    }
+
+    /// Select the separate owner-managed compatibility channel only after
+    /// release and enrollment verification. Existing native slots cannot
+    /// be adopted by this entrypoint.
+    pub(crate) fn initialize_go_compatible(
+        &mut self,
+        release: &crate::go_compat::VerifiedRelease,
+    ) -> io::Result<()> {
+        self.revalidate()?;
+        crate::native_install::require_no_dev_installation(&self.root)?;
+        release.bind(self.snapshot())?;
+        // Preserve the existing Go CLI's service/PID observation contract.
+        // The shared owner lock is held before publishing this record.
+        match self.root.read_private("worker.pid", 64) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        self.root.write(
+            Path::new("worker.pid"),
+            format!("{}\n", std::process::id()).as_bytes(),
+            false,
+            &Cancellation::default(),
+        )?;
+        self.go_compatible = true;
         Ok(())
     }
 
@@ -285,11 +314,13 @@ impl NativeLifecycle {
             return Err(invalid("WORKER_CONNECTION_UNCONFIRMED"));
         }
         let config = self.snapshot().config();
-        let roots = config
-            .allowed_roots
-            .as_deref()
-            .ok_or_else(|| invalid("WORKER_PATH_DENIED"))?;
-        if !workloads.roots().matches_fixture_config(roots, &self.path) {
+        let roots = config.allowed_roots.as_deref().unwrap_or_default();
+        let matches = if self.go_compatible {
+            workloads.roots().matches_go_config(roots, &self.path)
+        } else {
+            workloads.roots().matches_fixture_config(roots, &self.path)
+        };
+        if !matches {
             return Err(invalid("WORKER_PATH_DENIED"));
         }
         let policy = Policy::new(grants, config.allow_shell, config.max_job_ms());
@@ -567,7 +598,10 @@ impl NativeLifecycle {
         };
         match drained {
             Ok(true) => {
+                // The Go-compatible backend only promises direct-handle
+                // and owned process-group cleanup, never kernel scope drain.
                 if self.runtime.is_some()
+                    && !self.go_compatible
                     && crate::containment::DelegatedScopes::current(generation).is_err()
                 {
                     self.quarantine_cleanup();
@@ -692,6 +726,17 @@ fn poll_native_owner(
 
 impl Drop for NativeLifecycle {
     fn drop(&mut self) {
+        if self.go_compatible
+            && self
+                .owner
+                .as_ref()
+                .is_some_and(|owner| self.root.check_worker_owner(owner).is_ok())
+            && self.root.read_private("worker.pid", 64).is_ok_and(|bytes| {
+                bytes.as_slice() == format!("{}\n", std::process::id()).as_bytes()
+            })
+        {
+            let _ = self.root.remove_private("worker.pid", 64);
+        }
         if (self.workloads.is_some() || self.runtime.is_some() || self.native_receipt_enabled)
             && self.phase() != Phase::Stopped
         {

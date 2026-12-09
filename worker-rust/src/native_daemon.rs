@@ -57,7 +57,7 @@ fn error(code: &'static str) -> io::Error {
 
 /// Existing fixture entrypoint remains restricted to loopback.
 pub fn run_dev_daemon(home: &Path) -> io::Result<()> {
-    run_daemon(home, None, false)
+    run_daemon(home, None, false, None)
 }
 
 /// Exercise an explicitly approved HTTPS origin under the isolated DEV slice.
@@ -65,7 +65,7 @@ pub fn run_dev_daemon(home: &Path) -> io::Result<()> {
 pub fn run_dev_release(home: &Path, approved_origin: &str) -> io::Result<()> {
     crate::native_recovery::validate_dev_scope()?;
     crate::private_state::validate_origin(approved_origin)?;
-    run_daemon(home, Some(approved_origin), false)
+    run_daemon(home, Some(approved_origin), false, None)
 }
 
 /// Owner-managed installed entrypoint. The DEV slice, signed slot and
@@ -73,13 +73,28 @@ pub fn run_dev_release(home: &Path, approved_origin: &str) -> io::Result<()> {
 pub fn run_installed_dev(home: &Path, approved_origin: &str) -> io::Result<()> {
     crate::native_recovery::validate_dev_scope()?;
     crate::private_state::validate_origin(approved_origin)?;
-    run_daemon(home, Some(approved_origin), true)
+    run_daemon(home, Some(approved_origin), true, None)
+}
+
+/// Ordinary Go-style foreground service. The OS owner supplies the same
+/// independent immutable release approval used by owner-managed distribution.
+/// Process-group mode has the trusted-owner operating boundary of Go fallback,
+/// not delegated cgroup containment.
+pub fn check_go_compatible(updater: &Path) -> io::Result<()> {
+    crate::go_compat::check_candidate(updater)
+}
+
+pub fn run_go_compatible() -> io::Result<()> {
+    let home = crate::go_compat::worker_home()?;
+    let release = crate::go_compat::VerifiedRelease::from_environment()?;
+    run_daemon(&home, None, false, Some(&release))
 }
 
 fn run_daemon(
     home: &Path,
     approved_origin: Option<&str>,
     require_installed: bool,
+    compatibility_release: Option<&crate::go_compat::VerifiedRelease>,
 ) -> io::Result<()> {
     let shutdown = NativeShutdown::install()?;
     let mut lifecycle = NativeLifecycle::acquire(home)?;
@@ -97,26 +112,44 @@ fn run_daemon(
         .as_str()
         .into_client_request()
         .map_err(|_| error("WORKER_ORIGIN_INVALID"))?;
-    match approved_origin {
-        Some(approved) if approved != origin => {
-            return Err(error("WORKER_DEV_ORIGIN_PIN_MISMATCH"));
+    if let Some(release) = compatibility_release {
+        // Approval binds the exact Go enrollment, including its HTTPS origin.
+        // Never select this path as a fallback from failed DEV containment.
+        lifecycle.initialize_go_compatible(release)?;
+        crate::go_compat::prepare_logs(&lifecycle, home)?;
+        eprintln!("WORKER_ISOLATION_MODE process-group-fallback");
+    } else {
+        match approved_origin {
+            Some(approved) if approved != origin => {
+                return Err(error("WORKER_DEV_ORIGIN_PIN_MISMATCH"));
+            }
+            None if request.uri().host() != Some("127.0.0.1") => {
+                return Err(error("WORKER_DEV_LOOPBACK_REQUIRED"));
+            }
+            _ => {}
         }
-        None if request.uri().host() != Some("127.0.0.1") => {
-            return Err(error("WORKER_DEV_LOOPBACK_REQUIRED"));
-        }
-        _ => {}
+        lifecycle.initialize_dev_installation(require_installed)?;
     }
-    lifecycle.initialize_dev_installation(require_installed)?;
-    let paths: Vec<PathBuf> = lifecycle
+    let configured = lifecycle
         .snapshot()
         .config()
         .allowed_roots
-        .as_ref()
-        .ok_or_else(|| error("WORKER_PATH_DENIED"))?
-        .iter()
-        .map(PathBuf::from)
-        .collect();
-    let base = paths.first().ok_or_else(|| error("WORKER_PATH_DENIED"))?;
+        .clone()
+        .unwrap_or_default();
+    let paths: Vec<PathBuf> = configured.iter().map(PathBuf::from).collect();
+    let base = if compatibility_release.is_some() {
+        std::env::current_dir()?
+    } else {
+        paths
+            .first()
+            .cloned()
+            .ok_or_else(|| error("WORKER_PATH_DENIED"))?
+    };
+    let compatible_roots = if compatibility_release.is_some() {
+        Some(Roots::open_go_compatible(&configured, &base, home)?)
+    } else {
+        None
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -133,11 +166,12 @@ fn run_daemon(
             return Ok(());
         }
         let generation = lifecycle.begin_attempt()?;
-        let workloads = Workloads::new_contained(
-            Roots::open(&paths, base)?,
-            LogDirectory::open(&home.join("logs"))?,
-            generation,
-        )?;
+        let logs = LogDirectory::open(&home.join("logs"))?;
+        let workloads = if let Some(roots) = &compatible_roots {
+            Workloads::new(roots.try_clone()?, logs)
+        } else {
+            Workloads::new_contained(Roots::open(&paths, &base)?, logs, generation)?
+        };
         lifecycle.start_native_receipts()?;
         let request = endpoint
             .as_str()
