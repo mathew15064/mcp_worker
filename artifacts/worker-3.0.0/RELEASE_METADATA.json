@@ -1,0 +1,66 @@
+{
+  "status": "EXPERIMENTAL_LOCAL_SECURITY_RELEASE_CANDIDATE_NOT_PUBLISHED_NOT_DEPLOYED",
+  "distribution": "owner-managed immutable Git artifacts",
+  "canonical_signed_release": false,
+  "platform": "linux/amd64",
+  "source": {
+    "worker": {
+      "version": "3.0.0",
+      "source_commit": "2a4c501715a40f17d31b634a6d3e470e54c121fa",
+      "source_test_fingerprint": "6de47c38f8be8e8a4bef96c42d8cd2808ecfc17cafe6faf601c78da8e4caa9b2",
+      "cargo_toml_sha256": "b82672a0e9cf13a37500138b9c597b374a3ad27d01a45b72964acb80b5254770",
+      "cargo_lock_sha256": "bf35cb134ac5a50c64d7f6dd4c97412179bcf8d1ad17268a8fae87da23425b33",
+      "source_snapshot": "git archive from local immutable commit"
+    },
+    "updater": {
+      "version": "0.1.0",
+      "source_commit": "25c5e9c91b2682b065948062259ea0ee97c2a69f",
+      "source_test_fingerprint": "7c796d8d9285fd1d8e71c4549326eb4929ff62ee37f9d383b57e17f352206298",
+      "cargo_toml_sha256": "a198c9149fd36a613f44c12f1a78b59895a2a31e69fd38c8b129a12a05a04cd4",
+      "cargo_lock_sha256": "aade5904edb76214bdb610304ee84ff258cfa7c7575f7e12f9994df576cbb2b9",
+      "source_snapshot": "git archive from local immutable commit"
+    }
+  },
+  "toolchain": "rustc 1.100.1 (20ddd0171 2026-11-25) (Arch Linux rust 1:1.100.1-1)",
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05) (Arch Linux rust 1:1.100.1-1)",
+  "build": "cargo build --offline --locked --release from committed crate archive snapshots; original target caches reused",
+  "builder_glibc": "glibc 2.44",
+  "minimum_observed_glibc_symbol": "GLIBC_2.39",
+  "assets": {
+    "owner-managed-3.0.0-worker_mcp-linux-amd64": {
+      "sha256": "d6abdb608b28792e45dec3468eb00ca752435c6d485db5b1674704dad5f8774b",
+      "bytes": 3659704
+    },
+    "owner-managed-0.1.0-mcp-worker-updater-linux-amd64": {
+      "sha256": "16ac40cfa4cd21f1a1aa2db70d47bd35a5b209bf495c98444f5fb4945b9cee24",
+      "bytes": 565432
+    }
+  },
+  "redistribution_notices_sha256": "018ffc9e12fa287d6c3990a8960092d8ac4776f74b35f25b01b8e6ea2416717b",
+  "dependency_inventory_counts": {
+    "worker": 62,
+    "updater": 118
+  },
+  "notice_scope": "Checksum-verified crate archives and installed toolchain notices; not full legal review or SBOM",
+  "security_patch": {
+    "dependency": "serde_json",
+    "from": "1.0.154",
+    "to": "1.0.157",
+    "registry_checksum": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+    "other_dependency_changes": false,
+    "supersedes_unpublished_manifest_sha256": "1378fc2cf986bc3598bccbdf05428eacb9507f80f98d8f9a21a796b519485e7d"
+  },
+  "qualification": {
+    "release_build": "both exit 0",
+    "canonical_identity": "both exact commit/version/compiler lines verified",
+    "focused_checks": "Worker 28, Updater 5 passed and strict Clippy passed before source commit with identical source and patched dependencies",
+    "unsigned_activation": "See separate exact-manifest DEV acceptance evidence; not claimed by this pre-acceptance metadata",
+    "network_non_loopback": "NOT RUN",
+    "reboot_recovery": "NOT RUN",
+    "advisory_scan": "targeted dependency patch only; full advisory scan NOT RUN"
+  },
+  "publication_authorized": false,
+  "deployment_authorized": false,
+  "artifact_publication_commit": null,
+  "independent_manifest_pin_approved": false
+}
