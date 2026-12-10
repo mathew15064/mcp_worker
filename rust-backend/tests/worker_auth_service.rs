@@ -1023,6 +1023,52 @@ fn assert_tool_error(response: &serde_json::Value, expected: &str) {
 }
 
 #[tokio::test]
+async fn mcp_workspace_worker_diagnostics_preserve_error_and_audit_contract() {
+
+    use serde_json::json;
+    let (context,router,mut socket,fixture,server) = direct_tools_fixture().await;
+    let cases = [
+        (Some("INVALID_PAYLOAD"),"invalid operation payload"),
+        (Some("INVALID_INPUT"),"invalid operation input"),
+        (Some("WORKER_PATH_DENIED"),"path access denied"),
+        (Some("WORKER_SHELL_DISABLED"),"shell execution disabled"),
+        (Some("WORKER_BUSY"),"request capacity exhausted"),
+        (Some("WORKER_JOB_TIMEOUT"),"reported an operation timeout"),
+        (Some("WORKER_COMMAND_TIMEOUT"),"reported an operation timeout"),
+        (Some("PROCESS_NOT_FOUND"),"managed process not found"),
+        (Some("TMUX_NOT_AVAILABLE"),"tmux unavailable"),
+        (Some("WORKER_JOB_FAILED"),"without a specific cause"),
+        (Some("UNRECOGNIZED_PRIVATE_CODE"),"without a specific public cause"),
+        (None,"without a specific public cause"),
+    ];
+    for (code,expected) in cases {
+        let request = tokio::spawn(synthetic_mcp_call(router.clone(),json!({"worker":fixture.id})));
+        let frame = receive_json(&mut socket).await;
+        assert_eq!(frame["operation"],"workspace.exec");
+        let error = code.map(|code| json!({"code":code,"message":"synthetic private diagnostic"}));
+        let result = json!({"type":"result","job_id":frame["job_id"],"ok":false,"error":error});
+        socket.send(Message::Text(result.to_string().into())).await.expect("synthetic failure");
+        let response = tokio::time::timeout(Duration::from_secs(3),request).await.expect("diagnostic deadline").expect("handler");
+        assert_tool_error(&response,"WORKER_EXECUTION_FAILED");
+        let message = response["result"]["content"][0]["text"].as_str().expect("diagnostic");
+        assert!(message.contains(expected),"{message}");
+        assert!(message.contains("Inspect possible effects before repeating"));
+        assert!(!message.contains("synthetic private diagnostic"));
+        assert!(!message.contains("UNRECOGNIZED_PRIVATE_CODE"));
+        assert!(tokio::time::timeout(Duration::from_millis(50),socket.next()).await.is_err(),"no retry");
+    }
+    let mut connection = context.database().connection().expect("fixture DB").lock().await;
+    let count:i64 = sqlx::query_scalar("SELECT COUNT(*) FROM terminal_connection_audit WHERE event_type='MCP_WORKSPACE_EXEC' AND outcome='FAILED' AND detail_code='WORKER_EXECUTION_FAILED'")
+        .fetch_one(&mut *connection).await.expect("stable audit code");
+    assert_eq!(count,cases.len() as i64);
+    drop(connection);
+    assert_eq!(context.shutdown().await,Ok(()));
+    expect_close(&mut socket,1001,"server-shutdown").await;
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
 async fn mcp_workspace_revoked_grant_cannot_receive_remote_result() {
 
     let (context,endpoint,fixture,server) = websocket_fixture().await;
@@ -1599,16 +1645,21 @@ async fn file_mutation_requires_readback_capability_and_handles_reported_failure
     socket.send(Message::Text(json!({"type":"heartbeat","capabilities":["file.write","artifact.collect"]}).to_string().into()))
         .await.expect("restore capabilities");
     assert_eq!(receive_json(&mut socket).await["type"],"heartbeat_ack");
-    let pending = tokio::spawn(synthetic_tool_call(router,"file_write",args));
-    let write = receive_json(&mut socket).await;
-    assert_eq!(write["operation"],"file.write");
-    // A Worker-reported failure can occur after rename (directory fsync).
-    socket.send(Message::Text(json!({"type":"result","job_id":write["job_id"],"ok":false,
-        "error":{"code":"IO_ERROR","message":"synthetic error after commit"}
-    }).to_string().into())).await.expect("ambiguous failure");
-    let response = tokio::time::timeout(Duration::from_secs(3),pending).await.expect("unknown outcome").expect("handler");
-    assert_tool_error(&response,"FILE_MUTATION_OUTCOME_UNKNOWN");
-    assert!(tokio::time::timeout(Duration::from_millis(50),socket.next()).await.is_err(),"no retry");
+    for code in ["IO_ERROR","WORKER_JOB_TIMEOUT","INVALID_PAYLOAD"] {
+        let pending = tokio::spawn(synthetic_tool_call(router.clone(),"file_write",args.clone()));
+        let write = receive_json(&mut socket).await;
+        assert_eq!(write["operation"],"file.write");
+        // Even a recognized failure code does not prove that rename did not occur.
+        socket.send(Message::Text(json!({"type":"result","job_id":write["job_id"],"ok":false,
+            "error":{"code":code,"message":"synthetic error after commit"}
+        }).to_string().into())).await.expect("ambiguous failure");
+        let response = tokio::time::timeout(Duration::from_secs(3),pending).await.expect("unknown outcome").expect("handler");
+        assert_tool_error(&response,"FILE_MUTATION_OUTCOME_UNKNOWN");
+        let message = response["result"]["content"][0]["text"].as_str().expect("mutation diagnostic");
+        assert!(!message.contains("synthetic error after commit"));
+        assert!(!message.contains(code));
+        assert!(tokio::time::timeout(Duration::from_millis(50),socket.next()).await.is_err(),"no retry");
+    }
     assert_eq!(context.shutdown().await,Ok(()));
     expect_close(&mut socket,1001,"server-shutdown").await;
     server.abort();

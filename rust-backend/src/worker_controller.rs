@@ -642,7 +642,7 @@ impl WorkerEndpoint {
             .map_err(|_| ToolFailure("FILE_MUTATION_OUTCOME_UNKNOWN"))?;
         let result = mutation.readback_result(&prepared,written,&binding.target.name)
             .map_err(|error| {
-                if error.0=="FILE_MUTATION_READBACK_MISMATCH" { error } else { ToolFailure("FILE_MUTATION_OUTCOME_UNKNOWN") }
+                if error.code()=="FILE_MUTATION_READBACK_MISMATCH" { error } else { ToolFailure("FILE_MUTATION_OUTCOME_UNKNOWN") }
             })?;
 
         Ok(result)
@@ -703,14 +703,14 @@ impl WorkerEndpoint {
         let mutation_write = matches!(request.kind,McpJobKind::FileMutation {..});
         let result = match tokio::time::timeout(Duration::from_millis(request.timeout_ms+3000),job).await {
             Ok(Ok(JobOutcome::Success(value))) => mcp_tools::job_result(&request.kind,&target,value),
-            Ok(Ok(JobOutcome::Failure(_))) => Err(ToolFailure("WORKER_EXECUTION_FAILED")),
+            Ok(Ok(JobOutcome::Failure(error))) => Err(ToolFailure::worker_reported(error.as_ref().and_then(|error| error.code.as_deref()))),
             Ok(Ok(JobOutcome::NotDispatched)) => Err(ToolFailure("WORKER_AUTHORITY_CHANGED")),
             Ok(Ok(JobOutcome::TimedOut))|Err(_) => Err(ToolFailure("WORKER_JOB_TIMEOUT")),
             Ok(Err(_)) => Err(ToolFailure("WORKER_DISCONNECTED")),
         };
 
         let result = match result {
-            Err(error) if mutation_write && matches!(error.0,"WORKER_JOB_TIMEOUT"|"WORKER_DISCONNECTED"|"WORKER_INVALID_RESULT"|"WORKER_EXECUTION_FAILED") => {
+            Err(error) if mutation_write && matches!(error.code(),"WORKER_JOB_TIMEOUT"|"WORKER_DISCONNECTED"|"WORKER_INVALID_RESULT"|"WORKER_EXECUTION_FAILED") => {
                 Err(ToolFailure("FILE_MUTATION_OUTCOME_UNKNOWN"))
             }
             result => result,

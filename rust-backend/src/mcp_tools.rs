@@ -139,7 +139,7 @@ impl McpTools {
         };
         let result=self.dispatch_existing(name,arguments).await;
         let mut connection=database.lock().await;
-        let error=result.as_ref().err().map(|error|error.0);
+        let error=result.as_ref().err().map(ToolFailure::code);
         // Admission already records the operation if the waiter is canceled.
         // Never retry a tool because recording its completion failed.
         if code_mode_subcall(&mut connection,&principal,name,&invocation,"completed",error).await.is_err() {
@@ -193,7 +193,11 @@ fn tool_error(error: ToolFailure) -> CallToolResult {
     // The baseline SDK represents thrown tool failures as text content with
     // isError, not a structured success payload. Retain a stable code without
     // forwarding arbitrary Worker errors or principal identifiers.
-    let message = match error.0 {
+    let code = error.code();
+    if let Some(diagnostic) = error.diagnostic() {
+        return CallToolResult::error(vec![ContentBlock::text(format!("{code}: {diagnostic} Inspect possible effects before repeating the operation."))]);
+    }
+    let message = match code {
         "CODE_MODE_RATE_LIMIT" => "Client subcall budget exhausted in the rolling 60-second window. Prior effects are not rolled back; inspect them before retrying.",
         "CODE_MODE_OUTCOME_UNKNOWN" => "Workflow stopped after possible tool effects; inspect effects before retrying.",
         "CODE_MODE_AUDIT_UNAVAILABLE" => "Subcall audit admission failed; no new operation was dispatched.",
@@ -210,6 +214,14 @@ fn tool_error(error: ToolFailure) -> CallToolResult {
         "WORKER_BACKPRESSURE" => "Worker transport buffer is saturated.",
         "WORKER_BUSY" => "Worker request capacity is exhausted.",
         "WORKER_DISCONNECTED" => "Worker disconnected while a job was running.",
+        "WORKER_EXECUTION_FAILED" => "Worker reported an execution failure without a specific public cause. Inspect possible effects before repeating the operation.",
+        "WORKER_JOB_TIMEOUT" => "Gateway did not receive a completed Worker result before the job deadline. Inspect possible effects before repeating the operation.",
+        "WORKER_INVALID_RESULT" => "Worker returned an invalid or unexpected result. Inspect possible effects before repeating the operation.",
+        "WORKER_AUTHORITY_CHANGED" => "Worker or client authorization binding changed; the result cannot be accepted.",
+        "WORKER_CAPABILITY_DENIED" => "Required Worker operation capability is unavailable or denied.",
+        "INVALID_ARGUMENTS" => "MCP tool arguments did not match the supported input contract.",
+        "INVALID_COMMAND" => "Command is empty or violates the input size or format limits.",
+        "INVALID_CWD" => "Working directory argument is invalid.",
         "INVALID_RUN_AS" => "run_as must be a valid local username.",
         "WORKER_RUN_AS_UNSUPPORTED" => "Account switching via run_as is not supported by the Go Worker. No operation was dispatched.",
         "INVALID_GIT_REF" => "Git ref is invalid.",
@@ -225,7 +237,7 @@ fn tool_error(error: ToolFailure) -> CallToolResult {
         "FILE_MUTATION_READBACK_MISMATCH" => "Write was acknowledged but readback did not match. Do not retry blindly.",
         _ => "MCP tool request failed.",
     };
-    CallToolResult::error(vec![ContentBlock::text(format!("{}: {message}",error.0))])
+    CallToolResult::error(vec![ContentBlock::text(format!("{code}: {message}"))])
 }
 
 /// handle_request

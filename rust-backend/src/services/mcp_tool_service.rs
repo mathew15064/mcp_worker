@@ -16,6 +16,49 @@ pub(crate) struct McpToolAuth {
 #[derive(Debug)]
 pub(crate) struct ToolFailure(pub &'static str);
 
+impl ToolFailure {
+
+    /// Preserve the public code and audit contract; only locally authored
+    /// static diagnostics may follow the code after ": ".
+    pub(crate) fn code(&self) -> &'static str {
+
+        self.0.split_once(": ").map_or(self.0,|(code,_)| code)
+    }
+
+    pub(crate) fn diagnostic(&self) -> Option<&'static str> {
+
+        self.0.split_once(": ").map(|(_,message)| message)
+    }
+
+    /// Classify known Go/Rust protocol codes without forwarding any Worker
+    /// message or unknown code. A reported cause is not proof of no effects.
+    pub(crate) fn worker_reported(code: Option<&str>) -> Self {
+
+        let diagnostic = match code {
+            Some("INVALID_PAYLOAD") => "WORKER_EXECUTION_FAILED: Worker reported INVALID_PAYLOAD: invalid operation payload.",
+            Some("INVALID_INPUT") => "WORKER_EXECUTION_FAILED: Worker reported INVALID_INPUT: invalid operation input.",
+            Some("INVALID_COMMAND") => "WORKER_EXECUTION_FAILED: Worker reported INVALID_COMMAND: invalid command.",
+            Some("WORKER_PATH_INVALID") => "WORKER_EXECUTION_FAILED: Worker reported WORKER_PATH_INVALID: invalid path.",
+            Some("WORKER_PATH_DENIED") => "WORKER_EXECUTION_FAILED: Worker reported WORKER_PATH_DENIED: path access denied.",
+            Some("WORKER_CAPABILITY_DENIED") => "WORKER_EXECUTION_FAILED: Worker reported WORKER_CAPABILITY_DENIED: operation capability denied.",
+            Some("WORKER_SHELL_DISABLED") => "WORKER_EXECUTION_FAILED: Worker reported WORKER_SHELL_DISABLED: shell execution disabled.",
+            Some("WORKER_RUN_AS_UNSUPPORTED") => "WORKER_EXECUTION_FAILED: Worker reported WORKER_RUN_AS_UNSUPPORTED: account switching unsupported.",
+            Some("WORKER_OPERATION_UNSUPPORTED") => "WORKER_EXECUTION_FAILED: Worker reported WORKER_OPERATION_UNSUPPORTED: operation unsupported.",
+            Some("WORKER_BUSY") => "WORKER_EXECUTION_FAILED: Worker reported WORKER_BUSY: request capacity exhausted.",
+            Some("WORKER_MEMORY_EMERGENCY") => "WORKER_EXECUTION_FAILED: Worker reported WORKER_MEMORY_EMERGENCY: memory pressure.",
+            Some("WORKER_SHUTTING_DOWN") => "WORKER_EXECUTION_FAILED: Worker reported WORKER_SHUTTING_DOWN: shutdown in progress.",
+            Some("WORKER_JOB_TIMEOUT"|"WORKER_COMMAND_TIMEOUT") => "WORKER_EXECUTION_FAILED: Worker reported an operation timeout.",
+            Some("FILE_TOO_LARGE") => "WORKER_EXECUTION_FAILED: Worker reported FILE_TOO_LARGE: file size limit exceeded.",
+            Some("PROCESS_NOT_FOUND") => "WORKER_EXECUTION_FAILED: Worker reported PROCESS_NOT_FOUND: managed process not found.",
+            Some("TMUX_NOT_AVAILABLE") => "WORKER_EXECUTION_FAILED: Worker reported TMUX_NOT_AVAILABLE: tmux unavailable.",
+            Some("WORKER_JOB_FAILED") => "WORKER_EXECUTION_FAILED: Worker reported WORKER_JOB_FAILED: execution failed without a specific cause.",
+            _ => "WORKER_EXECUTION_FAILED",
+        };
+
+        Self(diagnostic)
+    }
+}
+
 #[derive(Serialize)]
 struct TerminalSummary {
     id: String,
@@ -1112,7 +1155,7 @@ pub(crate) async fn audit_job(
             McpJobKind::ProcessStop {..} => if value["forced"]==true { "FORCED".to_owned() } else { "GRACEFUL".to_owned() },
             McpJobKind::ProcessLogs {..} => if value["eof"]==true { "EOF".to_owned() } else { "MORE".to_owned() },
         },
-        Err(error) => error.0.to_owned(),
+        Err(error) => error.code().to_owned(),
     };
     let id = uuid::Uuid::new_v4().to_string();
     let created_at = DateTime::<Utc>::from(std::time::SystemTime::now()).to_rfc3339();
