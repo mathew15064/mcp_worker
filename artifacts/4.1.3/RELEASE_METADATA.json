@@ -1,0 +1,65 @@
+{
+  "status": "OWNER_MANAGED_PATCH_QUALIFIED_PUBLICATION_AUTHORIZED",
+  "gateway_version": "4.1.3",
+  "source_commit": "acdb93ad9501252a3dc9204ddfac8567b3a4f1b4",
+  "source_baseline": "07f3963ef998175e86880cfc67a171ed3e5bcdfe",
+  "architecture": "linux/amd64",
+  "runtime": "docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+  "runtime_amd64_manifest": "sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f",
+  "runtime_user": "1000:1000",
+  "host_ca_required": true,
+  "payload_reuse": {
+    "prior_gateway_version": "4.1.2",
+    "prior_gateway_archive_sha256": "dace9edaa9bea2f8e68acac7a7eb669c886cd7a543da75a7bd2bc0ef37dbdd0f",
+    "prior_gateway_inner_manifest_sha256": "aa3d07f2cdde6192fdb6d269bbddb4341dc5f10b2482db10d70435c03310b7f9",
+    "personal_bundle": {
+      "version": "2.4.3",
+      "commit": "5fabbfda331449ddab8be4f1dedbb74f40fa339b",
+      "manifest_sha256": "174f096f7f370094ef702cdbb13ebb496dda461a92158f6e52936dfcab82b93e",
+      "unchanged": true
+    },
+    "notices": {
+      "sha256": "a84066d8365ae4d0852eecf7132c419ef680947c793626957edc6bf43641579d",
+      "scope": "Unchanged dependency inventory except own version; reused conservative RC3 notices, not linked-component SBOM."
+    },
+    "ui_and_personal_worker": "20/20 exact unchanged payload files verified"
+  },
+  "gateway_binary_sha256": "c355d1aae677d50810c2a599aba183ae7dac635f65799e075361309f75910ee6",
+  "gateway_archive_sha256": "d12f4bc4aa1300b71494de022e839c81e86659fa89aabd7609a328d87eeb5530",
+  "gateway_inner_manifest_sha256": "4ff74fc4a766c10769abf6adeb5819f0834ce763c803ef87e4382681e0a2dac8",
+  "gateway_source_fingerprint": "86beb4f20d37c25a8d24ec5db76b3f801d633f99801a18abdfe21f973d5c4c4d",
+  "gateway_archive_bytes": 37468069,
+  "gateway_binary_bytes": 39188848,
+  "gateway_payload_files": 21,
+  "builder_image_id": "sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c",
+  "rustc": "1.99.1",
+  "qualification": {
+    "locked_source_tests": 83,
+    "exact_optimized_https_tests": 3,
+    "strict_clippy_all_targets": "PASS",
+    "runtime_readiness_and_rollback_fixture": "PASS",
+    "sqlite_integrity_foreign_keys_schema_and_user_count": "PASS"
+  },
+  "qualification_evidence_sha256": {
+    "build-and-tests.log": "859284ba41b4f88fc2b63c84d7977d2fee597bba465777c8adae543aa022ddb7",
+    "clippy.log": "35813adadf6fc17d11ddd5a2a64c9252e82d07effabad82463e989e208528ce6",
+    "debian-candidate.log": "191ce3acfbc1e9cb2fcf7289ba51295a4b9611d7168f06b2719b5f2b377d604a",
+    "debian-rollback.log": "0373c339c0941d49527d91e327eacd2ac1c8308759889076709875854bed8e77",
+    "debian-schema.json": "9927de642948433602c83942c7de104b8a844d4c2dff3b5116f18296b142e1dc",
+    "exact-optimized-https.log": "3081230c2fff3d9fd235a533dbd2fcbdb942a0f22003ff7145aa35c3e8f869db"
+  },
+  "distribution": "Unsigned owner-managed immutable GitHub artifacts; separate from canonical signed distribution",
+  "canonical_signed_distribution": false,
+  "publication_authorized": true,
+  "deployment": false,
+  "stable": false,
+  "publication_scope": "Owner-approved immutable Git-tracked patch on dev/laravel-rust-v4; no main merge or production deployment.",
+  "infrastructure_risks": "Prior Debian runtime scan FAIL (22 HIGH and 1 CRITICAL); independent off-host recovery not qualified. Outside software-only release scope; no security clearance or deployment approval implied.",
+  "limitations": [
+    "full repository test suite not rerun",
+    "browser automation and native installer not rerun",
+    "production cutover and off-host recovery not qualified",
+    "OpenAI safety outcomes not measured",
+    "No new vulnerability scan. Client confirmation behavior may change because check_run destructiveHint is corrected."
+  ]
+}
