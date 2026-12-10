@@ -335,6 +335,48 @@ fn local_workspace_dispatch_and_idle_cadence() {
 }
 
 #[test]
+fn workspace_cwd_missing_null_empty_and_explicit() {
+    for cwd in [None, Some(Value::Null), Some(json!("")), Some(json!("subdir"))] {
+        let fixture = Fixture::new();
+        let subdir = fixture.0.join("subdir");
+        fs::create_dir(&subdir).expect("subdir");
+        let mut supervisor = fixture.supervisor(&[Operation::WorkspaceExec], true, true);
+        let mut payload = json!({"command":"pwd","run_as":null});
+        let expected = if cwd.as_ref() == Some(&json!("subdir")) {
+            &subdir
+        } else {
+            &fixture.0
+        };
+        if let Some(cwd) = cwd {
+            payload["cwd"] = cwd;
+        }
+        supervisor
+            .submit(1, 0, &job("cwd", "workspace.exec", payload, 1000))
+            .expect("valid CWD");
+        let result = drive_reply(&mut supervisor, 0);
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["result"]["exit_code"], 0);
+        assert_eq!(result["result"]["stdout"].as_str().expect("stdout").trim_end(), expected.to_str().expect("path"));
+    }
+}
+
+#[test]
+fn workspace_and_process_cwd_invalid_values_remain_rejected() {
+    let fixture = Fixture::new();
+    let mut supervisor = fixture.supervisor(&[Operation::WorkspaceExec, Operation::ProcessStart], true, true);
+    for operation in ["workspace.exec", "process.start"] {
+        for cwd in [json!(42), json!(false), json!([]), json!({}), json!("\u{0}"), json!("x".repeat(4097))] {
+            let payload = json!({"command":"printf forbidden","cwd":cwd});
+            assert_eq!(
+                supervisor.submit(1, 0, &job("invalid-cwd", operation, payload, 1000)),
+                Err(Rejection::InvalidPayload)
+            );
+        }
+    }
+    assert_eq!(supervisor.outstanding(), 0);
+}
+
+#[test]
 fn managed_start_status_and_log_dispatch() {
     let fixture = Fixture::new();
     let mut supervisor = fixture.supervisor(
@@ -353,7 +395,7 @@ fn managed_start_status_and_log_dispatch() {
             &job(
                 "start",
                 "process.start",
-                json!({"command":"printf fixture"}),
+                json!({"command":"printf fixture","cwd":null,"run_as":null}),
                 1000,
             ),
         )

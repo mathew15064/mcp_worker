@@ -57,6 +57,7 @@ Correctness > Safety > Readability > Maintainability > Consistency > Performance
 ## Project-specific safeguards
 
 - Preserve the supported Go Worker, React UI in `web/`, SQLite data, wire contracts, OAuth/PKCE, CSRF, Passkey, Turnstile, audit, ownership, signed release trust and enrollment identities. No production DB, credentials or live enrolled Worker state in dev tests.
+- Preserve legacy nullable wire fields as well as omitted fields. For workspace and managed-process CWD, regression-test missing, null, empty, explicit and invalid values; retain configured root resolution and fail-closed authorization. Gateway qualification must exercise execution tools with and without an explicit CWD.
 - Preserve the accepted 16-tool MCP catalog (including Code Mode), schemas and behavior. Any new Batch/Smart Context capability must check the same operation-specific authorization and approvals; no hidden retry of mutations or approval bypass.
 - No privilege widening, secret logging, direct host Docker socket in Code Mode, or signed-release gate bypass. Allowed roots are not a shell sandbox. Use disposable test workers and synthetic fixtures; do not use compromised hosts.
 - Development only; no commit, push, merge, release, deployment or host toolchain installation without explicit owner approval. No automatic production changes. The retired Node baseline remains intact in the independent archive/runtime; active development uses the Rust gateway. Never delete the independent rollback/maintenance artifacts or old acceptance evidence.

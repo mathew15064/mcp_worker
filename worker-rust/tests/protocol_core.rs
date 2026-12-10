@@ -86,7 +86,7 @@ fn pkcs8_v1_identity_signs_exact_headers() {
     assert_eq!(headers["x-br-worker-id"], ID);
     assert_eq!(headers["x-br-worker-runtime"], "rust");
     assert_eq!(headers["x-br-worker-protocol"], "1");
-    assert_eq!(headers["x-br-worker-version"], "3.0.0");
+    assert_eq!(headers["x-br-worker-version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(headers["x-br-worker-platform"], "linux/amd64");
     let nonce = &headers["x-br-worker-nonce"];
     assert_eq!(nonce.len(), 32);

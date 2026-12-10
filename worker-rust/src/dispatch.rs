@@ -169,18 +169,18 @@ impl Policy {
         let timeout_ms = timeout_ms.clamp(100, self.max_job_ms);
         let action = match operation {
             Operation::WorkspaceExec | Operation::ProcessStart => {
-                let mut payload: StartPayload = decode(payload)?;
+                let payload: StartPayload = decode(payload)?;
+                // Both legacy and Rust gateways send null for an omitted CWD.
+                let cwd = payload.cwd.as_deref().unwrap_or_default();
                 if payload.command.trim().is_empty()
                     || payload.command.len() > MAX_COMMAND_BYTES
                     || payload.command.contains('\0')
-                    || payload.cwd.len() > 4096
-                    || payload.cwd.contains('\0')
+                    || cwd.len() > 4096
+                    || cwd.contains('\0')
                 {
                     return Err(Rejection::InvalidPayload);
                 }
-                if payload.cwd.is_empty() {
-                    payload.cwd = ".".into();
-                }
+                let cwd = if cwd.is_empty() { "." } else { cwd };
                 let max_output_bytes = payload
                     .max_output_bytes
                     .unwrap_or(1024 * 1024)
@@ -193,7 +193,7 @@ impl Policy {
                 Action::Start {
                     managed: operation == Operation::ProcessStart,
                     command: payload.command,
-                    cwd: PathBuf::from(payload.cwd),
+                    cwd: PathBuf::from(cwd),
                     timeout_ms: timeout_ms.min(execution_ms),
                     max_output_bytes,
                 }
@@ -378,8 +378,7 @@ struct TmuxPayload {
 #[serde(deny_unknown_fields)]
 struct StartPayload {
     command: String,
-    #[serde(default)]
-    cwd: String,
+    cwd: Option<String>,
     timeout_ms: Option<i64>,
     max_output_bytes: Option<i64>,
 }

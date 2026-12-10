@@ -223,6 +223,21 @@ def qualify(client, token, worker_id, work, worker, label):
     blocked = client.tool(token, "code_mode", worker=worker_id,
                           code="return tools.workspace_exec({worker:'22222222-2222-4222-8222-222222222222',command:':'})")
     assert blocked.get("isError") and "CODE_MODE_TOOL_DENIED" in json.dumps(blocked)
+    # The gateway serializes an omitted cwd as null on the worker wire.
+    default_workspace = call("workspace_exec", command="pwd")
+    assert default_workspace["exit_code"] == 0
+    assert default_workspace["stdout"].strip() == client.workspace_root
+    default_check = call("check_run", command="printf default-cwd")
+    assert default_check["exit_code"] == 0 and "default-cwd" in default_check["stdout_tail"]
+    default_code = call("code_mode", code="return tools.workspace_exec({command:'printf default-cwd'}).stdout;")
+    assert default_code["value"] == "default-cwd"
+    default_process = call("process_start", command="exec /bin/sleep 20")
+    try:
+        assert default_process["state"] == "RUNNING"
+    finally:
+        stopped = call("process_stop", process_id=default_process["process_id"], grace_ms=500, force=True)
+        assert stopped["state"] == "EXITED"
+    print(f"{label}: default CWD across four MCP tools PASS", flush=True)
     print(f"{label}: {len(passed)}/16 MCP tools passed; cross-worker override rejected", flush=True)
     return passed
 
