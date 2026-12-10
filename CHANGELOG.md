@@ -1,5 +1,13 @@
 # Changelog
 
+## v4.1.3 — 2026-12-10 (Personal Self-hosted patch candidate)
+
+- Clarify MCP server instructions and tool descriptions, including actual shell and Code Mode side effects.
+- Correct the check_run destructive annotation; client confirmation behavior may change.
+- Preserve public error codes and audit codes while reporting known Worker diagnostic causes without exposing raw Worker messages.
+- Preserve 16 tools, input schemas, authorization and uncertain-mutation handling. No database, UI, Worker or dependency changes.
+- Source candidate only; publication, deployment and any Stable claim require separate qualification and approval.
+
 ## v4.1.0-rc.1 — 2026-12-07 (Personal Self-hosted RC)
 
 - Source tag resolves to commit `d1d1f12b64e4be6e57cb94a1becba8894072f86a`.
