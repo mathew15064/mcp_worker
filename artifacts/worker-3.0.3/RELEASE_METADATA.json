@@ -1,0 +1,50 @@
+{
+  "status": "locally built hotfix; not published or deployed",
+  "distribution": "owner-managed immutable Git artifacts (publication pending)",
+  "canonical_signed_release": false,
+  "platform": "linux/amd64",
+  "target": "x86_64-unknown-linux-musl",
+  "linkage": "static PIE; no PT_INTERP, DT_NEEDED or GLIBC versions",
+  "source": {
+    "worker": {
+      "version": "3.0.3",
+      "source_commit": "3d7c78537aefdb6c8e07cf1a4fd8e004d1b5dc68",
+      "cargo_toml_sha256": "5e5b3eab88e67da920e106655c0f3fb0a6c120b62e1bd6cc58ab92c99d1a048d",
+      "cargo_lock_sha256": "1e448cea80b56074d2edc12e85329b8435475b912483aecc4f1df866e0725a7b"
+    },
+    "updater": {
+      "version": "0.1.2",
+      "source_commit": "5fa4e681bc011c5799551f3921c5fb562093cf25",
+      "cargo_toml_sha256": "227919f4c468a7c62721d4eee1d31071709890c649d2c4197f2002b2b3b2c219",
+      "cargo_lock_sha256": "c545977acbfddf4d448ff753b3b53d805e11dbb385be89fd6eb98dfadbb63683"
+    }
+  },
+  "toolchain": "rustc 1.100.1 (Arch Docker image sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc)",
+  "build": "cargo build --locked --release --target x86_64-unknown-linux-musl; static CRT; strip; musl-gcc",
+  "assets": {
+    "owner-managed-3.0.3-worker_mcp-linux-amd64": {
+      "sha256": "c7f13d6678f5f37cdcebf824a29b48d52e001e2a5db6c328c3e2b8b1a99d832a",
+      "bytes": 3831256
+    },
+    "owner-managed-0.1.2-mcp-worker-updater-linux-amd64": {
+      "sha256": "868f405197cd2c992bd48a55f80ea875a883bb02d823ebbe4d7978b4dcf1f977",
+      "bytes": 759816
+    }
+  },
+  "redistribution_notices_sha256": "b15c4e8502f43adeac69761943eb667a8d417040e24755d5e0a6193d5e55812d",
+  "notice_scope": "Retained 3.0.2 notices; worker dependency lock unchanged except package version; updater exact retained bytes.",
+  "qualification": {
+    "release_build": "PASS; embedded identity and static ELF verified",
+    "pre_release_suite": "Not rerun per owner request; previous source regression 19 passed, tmux unavailable",
+    "live_cutover": "NOT RUN"
+  },
+  "publication_authorized": true,
+  "deployment_authorized": "VPS Container pilot only; independent artifact and manifest approval pending",
+  "artifact_publication_commit": null,
+  "independent_manifest_pin_approved": false,
+  "limitations": [
+    "No canonical signing; no automatic update",
+    "No GitHub publication; push authentication unavailable",
+    "No production deployment or smoke-test evidence"
+  ]
+}
