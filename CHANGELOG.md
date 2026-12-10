@@ -1,5 +1,12 @@
 # Changelog
 
+## v4.1.4 / Worker v3.0.4 — 2026-12-10 (owner-managed candidates)
+
+- Consolidate the nullable CWD hotfix and update the Serde family to 1.0.230; Gateway serde_json 1.0.157.
+- Preserve Gateway contracts, SQLite, UI and Personal Go Worker bundle; use the existing pinned GNU/MUSL builders.
+- Retain the independently published Updater 0.1.2 only subject to exact-artifact compatibility and advisory review; its modernization is not shipped in this release.
+- Performance benchmark deferred; security and exact-candidate lifecycle gates remain subject to qualification. No Stable, signing, publication or deployment approval.
+
 ## v4.1.3 — 2026-12-10 (Personal Self-hosted patch candidate)
 
 - Clarify MCP server instructions and tool descriptions, including actual shell and Code Mode side effects.

@@ -662,7 +662,7 @@ async fn actual_dev_executable_serves_existing_ui_and_protected_backend() {
     }})).await;
     assert_eq!(denied["isError"],true);
     assert!(denied.to_string().contains("CODE_MODE_RATE_LIMIT"),"{denied}");
-    assert_eq!(rpc(&client,&origin,&access,"tools/call",json!({"name":"runtime_info","arguments":{}})).await["structuredContent"]["app_version"],"4.1.3");
+    assert_eq!(rpc(&client,&origin,&access,"tools/call",json!({"name":"runtime_info","arguments":{}})).await["structuredContent"]["app_version"],env!("CARGO_PKG_VERSION"));
     println!("PASS: live rolling client budget retains prior subcalls and legacy tool is unaffected");
     // Change all runtime settings while this same executable is listening.
     let configured_base = "https://conversion.example.invalid";
