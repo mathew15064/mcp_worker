@@ -1,0 +1,51 @@
+{
+  "release_id": "ui-4.1.4-r1",
+  "status": "LOCAL_REVIEW_PENDING",
+  "publication_authorized": false,
+  "deployment_authorized": false,
+  "source_commit": "e63ef57e6f25bd1548b511b5518644db23d1440d",
+  "source_parent": "f4b856232119a48d9a8bbe8fee65b9433c1a244e",
+  "source_manifest_sha256": "d4fe34251222a244d36517201eaae3239ff02f77a2e76d960f70a64ef3af925b",
+  "package_lock_sha256": "ab95fde372863ee79d2827aec24084401953ad74690c0914b0c4fbf182cea883",
+  "source_diff_sha256": "7be324dbb89d6933b86a706b3f715532c49045e4212025b43570bb59be7afaf2",
+  "provenance": "Reused tested precommit Batch 2 build, exact CSS/JS hashes match recorded prior results; other assets verified and focused browser re-run. Source input mtimes precede build. Source manifest captured after build; no signed or reproducible build attestation. No rebuild.",
+  "builder_image": "node:22.22.3-bookworm (local image sha256:2d178f2785b96dfbf62a416ca2e40f50e30150b4ff3320d706f0d96e90600eb3)",
+  "gateway": {
+    "version": "4.1.4",
+    "source_commit": "5b775c6a9549243cef6e16cac4a90d57c1ae9b2e",
+    "artifact_commit": "140b405683f66266eba611d8c8aaa659c9509dcb",
+    "binary_sha256": "e452f63e6e74760c17091366892b87092398710ee336189f2d8b2b09ea3a62ce"
+  },
+  "worker": {
+    "version": "3.0.4",
+    "binary_sha256": "1452812a87fce18c50931aa69b08c82f19b513ab4b66992e2043748ab235687f"
+  },
+  "updater": {
+    "version": "0.1.2",
+    "binary_sha256": "868f405197cd2c992bd48a55f80ea875a883bb02d823ebbe4d7978b4dcf1f977"
+  },
+  "payload": {
+    "files": 10,
+    "archive_sha256": "23d33de18a35e1cb335d9e966d61e04da5857c8c9fea6d74d45efeadb20fa7db",
+    "archive_bytes": 288231,
+    "inner_manifest_sha256": "40397fe5247a3565f6b474e3b59b85d34a1d24153ecde21c31fed266ddbd4b79",
+    "css_sha256": "52ccfa59fa809c39da51e84d6fb275a6469eddea93ca5998aa7b20aa3f4d24a2",
+    "js_sha256": "9d7a645c21f9cf7d6274babb155a3aee1f404937f55ddae93df102fabf3e5dde"
+  },
+  "checks": {
+    "build": "Prior Batch 2 PASS",
+    "lint": "Prior Batch 2 0 errors / 14 warnings",
+    "browser": "Exact asset copy, 1440 and 390 PASS, synthetic API fixture, no mutation",
+    "browser_log_sha256": "14274d90d195f2d6ccaf8b02b351f48a3b45dee2fc1bd35193e368d5fdd40eb2",
+    "gateway_static": "Exact Gateway 4.1.4 in local pinned Debian fixture, 10/10 GET and HEAD, MIME/cache/body, public login, unauthenticated redirects, missing asset 404 and graceful shutdown PASS",
+    "gateway_static_log_sha256": "866991735601959f257284656a28031e45ce8fefe2ccce9d00986ae314f52554",
+    "runtime_image_id": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
+  },
+  "limits": [
+    "No authenticated browser integration with actual Gateway or production image; no Safari/Firefox",
+    "Prior 14 lint warnings and Vite chunk warning retained",
+    "react-remove-scroll-bar license text unresolved; MIT declaration verified; review before redistribution",
+    "Production restart/cutover and rollback not performed"
+  ],
+  "notices_sha256": "573fbb59157555e39c7180a8bb30e6bcdd77c014a3ad31829f002f426e36616b"
+}
