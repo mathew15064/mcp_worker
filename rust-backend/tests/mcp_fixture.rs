@@ -338,6 +338,8 @@ async fn integrated_initialize_reports_application_identity_and_available_workfl
     assert!(result["capabilities"].get("tasks").is_none());
     let instructions = result["instructions"].as_str().expect("workflow instructions");
     assert!(instructions.contains("runtime_info"));
+    assert!(instructions.contains("self-hosted MCP gateway"));
+    assert!(instructions.contains("enrollment does not confer unrestricted authorization"));
     assert!(instructions.contains("advisory read/check/write guard, not atomic compare-and-swap"));
     assert!(instructions.contains("never retry blindly"));
 }
@@ -398,14 +400,27 @@ async fn integrated_catalog_preserves_implemented_baseline_schemas_and_owner_lis
             expected["inputSchema"]["properties"]["run_as"]["description"] = serde_json::json!("Deprecated legacy field. Omit it; Go Worker account switching is not supported.");
             expected["inputSchema"]["properties"]["run_as"]["deprecated"] = serde_json::json!(true);
         }
-        if name=="workspace_exec" {
-            let description = expected["description"].as_str().expect("baseline description");
-            expected["description"] = serde_json::json!(format!("{description} Executes as the existing local Worker OS account; run_as is not supported."));
+        match name {
+            "runtime_info" => expected["description"] = serde_json::json!("Return sanitized Gateway runtime/build identity, tool catalog hash, and compiled Rust source fingerprint. Use to verify the running Gateway after a deploy, rebuild, or MCP refresh."),
+            "workspace_exec" => expected["description"] = serde_json::json!("Execute a one-shot shell command on an enrolled Worker over outbound WSS as its existing local OS account. Commands may modify files, services, or external systems. Prefer specialized tools when applicable; run_as is not supported."),
+            "process_start" => expected["description"] = serde_json::json!("Start a long-running command on an enrolled Worker as its existing local OS account. The Go Worker uses managed tmux sessions; the Rust Worker uses its process supervisor. Commands may change system state. Use check_run or workspace_exec for finite commands."),
+            "process_stop" => expected["description"] = serde_json::json!("Stop a process created by process_start on the selected Worker, allowing a grace period before forced termination when requested. Use only for the intended managed process."),
+            "check_run" => {
+                expected["description"] = serde_json::json!("Execute a finite shell command on an enrolled Worker for tests, lint, typecheck, formatting checks, or builds; return compact pass/fail and output evidence. Like workspace_exec, the command runs as the existing local Worker OS account and may modify files or other system state.");
+                expected["annotations"]["destructiveHint"] = serde_json::json!(true);
+            }
+            _ => {}
         }
         for field in ["name","description","inputSchema","annotations"] {
             assert_eq!(actual[index][field],expected[field],"{name} {field}");
         }
     }
+
+    let code_mode = &actual[15];
+    assert_eq!(code_mode["name"],"code_mode");
+    assert_eq!(code_mode["inputSchema"],serde_json::json!({"type":"object","properties":{"worker":{"type":"string","format":"uuid"},"code":{"type":"string","minLength":1,"maxLength":32768},"timeout_ms":{"type":"integer","minimum":100,"maximum":120000,"default":30000}},"required":["worker","code"],"additionalProperties":false}));
+    assert_eq!(code_mode["annotations"],serde_json::json!({"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true}));
+    assert!(code_mode["description"].as_str().expect("description").contains("same operation-specific authorization and may have side effects"));
 
     let call = tool_call("terminal_list",serde_json::json!({}));
     let (status,_,json) = invoke(&router,"POST","/mcp",Some(&auth),&call).await;
