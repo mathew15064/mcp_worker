@@ -1,0 +1,54 @@
+{
+  "release_id": "ui-4.1.4-r3",
+  "status": "LOCAL_REVIEW_PENDING",
+  "publication_authorized": false,
+  "deployment_authorized": false,
+  "source_commit": "be574b47965c8b6597a726d11d8461bc329838c5",
+  "source_parent": "04669ee3ca52a0ba24a05b4aca7288114a47e769",
+  "source_manifest_sha256": "a110a8af084fe5980ea2b30ea63d6eff9546c873d2b5692c2866aaf35c0f719c",
+  "package_lock_sha256": "ab95fde372863ee79d2827aec24084401953ad74690c0914b0c4fbf182cea883",
+  "source_diff_sha256": "d2f28da4874c021974be9b8753d46091f8cff9a45924dd5e5a12fc130e5bdc3c",
+  "provenance": "Reused tested ChatGPT-inspired build. Exact CSS and JS SHA256 match prior focused browser evidence; source mtimes precede build; source manifest captured after build and checked against committed blobs. No signed build attestation, no rebuild.",
+  "builder_image": "node:22.22.3-bookworm (local image sha256:2d178f2785b96dfbf62a416ca2e40f50e30150b4ff3320d706f0d96e90600eb3)",
+  "gateway": {
+    "version": "4.1.4",
+    "source_commit": "5b775c6a9549243cef6e16cac4a90d57c1ae9b2e",
+    "artifact_commit": "140b405683f66266eba611d8c8aaa659c9509dcb",
+    "binary_sha256": "e452f63e6e74760c17091366892b87092398710ee336189f2d8b2b09ea3a62ce"
+  },
+  "worker": {
+    "version": "3.0.4",
+    "binary_sha256": "1452812a87fce18c50931aa69b08c82f19b513ab4b66992e2043748ab235687f"
+  },
+  "updater": {
+    "version": "0.1.2",
+    "binary_sha256": "868f405197cd2c992bd48a55f80ea875a883bb02d823ebbe4d7978b4dcf1f977"
+  },
+  "payload": {
+    "files": 10,
+    "archive_sha256": "13b5233b76f091a46e129d8aadc35f5f0372288fb6ecce98f3ad822f3194ef71",
+    "archive_bytes": 287049,
+    "inner_manifest_sha256": "0882f0f5d3eaeba9bb1e0413c80a444ae3e25c6e11aa11fcd871c73c05dffdfa",
+    "css_sha256": "93bb93fb3fb6c75e8e3edec68c5b0d416aa495ed6c98d572416fa8064296d8f5",
+    "js_sha256": "d8647cd5c8ac880ccf7817f1e0a67ed371d42bfdd1eecbde23c4aa7600c06e1e"
+  },
+  "checks": {
+    "build": "Prior ChatGPT-inspired Final Batch TypeScript/Vite PASS, exact bundle reused",
+    "lint": "Prior Final Batch 0 errors / 14 warnings",
+    "browser": "Prior focused synthetic Admin/User Chromium 1440/390 PASS, navigation/account/menu/filters/forms; 7 Quick Install commands byte-identical to r2; signed gate, pins/origin/platform checks PASS; zero browser errors or mutation requests",
+    "browser_log_sha256": "b10940d9d92d87061d236208a1d21fc6266c7d9a793c9113b6d11570c14bd156",
+    "gateway_static": "Exact Gateway 4.1.4 pinned local Debian fixture, 10/10 GET and HEAD bytes/MIME/cache/nosniff, login, unauthenticated redirect, missing asset 404, readiness and graceful shutdown PASS",
+    "gateway_static_log_sha256": "de4048c3789f1819fab07669e4e2d92a14af7b81e46a8d7c7f92a50d1bb5ffcc",
+    "runtime_image_id": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+    "build_log_sha256": "be0330c123f66957155537aabf1a7e512569244555fb55959eb13263762c4236",
+    "screenshot_manifest_sha256": "1b88082ea30a26955ddbf63a349ab27d62b51fd4f5f869b0adc8d533040bf401"
+  },
+  "limits": [
+    "No actual authenticated browser integration with Gateway; synthetic Chromium only; no Safari/Firefox",
+    "14 prior lint warnings and Vite chunk warning retained",
+    "Unchanged r2 notice archive includes MIT supplement, exact npm 2.3.8 upstream source unavailable",
+    "Prior r2 production transaction rolled back after missing authenticated MCP acknowledgement; approved acknowledgement capability not verified for r3. Production cutover blocked pending authorized confirmation path.",
+    "Local review only; publication and deployment not authorized"
+  ],
+  "notices_sha256": "ccc14e5ac7133ff158334b60bf3f801199d0d65dd6e8e1f4be342e749069ab66"
+}
