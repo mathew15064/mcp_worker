@@ -169,7 +169,7 @@ export function ActivityPage({ personal = false }: { personal?: boolean }) {
       >
         {logs.length ? (
           <div className="overflow-x-auto">
-            <Table className="mobile-card-table mobile-audit-timeline">
+            <Table className="mobile-card-table mobile-audit-timeline compact-list">
               <TableHeader>
                 <TableRow>
                   <TableHead>Time</TableHead>
@@ -183,8 +183,9 @@ export function ActivityPage({ personal = false }: { personal?: boolean }) {
               </TableHeader>
               <TableBody>
                 {logs.map((log, i) => (
-                  <TableRow key={log.id || i}>
+                  <TableRow key={log.id || i} compactLabel={log.request_id || String(i + 1)}>
                     <TableCell className="whitespace-nowrap text-xs">
+                      <span className="block font-medium text-foreground xl:hidden">{log.tool_name || log.mcp_method || 'MCP request'}</span>
                       {log.created_at ? new Date(log.created_at).toLocaleString() : '—'}
                       {!personal && (
                         <p className="max-w-36 truncate font-mono text-[10px] text-muted-foreground">
@@ -193,20 +194,20 @@ export function ActivityPage({ personal = false }: { personal?: boolean }) {
                       )}
                     </TableCell>
                     {!personal && (
-                      <TableCell data-label="Client">
+                      <TableCell data-detail data-label="Client">
                         <p className="text-xs font-medium">
                           {log.client_display_name || log.client_id || 'Unknown'}
                         </p>
                       </TableCell>
                     )}
-                    <TableCell data-label="Method" className="font-mono text-xs">{log.mcp_method || '—'}</TableCell>
-                    <TableCell data-label="Tool" className="font-mono text-xs">{log.tool_name || '—'}</TableCell>
-                    <TableCell data-label="Result">
+                    <TableCell data-detail data-label="Method" className="font-mono text-xs">{log.mcp_method || '—'}</TableCell>
+                    <TableCell data-detail data-label="Tool" className="font-mono text-xs">{log.tool_name || '—'}</TableCell>
+                    <TableCell data-label="Result" data-summary-status>
                       <StatusBadge status={log.result} />
                     </TableCell>
-                    <TableCell data-label="HTTP" className="tabular-nums text-xs">{log.http_status ?? '—'}</TableCell>
+                    <TableCell data-detail data-label="HTTP" className="tabular-nums text-xs">{log.http_status ?? '—'}</TableCell>
                     {!personal && (
-                      <TableCell className="text-end">
+                      <TableCell data-row-actions className="text-end">
                         <Button
                           variant="outline"
                           size="sm"

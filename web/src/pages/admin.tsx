@@ -86,11 +86,11 @@ export function AdminOverview() {
           </>
         }
       />
-      <div className="mb-4 flex items-center justify-between gap-2 rounded-xl bg-muted/50 px-4 py-3">
+      <div className="mb-4 flex items-center justify-between gap-2 border-b px-0 py-3">
         <StatusBadge status={state?.storage.state === 'READY' ? 'READY' : 'Check storage'} />
         <span className="text-xs text-muted-foreground">Server v{runtime?.version || '—'}</span>
       </div>
-      <div className="mb-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
+      <div className="mb-5 grid grid-cols-2 gap-4 border-b pb-4 xl:grid-cols-4">
         <MetricCard
           label="Data Store"
           value={state?.storage.state === 'READY' ? 'SQLite' : 'Check'}
@@ -259,7 +259,7 @@ export function AdminUsers() {
       >
         {visible.length ? (
           <div className="overflow-x-auto">
-            <Table className="mobile-card-table">
+            <Table className="mobile-card-table compact-list">
               <TableHeader>
                 <TableRow>
                   <TableHead>User</TableHead>
@@ -271,19 +271,19 @@ export function AdminUsers() {
               </TableHeader>
               <TableBody>
                 {visible.map((user: User) => (
-                  <TableRow key={user.id}>
+                  <TableRow key={user.id} compactLabel={user.username}>
                     <TableCell>
                       <span className="block text-sm font-medium">{user.username}</span>
                       <span className="text-xs text-muted-foreground">{user.display_name}</span>
                     </TableCell>
-                    <TableCell data-label="Email" className="text-xs">{user.email || '—'}</TableCell>
-                    <TableCell data-label="Status">
+                    <TableCell data-detail data-label="Email" className="text-xs">{user.email || '—'}</TableCell>
+                    <TableCell data-label="Status" data-summary-status>
                       <StatusBadge status={user.status} />
                     </TableCell>
-                    <TableCell data-label="Last login" className="whitespace-nowrap text-xs">
+                    <TableCell data-detail data-label="Last login" className="whitespace-nowrap text-xs">
                       {user.last_login_at ? new Date(user.last_login_at).toLocaleString() : 'Never'}
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-row-actions>
                       <RowActions
                         resource={user.username}
                         actions={[
@@ -562,7 +562,8 @@ export function AdminSettings() {
         title="Settings"
         description="Manage runtime, MCP, database and operational configuration."
       />
-      <div className="mb-5 flex flex-wrap gap-2 border-b pb-3" role="tablist" aria-label="Settings sections">
+      <div className="grid min-w-0 gap-5 lg:grid-cols-[180px_minmax(0,1fr)]">
+      <div className="grid grid-cols-2 content-start gap-1 border-b pb-3 lg:sticky lg:top-16 lg:grid-cols-1 lg:self-start lg:border-0" role="tablist" aria-label="Settings sections">
         {tabs.map((tab) => (
           <Button
             asChild
@@ -570,14 +571,16 @@ export function AdminSettings() {
             size="sm"
             role="tab"
             aria-selected={tab.id === section}
-            variant={section === tab.id ? 'default' : 'ghost'}
+            variant={section === tab.id ? 'secondary' : 'ghost'}
+            className="justify-start rounded-lg"
           >
             <Link to={'/admin/settings/' + tab.id}>{tab.name}</Link>
           </Button>
         ))}
       </div>
+      <div className="min-w-0">
       {section === 'database' && (
-        <div className="grid gap-5 lg:grid-cols-2">
+        <div className="space-y-5">
           <Section title="SQLite storage" description="Current database health and readiness.">
             <DetailRow name="State">
               <StatusBadge status={state?.storage.state} />
@@ -614,7 +617,7 @@ export function AdminSettings() {
             submitLabel="Save MCP settings"
             className="max-w-xl"
           >
-            <label className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm">
+            <label className="flex items-center justify-between gap-3 border-b py-3 text-sm">
               Enable MCP service <Switch checked={mcpEnabled} onCheckedChange={setMcpEnabled} />
             </label>
             <input type="hidden" name="enabled" value={mcpEnabled ? 'true' : 'false'} />
@@ -686,6 +689,8 @@ export function AdminSettings() {
       {!tabs.some((tab) => tab.id === section) && (
         <EmptyState title="Unknown settings section" detail="Select a valid section above." />
       )}
+      </div>
+      </div>
     </div>
   );
 }
@@ -826,7 +831,7 @@ function TurnstileSettings({ config }: { config?: TurnstileConfig }) {
                 Secret Key được mã hóa trên server và không bao giờ trả về trình duyệt.
               </p>
             </div>
-            <label className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm">
+            <label className="flex items-center justify-between gap-3 border-b py-3 text-sm">
               <span>Bật bảo vệ Turnstile cho Login và Register</span>
               <Switch checked={enabled} onCheckedChange={setEnabled} />
             </label>

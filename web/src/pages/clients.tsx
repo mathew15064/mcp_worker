@@ -157,7 +157,7 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
       >
         {visible.length ? (
           <div className="overflow-x-auto">
-            <Table className="mobile-card-table md:min-w-[800px] md:table-fixed">
+            <Table className="mobile-card-table compact-list xl:table-fixed">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-[20%]">Client</TableHead>
@@ -170,7 +170,7 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
               </TableHeader>
               <TableBody>
                 {visible.map((client) => (
-                  <TableRow key={client.id}>
+                  <TableRow key={client.id} compactLabel={client.display_name}>
                     <TableCell className="min-w-0">
                       <p className="truncate font-medium" title={client.display_name}>{client.display_name}</p>
                       <button
@@ -186,7 +186,7 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
                       </button>
                     </TableCell>
                     {!personal && (
-                      <TableCell data-label="Principal" className="min-w-0">
+                      <TableCell data-detail data-label="Principal" className="min-w-0">
                         <button
                           type="button"
                           className="flex w-full min-w-0 items-center gap-1.5 text-left font-mono text-[11px] text-muted-foreground hover:text-foreground"
@@ -203,10 +203,10 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
                         </button>
                       </TableCell>
                     )}
-                    <TableCell data-label="Status">
+                    <TableCell data-label="Status" data-summary-status>
                       <StatusBadge status={client.status} />
                     </TableCell>
-                    <TableCell data-label="Scopes">
+                    <TableCell data-detail data-label="Scopes">
                       <div className="flex max-w-52 flex-wrap gap-1">
                         {client.allowed_scopes.map((scope) => (
                           <Badge key={scope} variant="outline" className="font-mono text-[10px]">
@@ -215,12 +215,12 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
                         ))}
                       </div>
                     </TableCell>
-                    <TableCell data-label="Last authorized" className="whitespace-normal text-xs text-muted-foreground">
+                    <TableCell data-detail data-label="Last authorized" className="whitespace-normal text-xs text-muted-foreground">
                       {client.last_authorized_at
                         ? new Date(client.last_authorized_at).toLocaleString()
                         : 'Never'}
                     </TableCell>
-                    <TableCell>
+                    <TableCell data-row-actions>
                       <RowActions
                         resource={client.display_name}
                         actions={[

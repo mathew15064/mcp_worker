@@ -59,7 +59,7 @@ export function PageHeading({
     document.title = title + ' · MCP Worker';
   }, [title]);
   return (
-    <div className="mobile-page-heading mb-6 md:mb-8 flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+    <div className="mobile-page-heading mb-5 md:mb-7 flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div className="min-w-0 space-y-1">
         <h1 className="text-2xl md:text-[2rem] font-semibold leading-tight tracking-tight">{title}</h1>
         {description && <p className="text-sm text-muted-foreground">{description}</p>}
@@ -115,16 +115,13 @@ export function MetricCard({
   icon?: ReactNode;
 }) {
   return (
-    <Card className="min-w-0 gap-2 rounded-xl border-0 bg-muted/50 py-3 md:py-4 shadow-none [--card-spacing:--spacing(3)] md:[--card-spacing:--spacing(4)]">
-      <CardHeader className="flex items-center justify-between gap-3 py-0">
-        <CardDescription className="text-xs font-medium leading-snug">{label}</CardDescription>
-        <div className="text-muted-foreground">{icon}</div>
-      </CardHeader>
-      <CardContent className="space-y-1 pt-1">
-        <div className="text-xl md:text-2xl font-semibold tabular-nums tracking-tight break-words">{value}</div>
-        {note && <p className="text-xs text-muted-foreground">{note}</p>}
-      </CardContent>
-    </Card>
+    <div className="min-w-0 space-y-1 py-2">
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        {icon}<span>{label}</span>
+      </div>
+      <div className="break-words text-xl font-semibold tabular-nums tracking-tight md:text-2xl">{value}</div>
+      {note && <p className="text-xs text-muted-foreground">{note}</p>}
+    </div>
   );
 }
 
@@ -140,9 +137,9 @@ export function StatusBadge({ status }: { status: string | boolean | undefined |
       variant={negative ? 'destructive' : 'outline'}
       className={cn(
         'font-medium capitalize',
-        positive && 'border-success/25 bg-success/10 text-success',
-        warning && 'border-warning/25 bg-warning/10 text-warning',
-        !positive && !negative && !warning && 'text-muted-foreground',
+        positive && 'border-transparent bg-transparent text-success',
+        warning && 'border-transparent bg-transparent text-warning',
+        !positive && !negative && !warning && 'border-transparent text-muted-foreground',
       )}
     >
       {(positive || warning || normalized === 'offline') && (
@@ -204,7 +201,7 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex min-h-40 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border/80 px-6 py-8 text-center">
+    <div className="flex min-h-40 flex-col items-center justify-center gap-2 px-4 py-8 text-center">
       <Info className="mb-1 size-6 text-muted-foreground" />
       <p className="text-sm font-medium">{title}</p>
       {detail && <p className="max-w-md text-xs text-muted-foreground">{detail}</p>}

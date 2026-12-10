@@ -58,15 +58,15 @@ const adminGroups: NavGroup[] = [
     title: 'General',
     items: [
       { label: 'Overview', href: '/admin', icon: LayoutDashboard },
-      { label: 'Users', href: '/admin/users', icon: Users },
-      { label: 'Activity', href: '/admin/audit', icon: Activity },
+      { label: 'Workers', href: '/admin/workers', icon: Server },
+      { label: 'OAuth Clients', href: '/admin/clients', icon: KeyRound },
     ],
   },
   {
-    title: 'Configuration',
+    title: 'Management',
     items: [
-      { label: 'OAuth Clients', href: '/admin/clients', icon: KeyRound },
-      { label: 'Workers', href: '/admin/workers', icon: Server },
+      { label: 'Users', href: '/admin/users', icon: Users },
+      { label: 'Activity', href: '/admin/audit', icon: Activity },
     ],
   },
   {
@@ -116,22 +116,14 @@ function AppNavigation({ role }: { role: Exclude<Role, null> }) {
           onClick={() => setOpenMobile(false)}
           className="flex min-w-0 items-center gap-2 px-1 py-1"
         >
-          <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-secondary text-sm font-bold tracking-tight">
-            MW
-          </div>
-          <div className="min-w-0 space-y-0.5 group-data-[collapsible=icon]:hidden">
-            <p className="text-sm font-bold tracking-tight">mcp_worker</p>
-            <p className="text-[11px] text-muted-foreground">
-              {role === 'admin' ? 'Administration' : 'User Workspace'}
-            </p>
-          </div>
+          <span className="truncate text-base font-semibold tracking-tight">MCP Worker</span>
         </Link>
         <SidebarTrigger aria-label={isMobile ? "Close navigation" : "Collapse sidebar"} className="shrink-0" />
       </SidebarHeader>
-      <SidebarContent className="gap-3 px-2 py-2" role="navigation" aria-label="Primary navigation">
+      <SidebarContent className="gap-4 px-3 py-3" role="navigation" aria-label="Primary navigation">
         {groups.map((group) => (
           <SidebarGroup key={group.title} className="px-0 py-1">
-            <SidebarGroupLabel className="mb-1 text-xs font-medium text-muted-foreground">
+            <SidebarGroupLabel className="mb-1 px-2 text-xs font-medium text-muted-foreground">
               {group.title}
             </SidebarGroupLabel>
             <SidebarGroupContent>
@@ -142,7 +134,7 @@ function AppNavigation({ role }: { role: Exclude<Role, null> }) {
                       asChild
                       tooltip={item.label}
                       isActive={isNavActive(item, currentPath)}
-                      className="min-h-11 md:min-h-0 h-9 rounded-lg px-3 hover:bg-sidebar-accent/60 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:hover:bg-sidebar-accent"
+                      className="min-h-11 md:min-h-0 h-10 rounded-lg px-2 hover:bg-sidebar-accent/60 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:hover:bg-sidebar-accent"
                     >
                       <Link
                         to={item.href}
@@ -151,7 +143,7 @@ function AppNavigation({ role }: { role: Exclude<Role, null> }) {
                         className="flex items-center gap-2 rounded-lg"
                         aria-label={item.label}
                       >
-                        <item.icon className="size-4" />
+                        <item.icon className="size-[18px]" />
                         <span>{item.label}</span>
                       </Link>
                     </SidebarMenuButton>
@@ -162,7 +154,7 @@ function AppNavigation({ role }: { role: Exclude<Role, null> }) {
           </SidebarGroup>
         ))}
       </SidebarContent>
-      <SidebarFooter className="gap-2 p-3">
+      <SidebarFooter className="gap-1 p-3">
         <div className="flex items-center gap-2 px-2 py-1 text-xs text-muted-foreground">
           <span aria-hidden="true" className={state?.storage.state === 'READY' ? 'size-2 rounded-full bg-success' : 'size-2 rounded-full bg-warning'} />
           MCP Service · {state?.storage.state === 'READY' ? 'Ready' : 'Check'}
@@ -281,7 +273,7 @@ export function AppShell({ role, children }: { role: Exclude<Role, null>; childr
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <CurrentPageTitle />
           </div>
-          <Badge variant="outline" className="hidden gap-1.5 border-transparent text-xs sm:inline-flex">
+          <Badge variant="outline" className="hidden gap-1.5 border-transparent text-xs lg:inline-flex">
             <span
               className={
                 state?.storage.state === 'READY'
@@ -294,7 +286,7 @@ export function AppShell({ role, children }: { role: Exclude<Role, null>; childr
           <ThemeToggle />
           <AccountMenu role={role} />
         </header>
-        <main className="mobile-main mx-auto w-full min-w-0 max-w-[1280px] flex-1 px-4 py-6 md:px-8 md:py-8">
+        <main className="mobile-main mx-auto w-full min-w-0 max-w-[1120px] flex-1 px-4 py-5 md:px-8 md:py-7">
           {children}
         </main>
       </SidebarInset>

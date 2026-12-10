@@ -254,7 +254,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
           </TabsTrigger>
         </TabsList>
         <TabsContent value="workers" className="min-w-0 space-y-4">
-          <div className="grid grid-cols-3 gap-2 sm:gap-3">
+          <div className="grid grid-cols-3 gap-3 border-b pb-3">
             <MetricCard label="Total" value={workers.length} />
             <MetricCard label="Connected" value={online} />
             <MetricCard label="Not connected" value={offline} />
@@ -271,7 +271,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
             }
           >
             <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-              <Input className="sm:max-w-xs" aria-label="Search workers" placeholder="Search by hostname…" value={filter} onChange={event => setFilter(event.target.value)} />
+              <Input className="rounded-full sm:max-w-xs" aria-label="Search workers" placeholder="Search by hostname…" value={filter} onChange={event => setFilter(event.target.value)} />
               <select aria-label="Filter worker status" className="h-11 rounded-lg border bg-background px-3 text-sm sm:h-9"
                 value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
                 <option value="all">All statuses</option><option value="online">Online</option><option value="offline">Offline</option><option value="disabled">Disabled</option>
@@ -279,7 +279,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
             </div>
             {visible.length ? (
               <div className="overflow-x-auto">
-                <Table className="mobile-card-table">
+                <Table className="mobile-card-table compact-list">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Worker</TableHead>
@@ -293,10 +293,10 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                   </TableHeader>
                   <TableBody>
                     {visible.map((worker) => (
-                      <TableRow key={worker.id}>
+                      <TableRow key={worker.id} compactLabel={worker.name}>
                         <TableCell>
                           <div className="flex items-center gap-2">
-                            <div className="grid size-8 shrink-0 place-items-center rounded-md border">
+                            <div className="grid size-8 shrink-0 place-items-center rounded-xl bg-muted">
                               <Server className="size-4 text-muted-foreground" />
                             </div>
                             <div className="min-w-0">
@@ -318,7 +318,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                             </div>
                           </div>
                         </TableCell>
-                        <TableCell data-label="Status">
+                        <TableCell data-label="Status" data-summary-status>
                           <StatusBadge status={worker.connected ? 'online' : 'offline'} />
                           {!worker.enabled && (
                             <Badge variant="outline" className="ms-1">
@@ -326,7 +326,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                             </Badge>
                           )}
                         </TableCell>
-                        <TableCell data-label="Version / build" data-worker-runtime>
+                        <TableCell data-detail data-label="Version / build" data-worker-runtime>
                           {worker.connected && worker.runtime_report ? (
                             <div className="min-w-28 space-y-1">
                               <p className="text-sm font-medium">{worker.runtime_report.version ? 'v' + worker.runtime_report.version : 'Unknown version'}</p>
@@ -342,7 +342,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                           ) : <span className="text-xs text-muted-foreground">{worker.connected ? 'Awaiting runtime report' : 'Unknown (offline)'}</span>}
                         </TableCell>
                         {!personal && (
-                          <TableCell data-label="Update" data-worker-update>
+                          <TableCell data-detail data-label="Update" data-worker-update>
                             <div className="min-w-36 max-w-52 space-y-2 whitespace-normal">
                               <p className="text-xs text-muted-foreground">
                                 {!worker.connected ? 'Offline' : !worker.runtime_report?.update_check_supported ? 'Legacy / check unsupported' : 'No approved update'}
@@ -357,19 +357,15 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                             </div>
                           </TableCell>
                         )}
-                        <TableCell data-label="Isolation">
+                        <TableCell data-detail data-label="Isolation">
                           <StatusBadge status={worker.execution_mode === 'hosted' ? 'Retired' : worker.execution_mode === 'personal' ? 'Personal' : 'Legacy'} />
                         </TableCell>
-                        <TableCell data-label="Last seen" className="text-xs text-muted-foreground">
+                        <TableCell data-detail data-label="Last seen" className="text-xs text-muted-foreground">
                           {worker.last_seen_at
                             ? new Date(worker.last_seen_at).toLocaleString()
                             : 'Never'}
                         </TableCell>
-                        <TableCell>
-                          <div className="grid grid-cols-2 gap-2 md:block">
-                          <Button className="min-w-0 md:hidden" variant="outline" disabled={working !== null || !worker.enabled} onClick={() => void probe(worker.id)}>
-                            <ScanSearch className="size-4" />{working === worker.id ? 'Checking…' : 'Check connection'}
-                          </Button>
+                        <TableCell data-row-actions>
                           <RowActions
                             resource={worker.name}
                             actions={[
@@ -424,7 +420,6 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                               },
                             ]}
                           />
-                          </div>
                         </TableCell>
                       </TableRow>
                     ))}
