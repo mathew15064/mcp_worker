@@ -169,10 +169,10 @@ export function ActivityPage({ personal = false }: { personal?: boolean }) {
       >
         {logs.length ? (
           <div className="overflow-x-auto">
-            <Table className="mobile-card-table mobile-audit-timeline compact-list">
+            <Table className="mobile-card-table mobile-audit-timeline compact-list resource-list">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Time</TableHead>
+                  <TableHead>Time</TableHead>{!personal && <TableHead>Request ID</TableHead>}
                   {!personal && <TableHead>Client</TableHead>}
                   <TableHead>MCP Method</TableHead>
                   <TableHead>Tool</TableHead>
@@ -184,15 +184,12 @@ export function ActivityPage({ personal = false }: { personal?: boolean }) {
               <TableBody>
                 {logs.map((log, i) => (
                   <TableRow key={log.id || i} compactLabel={log.request_id || String(i + 1)}>
-                    <TableCell className="whitespace-nowrap text-xs">
-                      <span className="block font-medium text-foreground xl:hidden">{log.tool_name || log.mcp_method || 'MCP request'}</span>
+                    <TableCell className="text-sm">
+                      <span className="block text-base font-medium text-foreground">{log.tool_name || log.mcp_method || 'MCP request'}</span>
                       {log.created_at ? new Date(log.created_at).toLocaleString() : '—'}
-                      {!personal && (
-                        <p className="max-w-36 truncate font-mono text-[10px] text-muted-foreground">
-                          {log.request_id}
-                        </p>
-                      )}
+
                     </TableCell>
+                    {!personal && <TableCell data-detail data-label="Request ID" className="font-mono text-xs">{log.request_id}</TableCell>}
                     {!personal && (
                       <TableCell data-detail data-label="Client">
                         <p className="text-xs font-medium">

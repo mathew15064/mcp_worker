@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { useTheme } from 'next-themes';
 import {
   Activity,
+  ArrowLeft,
   ChevronDown,
   CircleHelp,
   Database,
@@ -21,7 +22,6 @@ import {
 } from 'lucide-react';
 import { useApp } from '@/app-context';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -98,6 +98,25 @@ const userGroups: NavGroup[] = [
   },
 ];
 
+const settingsGroups: NavGroup[] = [
+  { title: 'Workspace', items: [
+    { label: 'Database', href: '/admin/settings/database', icon: Database },
+    { label: 'MCP', href: '/admin/settings/mcp', icon: Plug },
+    { label: 'Telegram', href: '/admin/settings/telegram', icon: Settings2 },
+    { label: 'Runtime', href: '/admin/settings/runtime', icon: TerminalSquare },
+  ] },
+  { title: 'Access & security', items: [
+    { label: 'Enrollment & registration', href: '/admin/users?section=policies', icon: Users },
+    { label: 'Turnstile', href: '/admin/settings/turnstile', icon: KeyRound },
+    { label: 'Passkeys & Security', href: '/admin/security', icon: KeyRound },
+  ] },
+];
+
+function isSettingsView(path: string, search: string) {
+  return path.startsWith('/admin/settings/') || path === '/admin/security' ||
+    (path === '/admin/users' && new URLSearchParams(search).get('section') === 'policies');
+}
+
 function isNavActive(item: NavItem, pathname: string) {
   return pathname === item.href ||
     (item.href.startsWith('/admin/settings/') && pathname.startsWith('/admin/settings/'));
@@ -105,9 +124,11 @@ function isNavActive(item: NavItem, pathname: string) {
 
 function AppNavigation({ role }: { role: Exclude<Role, null> }) {
   const { setOpenMobile, isMobile } = useSidebar();
-  const currentPath = useLocation().pathname;
+  const { pathname, search } = useLocation();
+  const settings = role === 'admin' && isSettingsView(pathname, search);
+  const currentPath = settings ? pathname + search : pathname;
   const { state } = useApp();
-  const groups = role === 'admin' ? adminGroups : userGroups;
+  const groups = settings ? settingsGroups : role === 'admin' ? adminGroups : userGroups;
   return (
     <Sidebar collapsible="offcanvas" className="border-e-0">
       <SidebarHeader className="flex-row items-center justify-between px-3 py-3">
@@ -116,14 +137,15 @@ function AppNavigation({ role }: { role: Exclude<Role, null> }) {
           onClick={() => setOpenMobile(false)}
           className="flex min-w-0 items-center gap-2 px-1 py-1"
         >
-          <span className="truncate text-base font-semibold tracking-tight">MCP Worker</span>
+          {settings && <ArrowLeft className="size-4" />}
+          <span className="truncate text-base font-semibold tracking-tight">{settings ? "Back to app" : "MCP Worker"}</span>
         </Link>
         <SidebarTrigger aria-label={isMobile ? "Close navigation" : "Collapse sidebar"} className="shrink-0" />
       </SidebarHeader>
-      <SidebarContent className="gap-4 px-3 py-3" role="navigation" aria-label="Primary navigation">
+      <SidebarContent className="gap-3 px-2 py-3" role="navigation" aria-label="Primary navigation">
         {groups.map((group) => (
-          <SidebarGroup key={group.title} className="px-0 py-1">
-            <SidebarGroupLabel className="mb-1 px-2 text-xs font-medium text-muted-foreground">
+          <SidebarGroup key={group.title} className="px-0 py-0">
+            <SidebarGroupLabel className="mb-1 px-2 text-sm font-medium text-muted-foreground">
               {group.title}
             </SidebarGroupLabel>
             <SidebarGroupContent>
@@ -133,14 +155,14 @@ function AppNavigation({ role }: { role: Exclude<Role, null> }) {
                     <SidebarMenuButton
                       asChild
                       tooltip={item.label}
-                      isActive={isNavActive(item, currentPath)}
-                      className="min-h-11 md:min-h-0 h-10 rounded-lg px-2 hover:bg-sidebar-accent/60 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:hover:bg-sidebar-accent"
+                      isActive={(settings ? item.href === currentPath : isNavActive(item, currentPath))}
+                      className="min-h-11 md:min-h-0 h-10 rounded-md px-3 hover:bg-sidebar-accent/60 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:hover:bg-sidebar-accent"
                     >
                       <Link
                         to={item.href}
-                        aria-current={isNavActive(item, currentPath) ? 'page' : undefined}
+                        aria-current={(settings ? item.href === currentPath : isNavActive(item, currentPath)) ? 'page' : undefined}
                         onClick={() => setOpenMobile(false)}
-                        className="flex items-center gap-2 rounded-lg"
+                        className="flex items-center gap-3 rounded-md"
                         aria-label={item.label}
                       >
                         <item.icon className="size-[18px]" />
@@ -155,10 +177,10 @@ function AppNavigation({ role }: { role: Exclude<Role, null> }) {
         ))}
       </SidebarContent>
       <SidebarFooter className="gap-1 p-3">
-        <div className="flex items-center gap-2 px-2 py-1 text-xs text-muted-foreground">
+        {state?.storage.state !== "READY" && <div className="flex items-center gap-2 px-2 py-1 text-sm text-muted-foreground">
           <span aria-hidden="true" className={state?.storage.state === 'READY' ? 'size-2 rounded-full bg-success' : 'size-2 rounded-full bg-warning'} />
-          MCP Service · {state?.storage.state === 'READY' ? 'Ready' : 'Check'}
-        </div>
+          Check storage
+        </div>}
         <AccountMenu role={role} inSidebar />
       </SidebarFooter>
       <SidebarRail />
@@ -173,10 +195,10 @@ function CurrentPageTitle() {
   const active = groups
     .flatMap((group) => group.items)
     .find((item) => isNavActive(item, location.pathname));
-  const section = location.pathname.startsWith('/admin/settings/')
+  const section = isSettingsView(location.pathname, location.search)
     ? 'Settings'
     : active?.label || 'Workspace';
-  return <span className="mobile-breadcrumb truncate text-sm font-medium">{section}</span>;
+  return <span className="sr-only">{section}</span>;
 }
 
 function HeaderSidebarTrigger() {
@@ -263,30 +285,21 @@ function AccountMenu({ role, inSidebar = false }: { role: Exclude<Role, null>; i
 }
 
 export function AppShell({ role, children }: { role: Exclude<Role, null>; children: ReactNode }) {
-  const { state } = useApp();
+  const { pathname, search } = useLocation();
+  const settings = role === "admin" && isSettingsView(pathname, search);
   return (
     <SidebarProvider defaultOpen>
       <AppNavigation role={role} />
       <SidebarInset className="min-w-0 bg-background">
-        <header className="mobile-header sticky top-0 z-20 flex h-14 items-center gap-2 bg-background px-3 md:px-5">
+        <header className="mobile-header sticky top-0 z-20 flex h-12 items-center gap-2 bg-background px-3 md:px-5">
           <HeaderSidebarTrigger />
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <CurrentPageTitle />
           </div>
-          <Badge variant="outline" className="hidden gap-1.5 border-transparent text-xs lg:inline-flex">
-            <span
-              className={
-                state?.storage.state === 'READY'
-                  ? 'size-1.5 rounded-full bg-success'
-                  : 'size-1.5 rounded-full bg-warning'
-              }
-            />
-            {state?.storage.state === 'READY' ? 'Healthy' : 'Check storage'}
-          </Badge>
           <ThemeToggle />
           <AccountMenu role={role} />
         </header>
-        <main className="mobile-main mx-auto w-full min-w-0 max-w-[1120px] flex-1 px-4 py-5 md:px-8 md:py-7">
+        <main className={"mobile-main mx-auto w-full min-w-0 flex-1 px-4 py-5 md:px-10 md:py-6 " + (settings ? "max-w-[820px]" : "max-w-[1440px]")}>
           {children}
         </main>
       </SidebarInset>

@@ -58,10 +58,10 @@ function TableRow({ className, compactLabel, children, ...props }: React.Compone
   const first = cells[0]
   if (compactLabel && React.isValidElement<React.ComponentProps<"td">>(first)) {
     cells[0] = React.cloneElement(first, {}, <>
-      {first.props.children}
-      <button type="button" className="row-detail-toggle" aria-label={"Details for " + compactLabel}
+      <div className="row-summary">{first.props.children}</div>
+      <button type="button" className="row-detail-toggle" title={"Details for " + compactLabel} aria-label={"Details for " + compactLabel}
         aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-        Details <ChevronDown className="size-3.5" />
+        <ChevronDown className="size-4" />
       </button>
     </>)
   }

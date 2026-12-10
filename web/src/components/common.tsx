@@ -59,9 +59,9 @@ export function PageHeading({
     document.title = title + ' · MCP Worker';
   }, [title]);
   return (
-    <div className="mobile-page-heading mb-5 md:mb-7 flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+    <div className="mobile-page-heading mb-6 md:mb-8 flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div className="min-w-0 space-y-1">
-        <h1 className="text-2xl md:text-[2rem] font-semibold leading-tight tracking-tight">{title}</h1>
+        <h1 className="text-2xl md:text-[1.75rem] font-semibold leading-tight tracking-tight">{title}</h1>
         {description && <p className="text-sm text-muted-foreground">{description}</p>}
       </div>
       {action && <div className="mobile-page-heading-action flex flex-wrap items-center gap-2">{action}</div>}
@@ -85,13 +85,13 @@ export function Section({
   className?: string;
 }) {
   return (
-    <Card className={cn('mobile-section min-w-0 gap-4 border-0 bg-transparent shadow-none [--card-spacing:--spacing(0)] py-3', className)}>
+    <Card className={cn('mobile-section min-w-0 gap-4 border-0 bg-transparent shadow-none [--card-spacing:--spacing(0)] py-2', className)}>
       {(title || description || action) && (
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex min-w-0 items-start gap-3">
             {icon && <span className="mobile-policy-icon inline-grid size-8 shrink-0 place-items-center rounded-lg bg-accent text-accent-foreground" aria-hidden="true">{icon}</span>}
             <div className="min-w-0 space-y-1">
-              {title && <h2 className="text-base font-semibold tracking-tight">{title}</h2>}
+              {title && <h2 className="text-lg font-semibold tracking-tight">{title}</h2>}
               {description && <CardDescription>{description}</CardDescription>}
             </div>
           </div>
@@ -164,7 +164,7 @@ export function CopyValue({
   const [revealed, setRevealed] = useState(!masked);
   return (
     <div className={cn('flex min-w-0 flex-wrap items-center gap-2 md:flex-nowrap', className)}>
-      <code className="min-w-0 basis-full md:basis-auto flex-1 break-all rounded-md border border-border bg-secondary/40 px-3 py-2 text-xs">
+      <code className="min-w-0 basis-full md:basis-auto flex-1 break-all rounded-md border border-border bg-secondary/40 px-3 py-2 text-sm">
         {revealed ? value : '•'.repeat(Math.min(value.length, 32))}
       </code>
       {masked && (
@@ -226,7 +226,7 @@ export function Field({
       : children;
   return (
     <div className="space-y-1.5">
-      <Label htmlFor={id} className="text-xs font-medium">
+      <Label htmlFor={id} className="text-sm font-medium">
         {label}
       </Label>
       {control}
@@ -523,18 +523,17 @@ export function EnrollmentDialog({
   if (!enrollment) return null;
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => nextOpen && setOpen(true)}>
-      <DialogContent showCloseButton={false} className="max-h-[88vh] overflow-auto sm:max-w-xl">
+      <DialogContent showCloseButton={false} className="max-h-[88vh] overflow-auto md:max-w-[560px]">
         <DialogHeader>
           <DialogTitle>One-time Worker enrollment</DialogTitle>
           <DialogDescription>
-            This token will not be shown again. Enroll only your trusted Worker. Signed public
-            installers remain gated.
+            Copy this token now. It is shown once; use only on a trusted Worker.
           </DialogDescription>
         </DialogHeader>
         <Field label="Enrollment token">
           <CopyValue value={enrollment.token} masked label="Copy token" />
         </Field>
-        <p className="text-xs text-muted-foreground">Expires: {enrollment.expires_at}</p>
+        <p className="text-xs text-muted-foreground">Expires: {new Date(enrollment.expires_at).toLocaleString()}</p>
         <div className="border-t border-border pt-4">
           <WorkerLoginGuide mcpEndpoint={mcpEndpoint} />
         </div>
@@ -549,7 +548,7 @@ export function EnrollmentDialog({
 export function DetailRow({ name, children }: { name: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-1 border-b border-border/60 py-3 last:border-0 sm:flex-row sm:items-center sm:justify-between sm:gap-5">
-      <span className="text-xs text-muted-foreground">{name}</span>
+      <span className="text-sm text-muted-foreground">{name}</span>
       <div className="min-w-0 text-sm font-medium">{children}</div>
     </div>
   );
@@ -571,7 +570,7 @@ export function ExternalDocumentation({ href, label }: { href: string; label: st
 
 export function SecurityNote({ children }: { children: ReactNode }) {
   return (
-    <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs leading-relaxed text-muted-foreground">
+    <div className="flex items-start gap-2 py-2 text-sm leading-relaxed text-muted-foreground">
       <ShieldAlert className="mt-0.5 size-4 shrink-0" />
       <div>{children}</div>
     </div>

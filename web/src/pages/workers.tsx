@@ -1,17 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Activity, Ban, CircleCheck, Copy, KeyRound, Pencil, Plus, RefreshCw, ScanSearch, Server, ShieldCheck, ShieldX, Trash2 } from 'lucide-react';
+import { ArrowLeft, Ban, CircleCheck, Copy, KeyRound, Pencil, Plus, RefreshCw, ScanSearch, Server, ShieldCheck, ShieldX, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { WorkerInstallGuide } from '@/components/worker-install-guide';
 import { RowActions } from '@/components/row-actions';
 import { useIsMobile } from '@/hooks/use-mobile';
 import type { Worker } from '@/types';
 import { useApp } from '@/app-context';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   Table,
   TableBody,
@@ -25,7 +23,6 @@ import {
   EnrollmentDialog,
   Field,
   FormDialog,
-  MetricCard,
   PageHeading,
   SecurityNote,
   Section,
@@ -233,45 +230,31 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
   return (
     <div>
       <PageHeading
-        title={personal ? 'My Workers' : 'Workers'}
-        description="Manage connected execution Workers and verify their status."
-        action={
-          <Button variant="outline" disabled={busy || refreshing || refreshingAll} onClick={() => void refreshWorkers()}>
-            <RefreshCw className="size-4" />
-            {refreshing || refreshingAll ? 'Refreshing…' : 'Refresh status'}
-          </Button>
-        }
+        title={activeTab === 'install' ? 'Install Worker' : personal ? 'My Workers' : 'Workers'}
+        action={activeTab === 'install' ? (
+          <Button variant="ghost" onClick={() => selectTab('workers')}><ArrowLeft className="size-4" /> Back to Workers</Button>
+        ) : (
+          <>
+            <Button variant="ghost" disabled={busy || refreshing || refreshingAll} onClick={() => void refreshWorkers()} aria-label="Refresh status">
+              <RefreshCw className="size-4" /> {refreshing || refreshingAll ? 'Refreshing…' : 'Refresh'}
+            </Button>
+            <Button className="rounded-full" onClick={() => selectTab('install')}><Plus className="size-4" /> Install Worker</Button>
+          </>
+        )}
       />
-      <Tabs value={activeTab} onValueChange={selectTab} className="min-w-0 gap-4">
-        <TabsList aria-label="Worker sections" className="grid h-auto w-full max-w-md grid-cols-2 gap-1 p-1">
-          <TabsTrigger value="workers" className="min-h-9 min-w-0 px-3 text-xs sm:text-sm">
-            <Server className="size-4" />
-            Workers
-          </TabsTrigger>
-          <TabsTrigger value="install" className="min-h-9 min-w-0 px-3 text-xs sm:text-sm">
-            <Plus className="size-4" />
-            Install Worker
-          </TabsTrigger>
-        </TabsList>
-        <TabsContent value="workers" className="min-w-0 space-y-4">
-          <div className="grid grid-cols-3 gap-3 border-b pb-3">
-            <MetricCard label="Total" value={workers.length} />
-            <MetricCard label="Connected" value={online} />
-            <MetricCard label="Not connected" value={offline} />
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span role="status">{presenceError ? 'Status refresh failed — showing last known state' : lastRefresh ? 'Updated ' + lastRefresh.toLocaleTimeString() : 'Live status · refreshes every 15s while visible'}</span>
-            <span>Runtime snapshot · Refresh status for latest</span>
+      {activeTab === 'workers' ? (
+        <div className="min-w-0 space-y-4">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+            <span className="font-medium">{workers.length} Workers</span>
+            <span className="text-success">{online} Online</span>
+            <span className="text-muted-foreground">{offline} Offline</span>
+            <span className="ml-auto text-sm text-muted-foreground" role="status">{presenceError ? 'Refresh failed — last known status' : lastRefresh ? 'Updated ' + lastRefresh.toLocaleTimeString() : ''}</span>
           </div>
           <Section
-            title={'Workers (' + visible.length + '/' + workers.length + ')'}
-            description="Live connection status is verified with the Worker broker."
-            action={
-              !personal ? <EnrollmentTokenForm action="/admin/workers/enrollment" /> : null
-            }
+            title={filter || statusFilter !== 'all' ? visible.length + ' results' : undefined}
           >
             <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-              <Input className="rounded-full sm:max-w-xs" aria-label="Search workers" placeholder="Search by hostname…" value={filter} onChange={event => setFilter(event.target.value)} />
+              <Input className="sm:max-w-xs" aria-label="Search workers" placeholder="Search by hostname…" value={filter} onChange={event => setFilter(event.target.value)} />
               <select aria-label="Filter worker status" className="h-11 rounded-lg border bg-background px-3 text-sm sm:h-9"
                 value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
                 <option value="all">All statuses</option><option value="online">Online</option><option value="offline">Offline</option><option value="disabled">Disabled</option>
@@ -279,12 +262,12 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
             </div>
             {visible.length ? (
               <div className="overflow-x-auto">
-                <Table className="mobile-card-table compact-list">
+                <Table className="mobile-card-table compact-list resource-list">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Worker</TableHead>
                       <TableHead>Status</TableHead>
-                      <TableHead>Version / build</TableHead>
+                      <TableHead>Version / build</TableHead><TableHead>Worker ID</TableHead>
                       {!personal && <TableHead>Update</TableHead>}
                       <TableHead>Isolation</TableHead>
                       <TableHead>Last seen</TableHead>
@@ -296,25 +279,12 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                       <TableRow key={worker.id} compactLabel={worker.name}>
                         <TableCell>
                           <div className="flex items-center gap-2">
-                            <div className="grid size-8 shrink-0 place-items-center rounded-xl bg-muted">
+                            <div className="grid size-10 shrink-0 place-items-center rounded-lg bg-muted">
                               <Server className="size-4 text-muted-foreground" />
                             </div>
                             <div className="min-w-0">
-                              <p className="break-words text-sm font-medium">{worker.name}</p>
-                              <button
-                                type="button"
-                                title={worker.id}
-                                aria-label={'Copy Worker ID for ' + worker.name}
-                                className="flex max-w-full md:max-w-52 items-center gap-1 text-left font-mono text-[11px] text-muted-foreground hover:text-foreground"
-                                onClick={() => {
-                                  void navigator.clipboard.writeText(worker.id)
-                                    .then(() => toast.success('Worker ID copied'))
-                                    .catch(() => toast.error('Copy failed'));
-                                }}
-                              >
-                                <span className="min-w-0 truncate">{worker.id}</span>
-                                <Copy className="size-3 shrink-0" />
-                              </button>
+                              <p className="break-words text-base font-medium">{worker.name}</p>
+                              <p className="text-sm text-muted-foreground">{worker.connected ? [worker.runtime_report?.platform, worker.runtime_report?.version && 'v' + worker.runtime_report.version].filter(Boolean).join(' · ') || 'Connected' : 'Disconnected'}</p>
                             </div>
                           </div>
                         </TableCell>
@@ -340,6 +310,23 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                               <p className="sr-only">Reported by Worker</p>
                             </div>
                           ) : <span className="text-xs text-muted-foreground">{worker.connected ? 'Awaiting runtime report' : 'Unknown (offline)'}</span>}
+
+                        </TableCell>
+                        <TableCell data-detail data-label="Worker ID">
+                              <button
+                                type="button"
+                                title={worker.id}
+                                aria-label={'Copy Worker ID for ' + worker.name}
+                                className="flex max-w-full md:max-w-52 items-center gap-1 text-left font-mono text-xs text-muted-foreground hover:text-foreground"
+                                onClick={() => {
+                                  void navigator.clipboard.writeText(worker.id)
+                                    .then(() => toast.success('Worker ID copied'))
+                                    .catch(() => toast.error('Copy failed'));
+                                }}
+                              >
+                                <span className="min-w-0 truncate">{worker.id}</span>
+                                <Copy className="size-3 shrink-0" />
+                              </button>
                         </TableCell>
                         {!personal && (
                           <TableCell data-detail data-label="Update" data-worker-update>
@@ -437,25 +424,15 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
               />
             )}
           </Section>
-        </TabsContent>
-        <TabsContent value="install" className="min-w-0 space-y-4">
-          {!releaseApproved && (
-            <Alert>
-              <ShieldCheck className="size-4" />
-              <AlertTitle>Public Worker distribution gated</AlertTitle>
-              <AlertDescription>
-                Public signed binary downloads remain disabled. Personal and Dev channels do not change this gate.
-                {' '}Existing Workers can log in directly to this server without a new release.
-                {personal ? ' Personal Workers run on your own machine.' : ' Admin development enrollment remains separate.'}
-              </AlertDescription>
-            </Alert>
-          )}
+        </div>
+      ) : (
+        <div className="min-w-0 max-w-3xl space-y-4">
           <Section
-            title="Get an enrollment token"
+            title="Enrollment token"
             description={
               personal && !canEnroll
                 ? 'Personal Worker enrollment is disabled by the administrator.'
-                : 'Generate a one-time token here before running the Worker login command.'
+                : 'One-time token. Paste at the hidden terminal prompt.'
             }
             action={
               canEnroll ? (
@@ -477,28 +454,17 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                 operator to request access.
               </p>
             ) : (
-              <SecurityNote>
-                Generate the token, copy it from the one-time dialog, and paste it at the hidden
-                prompt in the Personal installer or when you run <code className="font-mono">mcp_worker login</code>. Never put
-                the token directly in a command or share it with others. Keep the installed Worker and its identity; use an enabled Personal installer or a reviewed signed installer only for a new machine.
-              </SecurityNote>
+              <p className="text-sm text-muted-foreground">Never put the token in a command or share it.</p>
             )}
           </Section>
           <Section
-            title="Connect or install Worker"
-            description="Log in directly by server address. Existing Workers do not need a reinstall; new installations use an enabled Personal installer or an approved signed package."
+            title="Installation"
           >
             <WorkerInstallGuide mcpEndpoint={state?.endpoint || ''} distributionApproved={releaseApproved} personalDistribution={state?.data.personalDistribution} />
           </Section>
-        </TabsContent>
-      </Tabs>
-      <div className="mt-5">
-        <SecurityNote>
-          <Activity className="inline size-4" /> Execution remains subject to authenticated OAuth
-          scopes, Worker ownership and isolation policy. Tenant Workers cannot access the host
-          Docker socket.
-        </SecurityNote>
-      </div>
+          {!releaseApproved && <p className="flex items-center gap-2 text-sm text-muted-foreground"><ShieldCheck className="size-4 shrink-0" /> Public Worker distribution gated</p>}
+        </div>
+      )}
       <EnrollmentDialog enrollment={state?.enrollment} mcpEndpoint={state?.endpoint || ''} />
     </div>
   );
