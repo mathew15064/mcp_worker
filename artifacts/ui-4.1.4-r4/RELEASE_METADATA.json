@@ -1,0 +1,56 @@
+{
+  "release_id": "ui-4.1.4-r4",
+  "status": "LOCAL_REVIEW_PENDING",
+  "publication_authorized": false,
+  "deployment_authorized": false,
+  "source_commit": "f826dc3e981e8c34d06f6af8c834ef976642cb80",
+  "source_parent": "8533d3b2d64f4609b9f270698c09340c3377a29c",
+  "source_manifest_sha256": "47756ef79e4327778677512ee5028d99863abf6f042201a2ae894e229d84985b",
+  "package_lock_sha256": "ab95fde372863ee79d2827aec24084401953ad74690c0914b0c4fbf182cea883",
+  "source_diff_sha256": "d440e2b3ec67b20706c16816871a10b4447bc60c29a7d8385adec02a83e7b0bd",
+  "provenance": "Reused owner-reviewed True Black r4 build. CSS/JS SHA256 match previously recorded final tested bundle, source mtimes precede build, source manifest captured after build and checked against committed blobs. No signed build attestation; no rebuild.",
+  "builder_image": "node:22.22.3-bookworm (local image sha256:2d178f2785b96dfbf62a416ca2e40f50e30150b4ff3320d706f0d96e90600eb3)",
+  "gateway": {
+    "version": "4.1.4",
+    "source_commit": "5b775c6a9549243cef6e16cac4a90d57c1ae9b2e",
+    "artifact_commit": "140b405683f66266eba611d8c8aaa659c9509dcb",
+    "binary_sha256": "e452f63e6e74760c17091366892b87092398710ee336189f2d8b2b09ea3a62ce"
+  },
+  "worker": {
+    "version": "3.0.4",
+    "binary_sha256": "1452812a87fce18c50931aa69b08c82f19b513ab4b66992e2043748ab235687f"
+  },
+  "updater": {
+    "version": "0.1.2",
+    "binary_sha256": "868f405197cd2c992bd48a55f80ea875a883bb02d823ebbe4d7978b4dcf1f977"
+  },
+  "payload": {
+    "files": 10,
+    "archive_sha256": "b2959cf2d78d9862f0df9dca58aea7f899f5f749bf64393341f26bd8e9b6947f",
+    "archive_bytes": 288294,
+    "inner_manifest_sha256": "e81792a269278308a07b72101de80321dcb6d323e8d2fb8fe1c52ffb9342ac33",
+    "css_sha256": "913a5c947b996ea6c19783811834a5e937bfd35d33093f57ee39f9ddac594c69",
+    "js_sha256": "945ec6f47756561300701cd50a8bdc158d8cd71593a0c70ecd79131b99c2d724"
+  },
+  "checks": {
+    "build": "Prior True Black Final Batch TypeScript/Vite PASS, exact tested bundle reused",
+    "lint": "0 errors / 14 existing warnings",
+    "browser": "Prior synthetic Admin/User Chromium 320/390/430/768/1440 PASS; computed body black/white, sidebar RGB(13,13,13), mobile full-screen dialog position/size, navigation, list detail expansion, filters/forms, no horizontal page overflow; 7 Quick Install commands byte-identical to r3 at all widths; signed gate, pins/origin/platform checks PASS; zero browser errors or mutation requests",
+    "browser_log_sha256": "f555bec482a5c2f3eaea7742fde0f811cbb1f03a59495cfdcf3e923c15c0617d",
+    "gateway_static": "Exact Gateway 4.1.4 pinned local Debian fixture: 10/10 GET/HEAD bytes/MIME/cache/nosniff, public login, unauthenticated admin/account redirect, missing asset 404, readiness and graceful shutdown PASS",
+    "gateway_static_log_sha256": "cf4c15893efbf67b33f694774931523512f7a8234d620f0cd24d157a9cb2d498",
+    "runtime_image_id": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+    "build_log_sha256": "ba6920de92669cac20e514a7ea4887dc0577f406eb1f42ad072586bc3ca7824e",
+    "screenshot_manifest_sha256": "2f2c609f84029c1007e61f3fd43a026aa3ce8785ffabda120a80325f44874515",
+    "screenshot_count": 31,
+    "retained_worker_updater": "SHA256 verified from immutable Git blobs"
+  },
+  "limits": [
+    "Synthetic Chromium only; actual authenticated production browser and Safari/Firefox not tested",
+    "14 existing lint warnings and Vite chunk warning retained",
+    "Unchanged r3 notice archive includes MIT supplement; exact npm 2.3.8 source unavailable",
+    "Prior r3 deployment acknowledgement accepted; current deployment preflight not performed as outside scope",
+    "Local review only; publication and deployment not authorized"
+  ],
+  "notices_sha256": "ccc14e5ac7133ff158334b60bf3f801199d0d65dd6e8e1f4be342e749069ab66"
+}
