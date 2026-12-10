@@ -1,0 +1,53 @@
+{
+  "status": "LOCAL_OWNER_MANAGED_CANDIDATE_REVIEW_PENDING",
+  "publication_authorized": false,
+  "deployment": false,
+  "stable": false,
+  "canonical_signed_distribution": false,
+  "qualification_evidence_manifest_sha256": "b67a810a3ba8ada38b94ba4760cfed7760044e92eeba7c87e35b31571471f09b",
+  "limits": [
+    "Performance deferred",
+    "New A/B reproducibility not verified",
+    "Off-host recovery unverified",
+    "Independent owner approval pending"
+  ],
+  "gateway_version": "4.1.4",
+  "source_commit": "5b775c6a9549243cef6e16cac4a90d57c1ae9b2e",
+  "source_baseline": "ea0706ec2a26440ac2bbb99a80fbd12bf18e15b6",
+  "architecture": "linux/amd64",
+  "runtime": "docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+  "runtime_amd64_manifest": "sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f",
+  "runtime_user": "1000:1000",
+  "host_ca_required": true,
+  "gateway_binary_sha256": "e452f63e6e74760c17091366892b87092398710ee336189f2d8b2b09ea3a62ce",
+  "gateway_binary_bytes": 39214512,
+  "gateway_archive_sha256": "1ce9f4834a72852d8ac656d887b3d3590bf17ad2e3ed700b58414ca9ba6102c4",
+  "gateway_archive_bytes": 37209935,
+  "gateway_inner_manifest_sha256": "7dc830a6cc1a6e62c57307bbd0da74452deaa5f3dc515d2872ca8a35eb90e1fa",
+  "gateway_source_fingerprint": "186cfda18a2ca482f1097316876bd03ff68afaa289fd0e1fd7655f19079bef40",
+  "gateway_payload_files": 21,
+  "builder_image_id": "sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c",
+  "rustc": "1.99.1",
+  "payload_reuse": {
+    "prior_gateway_version": "4.1.3",
+    "ui_and_personal_worker": "20/20 exact files",
+    "personal_bundle": {
+      "version": "2.4.3",
+      "commit": "5fabbfda331449ddab8be4f1dedbb74f40fa339b",
+      "manifest_sha256": "174f096f7f370094ef702cdbb13ebb496dda461a92158f6e52936dfcab82b93e",
+      "unchanged": true
+    }
+  },
+  "notices_sha256": "02f3c7d25838e11a0122858d5867de95970e392cee2fc5416891ee9cac41d640",
+  "qualification": {
+    "prior_focused_tests": 245,
+    "prior_strict_clippy": "PASS",
+    "exact_https": "3/3 PASS",
+    "exact_sqlite_rollback": "PASS"
+  },
+  "security": {
+    "chrono": "RUSTSEC-2026-0543 unmaintained; audit not clear",
+    "runtime": "Historical scan 22 HIGH and 1 CRITICAL; new scan not run; CVE-2026-8674 predeployment control required",
+    "notices": "7 historical unresolved entries retained; legal clearance not claimed"
+  }
+}
