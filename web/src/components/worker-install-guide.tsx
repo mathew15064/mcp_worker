@@ -165,8 +165,8 @@ function CommandCopy({
   label?: string;
 }) {
   return (
-    <div className="min-w-0 overflow-hidden rounded-lg border bg-secondary/30">
-      <div className="flex items-center justify-between gap-2 border-b px-3 py-1.5">
+    <div className="min-w-0 overflow-hidden rounded-xl border bg-muted/40">
+      <div className="flex items-center justify-between gap-2 border-b bg-muted/60 px-3 py-1.5">
         <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <Terminal className="size-3.5" /> Terminal
         </span>
@@ -369,7 +369,7 @@ export function WorkerInstallGuide({ mcpEndpoint, distributionApproved = false, 
           return (
             <TabsContent key={os} value={os} className="min-w-0 space-y-3">
               {available && personalDistribution ? (
-                <section className="min-w-0 space-y-4 rounded-lg border p-3 sm:p-4" data-personal-install={os}
+                <section className="min-w-0 space-y-4 rounded-xl bg-muted/30 p-3 sm:p-4" data-personal-install={os}
                   {...{ ['data-personal-' + os + '-install']: '' }}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold">Personal {platformName[os]} Quick Install</h3>

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useTheme } from 'next-themes';
 import {
@@ -10,12 +10,10 @@ import {
   KeyRound,
   LayoutDashboard,
   LogOut,
-  Menu,
   Moon,
   Plug,
   Server,
   Settings2,
-  ShieldCheck,
   Sun,
   TerminalSquare,
   UserCircle,
@@ -33,8 +31,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet';
-import { Separator } from '@/components/ui/separator';
 import {
   Sidebar,
   SidebarContent,
@@ -108,18 +104,19 @@ function isNavActive(item: NavItem, pathname: string) {
 }
 
 function AppNavigation({ role }: { role: Exclude<Role, null> }) {
-  const { setOpenMobile } = useSidebar();
+  const { setOpenMobile, isMobile } = useSidebar();
   const currentPath = useLocation().pathname;
-  const { state, submit, busy } = useApp();
+  const { state } = useApp();
   const groups = role === 'admin' ? adminGroups : userGroups;
   return (
-    <Sidebar collapsible="icon" className="border-e border-border/70">
-      <SidebarHeader className="px-3 py-4">
+    <Sidebar collapsible="offcanvas" className="border-e-0">
+      <SidebarHeader className="flex-row items-center justify-between px-3 py-3">
         <Link
           to={role === 'admin' ? '/admin' : '/account'}
-          className="flex items-center gap-3 px-2 py-1"
+          onClick={() => setOpenMobile(false)}
+          className="flex min-w-0 items-center gap-2 px-1 py-1"
         >
-          <div className="flex size-9 items-center justify-center rounded-xl border border-border bg-secondary text-sm font-bold tracking-tight">
+          <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-secondary text-sm font-bold tracking-tight">
             MW
           </div>
           <div className="min-w-0 space-y-0.5 group-data-[collapsible=icon]:hidden">
@@ -129,23 +126,23 @@ function AppNavigation({ role }: { role: Exclude<Role, null> }) {
             </p>
           </div>
         </Link>
+        <SidebarTrigger aria-label={isMobile ? "Close navigation" : "Collapse sidebar"} className="shrink-0" />
       </SidebarHeader>
-      <Separator className="opacity-60" />
-      <SidebarContent className="gap-2 px-2 py-3" role="navigation" aria-label="Primary navigation">
+      <SidebarContent className="gap-3 px-2 py-2" role="navigation" aria-label="Primary navigation">
         {groups.map((group) => (
-          <SidebarGroup key={group.title} className="px-1 py-2">
-            <SidebarGroupLabel className="mb-1 text-[10px] uppercase tracking-widest">
+          <SidebarGroup key={group.title} className="px-0 py-1">
+            <SidebarGroupLabel className="mb-1 text-xs font-medium text-muted-foreground">
               {group.title}
             </SidebarGroupLabel>
             <SidebarGroupContent>
-              <SidebarMenu className="gap-1.5">
+              <SidebarMenu className="gap-0.5">
                 {group.items.map((item) => (
                   <SidebarMenuItem key={item.href}>
                     <SidebarMenuButton
                       asChild
                       tooltip={item.label}
                       isActive={isNavActive(item, currentPath)}
-                      className="min-h-11 md:min-h-0 h-9 rounded-md px-3 hover:bg-sidebar-accent/60 data-[active=true]:bg-sidebar-accent data-[active=true]:font-semibold data-[active=true]:hover:bg-sidebar-accent"
+                      className="min-h-11 md:min-h-0 h-9 rounded-lg px-3 hover:bg-sidebar-accent/60 data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:hover:bg-sidebar-accent"
                     >
                       <Link
                         to={item.href}
@@ -165,81 +162,19 @@ function AppNavigation({ role }: { role: Exclude<Role, null> }) {
           </SidebarGroup>
         ))}
       </SidebarContent>
-      <SidebarFooter className="space-y-2 p-3">
-        <div className="flex items-center gap-2 rounded-lg border border-sidebar-border/80 bg-sidebar-accent/30 p-2 group-data-[collapsible=icon]:hidden">
+      <SidebarFooter className="gap-2 p-3">
+        <div className="flex items-center gap-2 px-2 py-1 text-xs text-muted-foreground">
           <span aria-hidden="true" className={state?.storage.state === 'READY' ? 'size-2 rounded-full bg-success' : 'size-2 rounded-full bg-warning'} />
-          <span className="min-w-0 flex-1 truncate text-xs text-sidebar-foreground">
-            MCP Service
-          </span>
-          <Badge variant="outline" className="text-[10px]">
-            {state?.storage.state === 'READY' ? 'Ready' : 'Check'}
-          </Badge>
+          MCP Service · {state?.storage.state === 'READY' ? 'Ready' : 'Check'}
         </div>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              tooltip="Sign out"
-              disabled={busy}
-              onClick={() => {
-                void submit('/logout')
-                  .then(() => {
-                    window.location.assign('/login');
-                  })
-                  .catch(() => {});
-              }}
-            >
-              <LogOut className="size-4" />
-              <span>Sign out</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+        <AccountMenu role={role} inSidebar />
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>
   );
 }
 
-function MobileNavigation({ role }: { role: Exclude<Role, null> }) {
-  const { pathname } = useLocation();
-  const [open, setOpen] = useState(false);
-  const groups = role === 'admin' ? adminGroups : userGroups;
-  const primary = role === 'admin'
-    ? [adminGroups[0].items[0], adminGroups[1].items[1], adminGroups[0].items[1], adminGroups[0].items[2]]
-    : [userGroups[0].items[0], userGroups[2].items[1], userGroups[0].items[2], userGroups[0].items[3]];
-  const secondary = groups.flatMap(group => group.items).filter(item => !primary.some(p => p.href === item.href));
-  const active = (item: NavItem) => isNavActive(item, pathname);
-  return (
-    <nav aria-label="Mobile navigation" className="mobile-bottom-nav md:hidden">
-      {primary.map(item => (
-        <Link key={item.href} to={item.href} aria-current={active(item) ? 'page' : undefined}
-          className="mobile-nav-item">
-          <span className="mobile-nav-icon"><item.icon className="size-5" aria-hidden="true" /></span>
-          <span>{item.label === 'Overview' ? 'Home' : item.label}</span>
-        </Link>
-      ))}
-      <button type="button" className="mobile-nav-item" aria-expanded={open} aria-haspopup="dialog" data-active={secondary.some(active) || undefined}
-        aria-label="More navigation" onClick={() => setOpen(true)}>
-        <span className="mobile-nav-icon"><Menu className="size-5" aria-hidden="true" /></span><span>More</span>
-      </button>
-      <Sheet open={open} onOpenChange={setOpen}>
-        <SheetContent side="bottom" className="mobile-action-sheet">
-          <SheetHeader><SheetTitle>More</SheetTitle><SheetDescription>Workspace and account settings</SheetDescription></SheetHeader>
-          <div className="grid gap-1 px-4 pb-4">
-            {secondary.map(item => (
-              <Link key={item.href} to={item.href} onClick={() => setOpen(false)}
-                aria-current={active(item) ? 'page' : undefined}
-                className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-sm hover:bg-muted aria-[current=page]:bg-muted">
-                <item.icon className="size-5" />{item.label}
-              </Link>
-            ))}
-          </div>
-        </SheetContent>
-      </Sheet>
-    </nav>
-  );
-}
-
-function BreadcrumbTitle() {
+function CurrentPageTitle() {
   const location = useLocation();
   const { state } = useApp();
   const groups = state?.role === 'admin' ? adminGroups : userGroups;
@@ -250,6 +185,11 @@ function BreadcrumbTitle() {
     ? 'Settings'
     : active?.label || 'Workspace';
   return <span className="mobile-breadcrumb truncate text-sm font-medium">{section}</span>;
+}
+
+function HeaderSidebarTrigger() {
+  const { isMobile, open } = useSidebar();
+  return isMobile || !open ? <SidebarTrigger aria-label="Toggle sidebar" /> : null;
 }
 
 function ThemeToggle() {
@@ -266,21 +206,82 @@ function ThemeToggle() {
   );
 }
 
+function AccountMenu({ role, inSidebar = false }: { role: Exclude<Role, null>; inSidebar?: boolean }) {
+  const { state, submit, busy } = useApp();
+  const { setOpenMobile, isMobile, open } = useSidebar();
+  const { theme, setTheme } = useTheme();
+  if (!inSidebar && !isMobile && open) return null;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" aria-label="Account menu" className={inSidebar ? "h-12 w-full justify-start gap-2 px-2" : "mobile-account-trigger gap-2 px-2"}>
+          <Avatar className="size-7">
+            <AvatarFallback className="text-xs">
+              {state?.identity?.username?.slice(0, 2).toUpperCase() || 'MW'}
+            </AvatarFallback>
+          </Avatar>
+          <span className={inSidebar ? "min-w-0 flex-1 truncate text-start text-sm" : "hidden max-w-28 truncate text-xs md:inline"}>
+            {state?.identity?.username}
+          </span>
+          <ChevronDown className="size-3 text-muted-foreground" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side={inSidebar ? "top" : "bottom"} align={inSidebar ? "start" : "end"} className="w-56 rounded-xl">
+        <DropdownMenuLabel>
+          {state?.identity?.username} · {role}
+        </DropdownMenuLabel>
+        <DropdownMenuSeparator />
+        {role === 'user' && (
+          <DropdownMenuItem asChild>
+            <Link to="/account/profile" onClick={() => setOpenMobile(false)}>
+              <UserCircle className="size-4" />
+              My profile
+            </Link>
+          </DropdownMenuItem>
+        )}
+        {role === 'admin' && (
+          <DropdownMenuItem asChild>
+            <Link to="/admin/settings/database" onClick={() => setOpenMobile(false)}>
+              <Database className="size-4" />
+              Settings
+            </Link>
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem asChild>
+          <Link to={role==='admin'?'/admin/security':'/account/security'} onClick={() => setOpenMobile(false)}><KeyRound className="size-4"/>Passkeys &amp; Security</Link>
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => setTheme(theme === "dark" ? "light" : "dark")}>
+          {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
+          Switch theme
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={busy}
+          onSelect={() => {
+            void submit('/logout')
+              .then(() => window.location.assign('/login'))
+              .catch(() => {});
+          }}
+        >
+          <LogOut className="size-4" />
+          Sign out
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function AppShell({ role, children }: { role: Exclude<Role, null>; children: ReactNode }) {
-  const { state, submit } = useApp();
+  const { state } = useApp();
   return (
     <SidebarProvider defaultOpen>
       <AppNavigation role={role} />
       <SidebarInset className="min-w-0 bg-background">
-        <header className="mobile-header sticky top-0 z-20 flex h-14 items-center gap-3 border-b bg-background px-4 md:px-6">
-          <SidebarTrigger aria-label="Toggle sidebar" className="hidden md:inline-flex" />
-          <Separator orientation="vertical" className="hidden h-5 md:block" />
+        <header className="mobile-header sticky top-0 z-20 flex h-14 items-center gap-2 bg-background px-3 md:px-5">
+          <HeaderSidebarTrigger />
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            <span className="hidden text-sm text-muted-foreground sm:inline">mcp_worker</span>
-            <span className="hidden text-muted-foreground sm:inline">/</span>
-            <BreadcrumbTitle />
+            <CurrentPageTitle />
           </div>
-          <Badge variant="outline" className="hidden gap-1.5 text-xs sm:inline-flex">
+          <Badge variant="outline" className="hidden gap-1.5 border-transparent text-xs sm:inline-flex">
             <span
               className={
                 state?.storage.state === 'READY'
@@ -291,68 +292,11 @@ export function AppShell({ role, children }: { role: Exclude<Role, null>; childr
             {state?.storage.state === 'READY' ? 'Healthy' : 'Check storage'}
           </Badge>
           <ThemeToggle />
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" aria-label="Account menu" className="mobile-account-trigger gap-2 px-2">
-                <Avatar className="size-7">
-                  <AvatarFallback className="text-xs">
-                    {state?.identity?.username?.slice(0, 2).toUpperCase() || 'MW'}
-                  </AvatarFallback>
-                </Avatar>
-                <span className="hidden max-w-28 truncate text-xs md:inline">
-                  {state?.identity?.username}
-                </span>
-                <ChevronDown className="size-3 text-muted-foreground" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-52">
-              <DropdownMenuLabel>
-                {state?.identity?.username} · {role}
-              </DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              {role === 'user' && (
-                <DropdownMenuItem asChild>
-                  <Link to="/account/profile">
-                    <UserCircle className="size-4" />
-                    My profile
-                  </Link>
-                </DropdownMenuItem>
-              )}
-              {role === 'admin' && (
-                <DropdownMenuItem asChild>
-                  <Link to="/admin/settings/database">
-                    <Database className="size-4" />
-                    Settings
-                  </Link>
-                </DropdownMenuItem>
-              )}
-              <DropdownMenuItem asChild>
-                <Link to={role==='admin'?'/admin/security':'/account/security'}><KeyRound className="size-4"/>Passkeys &amp; Security</Link>
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() => {
-                  void submit('/logout')
-                    .then(() => window.location.assign('/login'))
-                    .catch(() => {});
-                }}
-              >
-                <LogOut className="size-4" />
-                Sign out
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <AccountMenu role={role} />
         </header>
-        <main className="mobile-main mx-auto w-full min-w-0 max-w-[1500px] flex-1 px-4 py-5 md:px-6 md:py-6">
+        <main className="mobile-main mx-auto w-full min-w-0 max-w-[1280px] flex-1 px-4 py-6 md:px-8 md:py-8">
           {children}
         </main>
-        <footer className="hidden md:flex flex-wrap items-center justify-between gap-2 border-t border-border/50 px-5 py-3 text-[11px] text-muted-foreground md:px-8">
-          <span>mcp_worker · Centralized MCP Platform</span>
-          <span className="inline-flex items-center gap-1">
-            <ShieldCheck className="size-3" />
-            Secured by OAuth + PKCE
-          </span>
-        </footer>
-        <MobileNavigation role={role} />
       </SidebarInset>
     </SidebarProvider>
   );

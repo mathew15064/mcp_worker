@@ -86,7 +86,7 @@ export function AdminOverview() {
           </>
         }
       />
-      <div className="mb-4 flex items-center justify-between gap-2 rounded-lg border bg-card px-4 py-3">
+      <div className="mb-4 flex items-center justify-between gap-2 rounded-xl bg-muted/50 px-4 py-3">
         <StatusBadge status={state?.storage.state === 'READY' ? 'READY' : 'Check storage'} />
         <span className="text-xs text-muted-foreground">Server v{runtime?.version || '—'}</span>
       </div>
@@ -562,7 +562,7 @@ export function AdminSettings() {
         title="Settings"
         description="Manage runtime, MCP, database and operational configuration."
       />
-      <div className="mb-4 flex flex-wrap gap-2 rounded-lg border bg-card p-2" role="tablist" aria-label="Settings sections">
+      <div className="mb-5 flex flex-wrap gap-2 border-b pb-3" role="tablist" aria-label="Settings sections">
         {tabs.map((tab) => (
           <Button
             asChild
