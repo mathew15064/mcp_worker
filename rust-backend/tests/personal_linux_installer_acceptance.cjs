@@ -122,6 +122,7 @@ async function main() {
         return command;
     }
     const systemdCommand=await copyCommand('Copy personal Linux systemd install');
+    await personalPanel.getByRole('tab',{name:'Manual',exact:true}).click();
     const manualCommand=await copyCommand('Copy personal Linux manual install');
     assert(systemdCommand.endsWith('--systemd\n)'));
     assert(manualCommand.endsWith('--manual\n)'));

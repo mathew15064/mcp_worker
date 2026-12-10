@@ -114,6 +114,7 @@ async function main() {
     assert.equal(crypto.createHash('sha256').update(download.body).digest('hex'),artifact.sha256);
     assert.equal((await terminalGet(artifactRoute.replace(artifact.sha256,'0'.repeat(64)),enrollment)).status,404);
     const personalPanel=owner.locator('[data-personal-linux-install]');
+    await personalPanel.getByRole('tab',{name:'Update',exact:true}).click();
     await personalPanel.getByText('Owner-initiated Linux personal update',{exact:true}).waitFor();
     assert.equal(await owner.locator('[data-dev-worker-install]').count(),0);
     assert.equal(await owner.getByText('Download Dev Worker',{exact:true}).count(),0);
@@ -134,7 +135,9 @@ async function main() {
         ['macos','Copy personal macOS update','/worker/personal/install-macos.sh','--update'],
         ['windows','Copy personal Windows update','/worker/personal/install-windows.ps1','-Update'],
     ]) {
+        await owner.getByRole('tab',{name:platform==='macos'?'macOS':'Windows',exact:true}).click();
         const panel=owner.locator('[data-personal-'+platform+'-install]');
+        await panel.getByRole('tab',{name:'Update',exact:true}).click();
         await panel.getByRole('button',{name:label,exact:true}).click();
         const command=await owner.evaluate(()=>navigator.clipboard.readText());
         assert(command.includes(action+' '+manifest.version+' '+manifest.commit+' '+manifest.manifestSha256));

@@ -165,25 +165,29 @@ function CommandCopy({
   label?: string;
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start">
-      <pre className="max-h-64 min-w-0 max-w-full flex-1 overflow-auto whitespace-pre-wrap break-all md:whitespace-pre md:break-normal rounded-lg border border-border bg-secondary/40 px-3 py-2.5 font-mono text-xs leading-relaxed">
+    <div className="min-w-0 overflow-hidden rounded-lg border bg-secondary/30">
+      <div className="flex items-center justify-between gap-2 border-b px-3 py-1.5">
+        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Terminal className="size-3.5" /> Terminal
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          aria-label={label}
+          onClick={() => {
+            void navigator.clipboard.writeText(command)
+              .then(() => toast.success('Command copied'))
+              .catch(() => toast.error('Copy failed'));
+          }}
+        >
+          <Copy className="size-3.5" />
+          Copy
+        </Button>
+      </div>
+      <pre className="max-h-64 min-w-0 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] px-3 py-3 font-mono text-xs leading-relaxed">
         <code>{command}</code>
       </pre>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        className="w-full sm:w-auto sm:self-start"
-        aria-label={label}
-        onClick={() => {
-          void navigator.clipboard.writeText(command)
-            .then(() => toast.success('Command copied'))
-            .catch(() => toast.error('Copy failed'));
-        }}
-      >
-        <Copy className="size-3.5" />
-        Copy
-      </Button>
     </div>
   );
 }
@@ -192,8 +196,10 @@ function OperatingSystemTabs({
   mcpEndpoint,
   loginOnly = false,
   distributionApproved = false,
+  selectedOS,
 }: {
   mcpEndpoint: string;
+  selectedOS?: WorkerOS;
   loginOnly?: boolean;
   distributionApproved?: boolean;
 }) {
@@ -203,16 +209,8 @@ function OperatingSystemTabs({
   if (!serverUrl)
     return <p role="status" className="text-xs text-destructive">MCP server URL is unavailable.</p>;
 
-  return (
-    <Tabs defaultValue="linux" className="min-w-0">
-      <TabsList aria-label="Worker operating system">
-        <TabsTrigger value="linux">Linux</TabsTrigger>
-        <TabsTrigger value="macos">macOS</TabsTrigger>
-        <TabsTrigger value="windows">Windows</TabsTrigger>
-      </TabsList>
-      {(['linux', 'macos', 'windows'] as const).map((os) => (
-        <TabsContent key={os} value={os} className="min-w-0 pt-3">
-          {loginOnly ? (
+  const renderPanel = (os: WorkerOS) => (
+    loginOnly ? (
             <div className="min-w-0 space-y-2" data-worker-login-command>
               <p className="text-xs text-muted-foreground">
                 Run on a trusted machine with the Worker installed. The local hostname is the default name.
@@ -294,7 +292,21 @@ function OperatingSystemTabs({
                 </>)}
               </details>
             </div>
-          )}
+          )
+  );
+
+  if (selectedOS) return renderPanel(selectedOS);
+
+  return (
+    <Tabs defaultValue="linux" className="min-w-0">
+      <TabsList aria-label="Worker operating system" className="grid w-full max-w-sm grid-cols-3">
+        <TabsTrigger value="linux">Linux</TabsTrigger>
+        <TabsTrigger value="macos">macOS</TabsTrigger>
+        <TabsTrigger value="windows">Windows</TabsTrigger>
+      </TabsList>
+      {(['linux', 'macos', 'windows'] as const).map((os) => (
+        <TabsContent key={os} value={os} className="min-w-0 pt-3">
+          {renderPanel(os)}
         </TabsContent>
       ))}
     </Tabs>
@@ -328,59 +340,107 @@ export function WorkerInstallGuide({ mcpEndpoint, distributionApproved = false, 
     "  Remove-Item -LiteralPath $workerTmp",
     "}",
   ].join('\n');
+  const validPins = personalDistribution &&
+    /^[0-9]+\.[0-9]+\.[0-9]+$/.test(personalDistribution.version) &&
+    /^[0-9a-f]{40}$/.test(personalDistribution.commit) &&
+    /^[0-9a-f]{64}$/.test(personalDistribution.manifestSha256);
+  const platformName = { linux: 'Linux', macos: 'macOS', windows: 'Windows' };
+  const updateCommand = (os: WorkerOS) => {
+    if (!personalDistribution) return '';
+    const { version, commit, manifestSha256 } = personalDistribution;
+    if (os === 'linux')
+      return '"$HOME/.local/bin/mcp_worker" personal-update --version ' + version + ' --commit ' + commit + ' --manifest-sha256 ' + manifestSha256;
+    if (os === 'macos')
+      return 'sh "$HOME/.local/share/mcp_worker-personal/maintain.sh" --update ' + version + ' ' + commit + ' ' + manifestSha256;
+    return '& (Join-Path $env:USERPROFILE ".local/share/mcp_worker-personal/maintain.ps1") -Update ' + version + ' ' + commit + ' ' + manifestSha256;
+  };
+
   return (
     <div className="min-w-0 space-y-4" data-worker-install-guide>
-      {personalAvailable && (
-        <section className="min-w-0 space-y-3 rounded-xl border border-border/70 p-3 sm:p-4" data-personal-linux-install>
-          <p className="text-sm font-semibold">Personal Linux Quick Install</p>
-          <p className="text-xs text-muted-foreground">Version {personalDistribution.version}. Trust this HTTPS server; SHA-256 checks integrity, not independent release authenticity. New machines only. Generate a one-time enrollment token first, then paste it at the hidden terminal prompt.</p>
-          <p className="text-xs font-medium">Systemd (explicit root login, HOME=/root)</p>
-          <p className="text-xs text-muted-foreground">The Worker runs with the root OS account's permissions. Use only on your own trusted machine.</p>
-          <CommandCopy command={personalCommand('systemd')} label="Copy personal Linux systemd install" />
-          <p className="text-xs font-medium">Manual (current OS user, no boot service)</p>
-          <CommandCopy command={personalCommand('manual')} label="Copy personal Linux manual install" />
-          <p className="text-xs font-medium">Owner-initiated Linux personal update</p>
-          <p className="text-xs text-muted-foreground">For an existing unsigned local Worker with personal-update support. Review the exact target pins, generate a fresh download grant, and run on the Worker terminal while the Worker is online. Stop active work first. Signed installations must use their original signed update path.</p>
-          {/^[0-9]+\.[0-9]+\.[0-9]+$/.test(personalDistribution.version) && /^[0-9a-f]{40}$/.test(personalDistribution.commit) && /^[0-9a-f]{64}$/.test(personalDistribution.manifestSha256) && (
-            <CommandCopy command={'"$HOME/.local/bin/mcp_worker" personal-update --version ' + personalDistribution.version + ' --commit ' + personalDistribution.commit + ' --manifest-sha256 ' + personalDistribution.manifestSha256} label="Copy personal Linux update" />
-          )}
-
-        </section>
-      )}
-
-      {personalAvailable && personalDistribution.platforms?.includes('macos') && (
-        <section className="min-w-0 space-y-3 rounded-xl border border-border/70 p-3 sm:p-4" data-personal-macos-install>
-          <p className="text-sm font-semibold">Personal macOS Quick Install</p>
-          <p className="text-xs text-muted-foreground">Use the logged-in user, not sudo. LaunchAgent starts after user login. New machines only. Native lifecycle verification is pending.</p>
-          <CommandCopy command={personalCommand('install', 'macos')} label="Copy personal macOS install" />
-          <p className="text-xs text-muted-foreground">Existing Personal installation with update-capable maintenance script only. Stop active work, review target pins, enter a fresh download grant. Native update verification pending.</p>
-          {/^[0-9]+\.[0-9]+\.[0-9]+$/.test(personalDistribution.version) && /^[0-9a-f]{40}$/.test(personalDistribution.commit) && /^[0-9a-f]{64}$/.test(personalDistribution.manifestSha256) && (
-            <CommandCopy command={'sh "$HOME/.local/share/mcp_worker-personal/maintain.sh" --update ' + personalDistribution.version + ' ' + personalDistribution.commit + ' ' + personalDistribution.manifestSha256} label="Copy personal macOS update" />
-          )}
-
-        </section>
-      )}
-      {personalAvailable && personalDistribution.platforms?.includes('windows') && (
-        <section className="min-w-0 space-y-3 rounded-xl border border-border/70 p-3 sm:p-4" data-personal-windows-install>
-          <p className="text-sm font-semibold">Personal Windows Quick Install</p>
-          <p className="text-xs text-muted-foreground">Use non-elevated PowerShell 5.1+ with curl.exe. A limited current-user scheduled task starts after sign-in. Script execution policy remains in force. Native lifecycle verification is pending.</p>
-          <CommandCopy command={windowsPersonalCommand} label="Copy personal Windows install" />
-          <p className="text-xs text-muted-foreground">Existing Personal installation with update-capable maintenance script only. Stop active work, review target pins, enter a fresh download grant. Native update verification pending.</p>
-          {/^[0-9]+\.[0-9]+\.[0-9]+$/.test(personalDistribution.version) && /^[0-9a-f]{40}$/.test(personalDistribution.commit) && /^[0-9a-f]{64}$/.test(personalDistribution.manifestSha256) && (
-            <CommandCopy command={'& (Join-Path $env:USERPROFILE ".local/share/mcp_worker-personal/maintain.ps1") -Update ' + personalDistribution.version + ' ' + personalDistribution.commit + ' ' + personalDistribution.manifestSha256} label="Copy personal Windows update" />
-          )}
-
-        </section>
-      )}
-      <p className="text-xs text-muted-foreground">
-        Connect directly to this server using an installed Worker. No release or version selection
-        is required for login. On a new machine, use the Personal installer when available or a reviewed
-        signed package. Enter the one-time token interactively, never in a command.
-      </p>
-      <OperatingSystemTabs mcpEndpoint={mcpEndpoint} distributionApproved={distributionApproved} />
-      <p className="text-xs text-muted-foreground">
-        The Personal installer performs enrollment after installation. Existing identity and execution permissions
-        remain unchanged. No fallback to an old GitHub Release is used.
+      <Tabs defaultValue="linux" className="min-w-0 gap-3">
+        <TabsList aria-label="Worker operating system" className="grid w-full max-w-sm grid-cols-3">
+          {(['linux', 'macos', 'windows'] as const).map(os => (
+            <TabsTrigger key={os} value={os}>{platformName[os]}</TabsTrigger>
+          ))}
+        </TabsList>
+        {(['linux', 'macos', 'windows'] as const).map(os => {
+          const available = personalAvailable && personalDistribution &&
+            (os === 'linux' || personalDistribution.platforms?.includes(os));
+          return (
+            <TabsContent key={os} value={os} className="min-w-0 space-y-3">
+              {available && personalDistribution ? (
+                <section className="min-w-0 space-y-4 rounded-lg border p-3 sm:p-4" data-personal-install={os}
+                  {...{ ['data-personal-' + os + '-install']: '' }}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold">Personal {platformName[os]} Quick Install</h3>
+                    <span className="rounded-md border px-2 py-1 text-xs text-muted-foreground">Personal v{personalDistribution.version}</span>
+                  </div>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    Trust this HTTPS server; SHA-256 checks integrity, not independent release authenticity.
+                    {os !== 'linux' && ' Native lifecycle verification is pending.'}
+                  </p>
+                  <Tabs defaultValue={os === 'linux' ? 'systemd' : 'install'} className="min-w-0 gap-3">
+                    <TabsList aria-label="Personal Worker operation" className={'grid w-full max-w-lg ' + (os === 'linux' ? 'grid-cols-3' : 'grid-cols-2')}>
+                      {os === 'linux' ? <>
+                        <TabsTrigger value="systemd">Systemd</TabsTrigger>
+                        <TabsTrigger value="manual">Manual</TabsTrigger>
+                      </> : <TabsTrigger value="install">Install</TabsTrigger>}
+                      <TabsTrigger value="update">Update</TabsTrigger>
+                    </TabsList>
+                    {os === 'linux' ? <>
+                      <TabsContent value="systemd" className="space-y-3">
+                        <p className="text-sm font-medium">Systemd (explicit root login, HOME=/root)</p>
+                        <p className="text-xs leading-relaxed text-muted-foreground">The Worker runs with the root OS account's permissions. Use only on your own trusted machine. New machines only. Generate a one-time enrollment token first, then paste it at the hidden terminal prompt.</p>
+                        <CommandCopy command={personalCommand('systemd')} label="Copy personal Linux systemd install" />
+                      </TabsContent>
+                      <TabsContent value="manual" className="space-y-3">
+                        <p className="text-sm font-medium">Manual (current OS user, no boot service)</p>
+                        <p className="text-xs leading-relaxed text-muted-foreground">New machines only. Generate a one-time enrollment token first, then paste it at the hidden terminal prompt.</p>
+                        <CommandCopy command={personalCommand('manual')} label="Copy personal Linux manual install" />
+                      </TabsContent>
+                    </> : (
+                      <TabsContent value="install" className="space-y-3">
+                        <p className="text-xs leading-relaxed text-muted-foreground">
+                          {os === 'macos'
+                            ? 'Use the logged-in user, not sudo. LaunchAgent starts after user login.'
+                            : 'Use non-elevated PowerShell 5.1+ with curl.exe. A limited current-user scheduled task starts after sign-in. Script execution policy remains in force.'}
+                          {' '}New machines only. Generate a one-time enrollment token first, then paste it at the hidden terminal prompt.
+                        </p>
+                        <CommandCopy command={os === 'macos' ? personalCommand('install', 'macos') : windowsPersonalCommand} label={'Copy personal ' + platformName[os] + ' install'} />
+                      </TabsContent>
+                    )}
+                    <TabsContent value="update" className="space-y-3">
+                      <p className="text-sm font-medium">Owner-initiated {platformName[os]} personal update</p>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {os === 'linux'
+                          ? 'For an existing unsigned local Worker with personal-update support. Run on the Worker terminal while the Worker is online.'
+                          : 'Existing Personal installation with update-capable maintenance script only. Native update verification pending.'}
+                        {' '}Stop active work first, review the exact target pins and enter a fresh download grant. Signed installations must use their original signed update path.
+                      </p>
+                      {validPins ? <CommandCopy command={updateCommand(os)} label={'Copy personal ' + platformName[os] + ' update'} />
+                        : <p className="text-xs text-destructive" role="status">Update unavailable: valid release pins are required.</p>}
+                    </TabsContent>
+                  </Tabs>
+                </section>
+              ) : (
+                <p className="rounded-lg border p-3 text-sm text-muted-foreground" role="status">Personal installer unavailable for {platformName[os]}. Existing Workers can connect without reinstalling.</p>
+              )}
+              <details className="group min-w-0 rounded-lg border">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-3 text-sm font-medium sm:px-4">
+                  Connect existing Worker / Signed installer
+                  <ChevronDown className="size-4 shrink-0 text-muted-foreground group-open:rotate-180" />
+                </summary>
+                <div className="min-w-0 border-t p-3 sm:p-4">
+                  <OperatingSystemTabs mcpEndpoint={mcpEndpoint} distributionApproved={distributionApproved} selectedOS={os} />
+                </div>
+              </details>
+            </TabsContent>
+          );
+        })}
+      </Tabs>
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        The Personal installer performs enrollment after installation. Enter the one-time token interactively, never in a command.
+        Existing identity and execution permissions remain unchanged. No fallback to an old GitHub Release is used.
       </p>
     </div>
   );

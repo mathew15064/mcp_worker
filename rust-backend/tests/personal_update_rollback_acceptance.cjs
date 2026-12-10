@@ -111,6 +111,7 @@ async function main() {
     assert.equal(crypto.createHash('sha256').update(download.body).digest('hex'),artifact.sha256);
     assert.equal((await terminalGet(artifactRoute.replace(artifact.sha256,'0'.repeat(64)),enrollment)).status,404);
     const personalPanel=owner.locator('[data-personal-linux-install]');
+    await personalPanel.getByRole('tab',{name:'Update',exact:true}).click();
     await personalPanel.getByText('Owner-initiated Linux personal update',{exact:true}).waitFor();
     await owner.context().grantPermissions(['clipboard-read','clipboard-write'],{origin});
     await personalPanel.getByRole('button',{name:'Copy personal Linux update',exact:true}).click();

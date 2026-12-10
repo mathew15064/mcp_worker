@@ -122,11 +122,13 @@ async function main() {
         return command;
     }
     const systemdCommand=await copyCommand('Copy personal Linux systemd install');
+    await personalPanel.getByRole('tab',{name:'Manual',exact:true}).click();
     const manualCommand=await copyCommand('Copy personal Linux manual install');
     for(const [platform,label,route,markers] of [
         ['macos','Copy personal macOS install','/worker/personal/install-macos.sh',['worker_mcp-darwin-arm64','launchctl bootstrap','--personal-install --no-start']],
         ['windows','Copy personal Windows install','/worker/personal/install-windows.ps1',['worker_mcp-windows-arm64.exe','Register-ScheduledTask','Read-Host']],
     ]) {
+        await owner.getByRole('tab',{name:platform==='macos'?'macOS':'Windows',exact:true}).click();
         const panel=owner.locator('[data-personal-'+platform+'-install]');
         await panel.getByRole('button',{name:label,exact:true}).click();
         const command=await owner.evaluate(()=>navigator.clipboard.readText());
