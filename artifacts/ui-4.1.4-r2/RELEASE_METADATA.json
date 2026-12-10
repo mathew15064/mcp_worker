@@ -1,0 +1,52 @@
+{
+  "release_id": "ui-4.1.4-r2",
+  "status": "OWNER_MANAGED_PUBLICATION_AND_DEPLOYMENT_AUTHORIZED",
+  "publication_authorized": true,
+  "deployment_authorized": true,
+  "source_commit": "09f846e2edb21b2fe7860807426588152ba12fe7",
+  "source_parent": "e0a226609ea2be42799cb2b571293ddb49488e1f",
+  "source_manifest_sha256": "3367e689ec85d149ad0ec0150408413b22bb62322f95d940e747bb804a4e7de9",
+  "package_lock_sha256": "ab95fde372863ee79d2827aec24084401953ad74690c0914b0c4fbf182cea883",
+  "source_diff_sha256": "2cdc5538e420817e9f846d149870fc44963f6dd8e6ec69c7956e36de68d2b31f",
+  "provenance": "Reused exact tested Quick Install build; CSS/JS hashes verified, source mtimes precede build, source manifest captured after build. No signed attestation or rebuild.",
+  "builder_image": "node:22.22.3-bookworm (local image sha256:2d178f2785b96dfbf62a416ca2e40f50e30150b4ff3320d706f0d96e90600eb3)",
+  "gateway": {
+    "version": "4.1.4",
+    "source_commit": "5b775c6a9549243cef6e16cac4a90d57c1ae9b2e",
+    "artifact_commit": "140b405683f66266eba611d8c8aaa659c9509dcb",
+    "binary_sha256": "e452f63e6e74760c17091366892b87092398710ee336189f2d8b2b09ea3a62ce"
+  },
+  "worker": {
+    "version": "3.0.4",
+    "binary_sha256": "1452812a87fce18c50931aa69b08c82f19b513ab4b66992e2043748ab235687f"
+  },
+  "updater": {
+    "version": "0.1.2",
+    "binary_sha256": "868f405197cd2c992bd48a55f80ea875a883bb02d823ebbe4d7978b4dcf1f977"
+  },
+  "payload": {
+    "files": 10,
+    "archive_sha256": "8cde51e362e42498c08769b5fa6cec225ce05198ca29e3c92ba70ec898bee382",
+    "archive_bytes": 287983,
+    "inner_manifest_sha256": "ef25961ab51c57169cec4b6519f3fcd6244cbb0e8e21041d25f9cf302da70289",
+    "css_sha256": "284b30135c39d7c998fb9c3e5cb0bd440f6f0174620ee76fdee96fc07ea40d0c",
+    "js_sha256": "2e3d38fe656335246aaf87e7d02407a37b393e84f0327f90e43c1829aa0031a5"
+  },
+  "checks": {
+    "build": "Quick Install build PASS",
+    "lint": "0 errors / 14 warnings",
+    "browser": "Synthetic Admin/Account 1440/390: seven clipboard commands byte-identical to r1; one visible command, no horizontal overflow, signed gate, invalid pins/origin/platform tests PASS",
+    "browser_log_sha256": "88225df4950d97ffedf8c7a4d7a09afc50be1be58634ac7fb44c757efb3157ab",
+    "gateway_static": "Exact Gateway 4.1.4 in local pinned Debian fixture, 10/10 GET and HEAD, MIME/cache/body, public login, unauthenticated redirects, missing asset 404 and graceful shutdown PASS",
+    "gateway_static_log_sha256": "48002a45b3c582b9d92208fadc8b8502101e1c24e2e9f2ba99c4c35b4a5ad0e1",
+    "runtime_image_id": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e"
+  },
+  "limits": [
+    "Manual owner authenticated browser review after deployment; no real authenticated browser test",
+    "Five updated acceptance scripts syntax checked; native install/update execution not rerun",
+    "14 lint warnings and Vite chunk warning retained",
+    "MIT supplemental upstream notice retained; exact npm source unavailable",
+    "Deployment status at packaging: not yet performed"
+  ],
+  "notices_sha256": "ccc14e5ac7133ff158334b60bf3f801199d0d65dd6e8e1f4be342e749069ab66"
+}
