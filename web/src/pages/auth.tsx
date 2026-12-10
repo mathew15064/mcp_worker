@@ -24,7 +24,7 @@ function AuthLayout({
   return (
     <div className="flex min-h-svh flex-col items-center justify-center bg-background px-4 py-10">
       <Link className="mb-6 inline-flex items-center gap-3" to="/login">
-        <div className="grid size-11 place-items-center rounded-full bg-secondary font-bold">
+        <div className="grid size-11 place-items-center rounded-lg border border-border bg-secondary font-bold">
           MW
         </div>
         <div>
@@ -32,7 +32,7 @@ function AuthLayout({
           <p className="text-xs text-muted-foreground">Centralized MCP Platform</p>
         </div>
       </Link>
-      <Card className="w-full max-w-[430px] border-0 bg-transparent [--card-spacing:--spacing(5)] sm:[--card-spacing:--spacing(6)]">
+      <Card className="w-full max-w-[430px] [--card-spacing:--spacing(5)] sm:[--card-spacing:--spacing(6)]">
         <CardHeader className="space-y-2 pb-1">
           <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
           <CardDescription>{description}</CardDescription>

@@ -16,6 +16,7 @@ import {
   Server,
   ShieldCheck,
   UserCheck,
+  UserPlus,
   Save,
   UserX,
 } from 'lucide-react';
@@ -72,6 +73,7 @@ export function AdminOverview() {
     <div>
       <PageHeading
         title="Overview"
+        description="Monitor the MCP gateway and its connected resources."
         action={
           <>
             <Button variant="outline" disabled={refreshing} onClick={async () => {
@@ -84,11 +86,11 @@ export function AdminOverview() {
           </>
         }
       />
-      <div className="mb-4 flex items-center justify-between gap-2 border-b px-0 py-3">
+      <div className="mb-4 flex items-center justify-between gap-2 rounded-lg border bg-card px-4 py-3">
         <StatusBadge status={state?.storage.state === 'READY' ? 'READY' : 'Check storage'} />
         <span className="text-xs text-muted-foreground">Server v{runtime?.version || '—'}</span>
       </div>
-      <div className="mb-5 grid grid-cols-2 gap-4 border-b pb-4 xl:grid-cols-4">
+      <div className="mb-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
         <MetricCard
           label="Data Store"
           value={state?.storage.state === 'READY' ? 'SQLite' : 'Check'}
@@ -125,6 +127,7 @@ export function AdminOverview() {
       <div className="grid gap-4 lg:grid-cols-2">
         <Section
           title="Runtime Information"
+          description="Identity of the currently deployed MCP service."
         >
           <DetailRow name="Application">
             <span>mcp_worker</span>
@@ -143,6 +146,7 @@ export function AdminOverview() {
         </Section>
         <Section
           title="System configuration"
+          description="Status of the services used by the MCP gateway."
         >
           {[
             {
@@ -196,21 +200,24 @@ export function AdminOverview() {
 }
 
 export function AdminUsers() {
-  const { state } = useApp();
-  const policies = new URLSearchParams(useLocation().search).get('section') === 'policies';
+  const { state, submit, busy } = useApp();
   const users = state?.data.users || [];
   const [filter, setFilter] = useState('');
+  const [registration, setRegistration] = useState(state?.data.registrationEnabled || false);
+  const [personalEnrollment, setPersonalEnrollment] = useState(
+    state?.data.personalEnrollmentEnabled ?? true,
+  );
   const visible = users.filter((u) =>
     [u.username, u.display_name, u.email, u.status]
       .join(' ')
       .toLowerCase()
       .includes(filter.toLowerCase()),
   );
-  if (policies) return <EnrollmentPolicies />;
   return (
     <div>
       <PageHeading
         title="Users"
+        description="Review registrations, approve accounts and revoke access."
         action={
           <FormDialog
             title="Create user"
@@ -239,7 +246,7 @@ export function AdminUsers() {
         }
       />
       <Section
-        title={visible.length + ' users'}
+        title={'Users (' + visible.length + '/' + users.length + ')'}
         action={
           <Input
             className="w-full sm:w-52"
@@ -252,7 +259,7 @@ export function AdminUsers() {
       >
         {visible.length ? (
           <div className="overflow-x-auto">
-            <Table className="mobile-card-table compact-list resource-list">
+            <Table className="mobile-card-table">
               <TableHeader>
                 <TableRow>
                   <TableHead>User</TableHead>
@@ -264,19 +271,19 @@ export function AdminUsers() {
               </TableHeader>
               <TableBody>
                 {visible.map((user: User) => (
-                  <TableRow key={user.id} compactLabel={user.username}>
+                  <TableRow key={user.id}>
                     <TableCell>
-                      <span className="block text-base font-medium">{user.username}</span>
-                      {user.display_name !== user.username && <span className="text-sm text-muted-foreground">{user.display_name}</span>}
+                      <span className="block text-sm font-medium">{user.username}</span>
+                      <span className="text-xs text-muted-foreground">{user.display_name}</span>
                     </TableCell>
-                    <TableCell data-detail data-label="Email" className="text-xs">{user.email || '—'}</TableCell>
-                    <TableCell data-label="Status" data-summary-status>
+                    <TableCell data-label="Email" className="text-xs">{user.email || '—'}</TableCell>
+                    <TableCell data-label="Status">
                       <StatusBadge status={user.status} />
                     </TableCell>
-                    <TableCell data-detail data-label="Last login" className="whitespace-nowrap text-xs">
+                    <TableCell data-label="Last login" className="whitespace-nowrap text-xs">
                       {user.last_login_at ? new Date(user.last_login_at).toLocaleString() : 'Never'}
                     </TableCell>
-                    <TableCell data-row-actions>
+                    <TableCell>
                       <RowActions
                         resource={user.username}
                         actions={[
@@ -367,23 +374,10 @@ export function AdminUsers() {
           />
         )}
       </Section>
-      <Button asChild variant="ghost" className="mt-3"><Link to="/admin/users?section=policies">Enrollment &amp; registration settings <ArrowRight className="size-4" /></Link></Button>
-    </div>
-  );
-}
-
-function EnrollmentPolicies() {
-  const { state, submit, busy } = useApp();
-  const [registration, setRegistration] = useState(state?.data.registrationEnabled || false);
-  const [personalEnrollment, setPersonalEnrollment] = useState(
-    state?.data.personalEnrollmentEnabled ?? true,
-  );
-  return (
-    <div>
-      <PageHeading title="Enrollment & registration" />
-      <div className="space-y-6">
+      <div className="mobile-policy-grid mt-4 grid gap-4 lg:grid-cols-2">
         <Section
           title="Public registration"
+          icon={<UserPlus className="size-4"/>}
           description="New accounts still require administrator approval."
         >
           <div className="mobile-policy-row flex min-h-11 items-center justify-between gap-4">
@@ -408,6 +402,7 @@ function EnrollmentPolicies() {
         </Section>
         <Section
           title="Personal Worker enrollment"
+          icon={<Server className="size-4"/>}
           description="Allow approved accounts to install and enroll their own signed Workers."
         >
           <div className="mobile-policy-row flex min-h-11 items-center justify-between gap-4">
@@ -563,11 +558,27 @@ export function AdminSettings() {
   ];
   return (
     <div>
-      <PageHeading title={tabs.find(tab => tab.id === section)?.name || 'Settings'} />
-      <div className="min-w-0">
+      <PageHeading
+        title="Settings"
+        description="Manage runtime, MCP, database and operational configuration."
+      />
+      <div className="mb-4 flex flex-wrap gap-2 rounded-lg border bg-card p-2" role="tablist" aria-label="Settings sections">
+        {tabs.map((tab) => (
+          <Button
+            asChild
+            key={tab.id}
+            size="sm"
+            role="tab"
+            aria-selected={tab.id === section}
+            variant={section === tab.id ? 'default' : 'ghost'}
+          >
+            <Link to={'/admin/settings/' + tab.id}>{tab.name}</Link>
+          </Button>
+        ))}
+      </div>
       {section === 'database' && (
-        <div className="space-y-5">
-          <Section title="SQLite storage">
+        <div className="grid gap-5 lg:grid-cols-2">
+          <Section title="SQLite storage" description="Current database health and readiness.">
             <DetailRow name="State">
               <StatusBadge status={state?.storage.state} />
             </DetailRow>
@@ -596,13 +607,14 @@ export function AdminSettings() {
       {section === 'mcp' && (
         <Section
           title="MCP service configuration"
+          description="Settings are persisted on the Express backend."
         >
           <ActionForm
             action="/admin/settings/mcp"
             submitLabel="Save MCP settings"
             className="max-w-xl"
           >
-            <label className="flex items-center justify-between gap-3 border-b py-3 text-sm">
+            <label className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm">
               Enable MCP service <Switch checked={mcpEnabled} onCheckedChange={setMcpEnabled} />
             </label>
             <input type="hidden" name="enabled" value={mcpEnabled ? 'true' : 'false'} />
@@ -657,7 +669,7 @@ export function AdminSettings() {
       {section === 'telegram' && <TelegramPanel config={state?.data.telegram} />}
       {section === 'turnstile' && <TurnstileSettings config={state?.data.turnstile} />}
       {section === 'runtime' && (
-        <Section>
+        <Section title="Runtime details" description="Version and build provenance.">
           <DetailRow name="Application">mcp_worker</DetailRow>
           <DetailRow name="Version">{state?.runtime.version}</DetailRow>
           <DetailRow name="Git SHA">
@@ -674,7 +686,6 @@ export function AdminSettings() {
       {!tabs.some((tab) => tab.id === section) && (
         <EmptyState title="Unknown settings section" detail="Select a valid section above." />
       )}
-      </div>
     </div>
   );
 }
@@ -815,7 +826,7 @@ function TurnstileSettings({ config }: { config?: TurnstileConfig }) {
                 Secret Key được mã hóa trên server và không bao giờ trả về trình duyệt.
               </p>
             </div>
-            <label className="flex items-center justify-between gap-3 border-b py-3 text-sm">
+            <label className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm">
               <span>Bật bảo vệ Turnstile cho Login và Register</span>
               <Switch checked={enabled} onCheckedChange={setEnabled} />
             </label>

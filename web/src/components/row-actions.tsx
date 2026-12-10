@@ -1,6 +1,6 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { MoreHorizontal, type LucideIcon } from 'lucide-react';
+import { ChevronDown, MoreHorizontal, type LucideIcon } from 'lucide-react';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { Button } from '@/components/ui/button';
@@ -54,8 +54,8 @@ export function RowActions({
       {mobile ? (
         <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
           <SheetTrigger asChild>
-            <Button size="icon" variant="ghost" aria-label={'Actions for ' + resource} className="min-h-11 min-w-11">
-              <MoreHorizontal className="size-5" />
+            <Button size="sm" variant="outline" aria-label={'Actions for ' + resource} className="min-h-11 w-full">
+              <MoreHorizontal className="size-4" /> Actions
             </Button>
           </SheetTrigger>
           <SheetContent side="bottom" className="mobile-action-sheet" onCloseAutoFocus={event => {
@@ -95,13 +95,15 @@ export function RowActions({
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <Button
-            size="icon"
-            variant="ghost"
+            size="sm"
+            variant="outline"
             aria-label={'Actions for ' + resource}
             aria-haspopup="menu"
-            className="shrink-0"
+            className="justify-between gap-1.5"
           >
-            <MoreHorizontal className="size-5" />
+            <MoreHorizontal className="size-4" />
+            Actions
+            <ChevronDown className="size-3.5 text-muted-foreground" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent

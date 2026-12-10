@@ -2,7 +2,6 @@
 
 import * as React from "react"
 import { cn } from "cn"
-import { ChevronDown } from "lucide-react"
 
 function Table({ className, ...props }: React.ComponentProps<"table">) {
   return (
@@ -52,31 +51,16 @@ function TableFooter({ className, ...props }: React.ComponentProps<"tfoot">) {
   )
 }
 
-function TableRow({ className, compactLabel, children, ...props }: React.ComponentProps<"tr"> & { compactLabel?: string }) {
-  const [expanded, setExpanded] = React.useState(false)
-  const cells = React.Children.toArray(children)
-  const first = cells[0]
-  if (compactLabel && React.isValidElement<React.ComponentProps<"td">>(first)) {
-    cells[0] = React.cloneElement(first, {}, <>
-      <div className="row-summary">{first.props.children}</div>
-      <button type="button" className="row-detail-toggle" title={"Details for " + compactLabel} aria-label={"Details for " + compactLabel}
-        aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-        <ChevronDown className="size-4" />
-      </button>
-    </>)
-  }
+function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
   return (
     <tr
       data-slot="table-row" role="row"
-      data-expanded={compactLabel ? expanded : undefined}
       className={cn(
-        "border-b transition-colors hover:bg-muted/35 data-[state=selected]:bg-muted",
+        "border-b transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50 data-[state=selected]:bg-muted",
         className
       )}
       {...props}
-    >
-      {compactLabel ? cells : children}
-    </tr>
+    />
   )
 }
 

@@ -165,8 +165,8 @@ function CommandCopy({
   label?: string;
 }) {
   return (
-    <div className="min-w-0 overflow-hidden rounded-lg bg-muted">
-      <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-1.5">
+    <div className="min-w-0 overflow-hidden rounded-lg border bg-secondary/30">
+      <div className="flex items-center justify-between gap-2 border-b px-3 py-1.5">
         <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <Terminal className="size-3.5" /> Terminal
         </span>
@@ -185,7 +185,7 @@ function CommandCopy({
           Copy
         </Button>
       </div>
-      <pre className="max-h-64 min-w-0 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] px-3 py-3 font-mono text-sm leading-relaxed">
+      <pre className="max-h-64 min-w-0 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] px-3 py-3 font-mono text-xs leading-relaxed">
         <code>{command}</code>
       </pre>
     </div>
@@ -213,7 +213,9 @@ function OperatingSystemTabs({
     loginOnly ? (
             <div className="min-w-0 space-y-2" data-worker-login-command>
               <p className="text-xs text-muted-foreground">
-                On a trusted machine, paste the token at the hidden prompt. Already enrolled? Check status. Use worker_mcp if that is your executable name.
+                Run on a trusted machine with the Worker installed. The local hostname is the default name.
+                Paste the one-time token at the hidden prompt. If already enrolled, check status instead.
+                If your installed executable is named worker_mcp, use that name instead of mcp_worker.
               </p>
               <CommandCopy command={loginCommand(os, serverUrl)} />
             </div>
@@ -221,7 +223,7 @@ function OperatingSystemTabs({
             <div className="min-w-0 space-y-4">
               <div className="min-w-0 space-y-3 rounded-xl border border-border/70 p-3 sm:p-4" data-worker-connect>
                 <p className="text-sm font-semibold">Connect Worker</p>
-                <p className="text-sm leading-relaxed text-muted-foreground">
+                <p className="text-xs leading-relaxed text-muted-foreground">
                   Already installed? No reinstall or new release is needed. Get a one-time token for a new
                   enrollment and enter it at the hidden prompt. The local hostname is the default Worker name;
                   authentication and the immutable Worker ID remain separate. Already enrolled? Check status instead.
@@ -255,7 +257,7 @@ function OperatingSystemTabs({
                     <Terminal className="size-4 shrink-0 text-muted-foreground" />
                     <p className="text-sm font-semibold">Quick Install — one copy</p>
                   </div>
-                  <p className="text-sm leading-relaxed text-muted-foreground">
+                  <p className="text-xs leading-relaxed text-muted-foreground">
                     {os === 'windows'
                       ? 'Download and execute the reviewed installer in a temporary PowerShell directory, then refresh PATH.'
                       : os === 'linux'
@@ -266,7 +268,7 @@ function OperatingSystemTabs({
                   <CommandCopy command={quickInstallCommand(os, origin)} label="Copy Quick Install" />
                 </section>
                 <details className="min-w-0 rounded-xl border border-border/70" data-worker-advanced>
-                  <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-3 text-sm font-medium">
+                  <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-3 text-sm font-medium sm:px-4">
                     Advanced — download, review and install step by step
                     <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
                   </summary>
@@ -279,7 +281,7 @@ function OperatingSystemTabs({
                           </span>
                           <div className="min-w-0 space-y-1">
                             <p className="text-sm font-semibold">{step.title}</p>
-                            <p className="text-sm leading-relaxed text-muted-foreground">{step.description}</p>
+                            <p className="text-xs leading-relaxed text-muted-foreground">{step.description}</p>
                           </div>
                         </div>
                         <CommandCopy command={step.command} />
@@ -297,7 +299,7 @@ function OperatingSystemTabs({
 
   return (
     <Tabs defaultValue="linux" className="min-w-0">
-      <TabsList variant="line" aria-label="Worker operating system" className="grid w-full max-w-sm grid-cols-3">
+      <TabsList aria-label="Worker operating system" className="grid w-full max-w-sm grid-cols-3">
         <TabsTrigger value="linux">Linux</TabsTrigger>
         <TabsTrigger value="macos">macOS</TabsTrigger>
         <TabsTrigger value="windows">Windows</TabsTrigger>
@@ -356,7 +358,7 @@ export function WorkerInstallGuide({ mcpEndpoint, distributionApproved = false, 
   return (
     <div className="min-w-0 space-y-4" data-worker-install-guide>
       <Tabs defaultValue="linux" className="min-w-0 gap-3">
-        <TabsList variant="line" aria-label="Worker operating system" className="grid w-full max-w-sm grid-cols-3">
+        <TabsList aria-label="Worker operating system" className="grid w-full max-w-sm grid-cols-3">
           {(['linux', 'macos', 'windows'] as const).map(os => (
             <TabsTrigger key={os} value={os}>{platformName[os]}</TabsTrigger>
           ))}
@@ -367,18 +369,18 @@ export function WorkerInstallGuide({ mcpEndpoint, distributionApproved = false, 
           return (
             <TabsContent key={os} value={os} className="min-w-0 space-y-3">
               {available && personalDistribution ? (
-                <section className="min-w-0 space-y-4 py-3" data-personal-install={os}
+                <section className="min-w-0 space-y-4 rounded-lg border p-3 sm:p-4" data-personal-install={os}
                   {...{ ['data-personal-' + os + '-install']: '' }}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold">Personal {platformName[os]} Quick Install</h3>
-                    <span className="text-sm text-muted-foreground">Personal v{personalDistribution.version}</span>
+                    <span className="rounded-md border px-2 py-1 text-xs text-muted-foreground">Personal v{personalDistribution.version}</span>
                   </div>
-                  <p className="text-sm leading-relaxed text-muted-foreground">
-                    Trust this HTTPS server. SHA-256 verifies integrity, not authenticity.
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    Trust this HTTPS server; SHA-256 checks integrity, not independent release authenticity.
                     {os !== 'linux' && ' Native lifecycle verification is pending.'}
                   </p>
                   <Tabs defaultValue={os === 'linux' ? 'systemd' : 'install'} className="min-w-0 gap-3">
-                    <TabsList variant="line" aria-label="Personal Worker operation" className={'grid w-full max-w-lg ' + (os === 'linux' ? 'grid-cols-3' : 'grid-cols-2')}>
+                    <TabsList aria-label="Personal Worker operation" className={'grid w-full max-w-lg ' + (os === 'linux' ? 'grid-cols-3' : 'grid-cols-2')}>
                       {os === 'linux' ? <>
                         <TabsTrigger value="systemd">Systemd</TabsTrigger>
                         <TabsTrigger value="manual">Manual</TabsTrigger>
@@ -388,28 +390,28 @@ export function WorkerInstallGuide({ mcpEndpoint, distributionApproved = false, 
                     {os === 'linux' ? <>
                       <TabsContent value="systemd" className="space-y-3">
                         <p className="text-sm font-medium">Systemd (explicit root login, HOME=/root)</p>
-                        <p className="text-sm leading-relaxed text-muted-foreground">Runs as root. New, trusted machines only.</p>
+                        <p className="text-xs leading-relaxed text-muted-foreground">The Worker runs with the root OS account's permissions. Use only on your own trusted machine. New machines only. Generate a one-time enrollment token first, then paste it at the hidden terminal prompt.</p>
                         <CommandCopy command={personalCommand('systemd')} label="Copy personal Linux systemd install" />
                       </TabsContent>
                       <TabsContent value="manual" className="space-y-3">
                         <p className="text-sm font-medium">Manual (current OS user, no boot service)</p>
-                        <p className="text-sm leading-relaxed text-muted-foreground">New machines only.</p>
+                        <p className="text-xs leading-relaxed text-muted-foreground">New machines only. Generate a one-time enrollment token first, then paste it at the hidden terminal prompt.</p>
                         <CommandCopy command={personalCommand('manual')} label="Copy personal Linux manual install" />
                       </TabsContent>
                     </> : (
                       <TabsContent value="install" className="space-y-3">
-                        <p className="text-sm leading-relaxed text-muted-foreground">
+                        <p className="text-xs leading-relaxed text-muted-foreground">
                           {os === 'macos'
                             ? 'Use the logged-in user, not sudo. LaunchAgent starts after user login.'
                             : 'Use non-elevated PowerShell 5.1+ with curl.exe. A limited current-user scheduled task starts after sign-in. Script execution policy remains in force.'}
-                          {' '}New machines only.
+                          {' '}New machines only. Generate a one-time enrollment token first, then paste it at the hidden terminal prompt.
                         </p>
                         <CommandCopy command={os === 'macos' ? personalCommand('install', 'macos') : windowsPersonalCommand} label={'Copy personal ' + platformName[os] + ' install'} />
                       </TabsContent>
                     )}
                     <TabsContent value="update" className="space-y-3">
                       <p className="text-sm font-medium">Owner-initiated {platformName[os]} personal update</p>
-                      <p className="text-sm leading-relaxed text-muted-foreground">
+                      <p className="text-xs leading-relaxed text-muted-foreground">
                         {os === 'linux'
                           ? 'For an existing unsigned local Worker with personal-update support. Run on the Worker terminal while the Worker is online.'
                           : 'Existing Personal installation with update-capable maintenance script only. Native update verification pending.'}
@@ -423,8 +425,8 @@ export function WorkerInstallGuide({ mcpEndpoint, distributionApproved = false, 
               ) : (
                 <p className="rounded-lg border p-3 text-sm text-muted-foreground" role="status">Personal installer unavailable for {platformName[os]}. Existing Workers can connect without reinstalling.</p>
               )}
-              <details className="group min-w-0 border-t">
-                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-3 text-sm font-medium">
+              <details className="group min-w-0 rounded-lg border">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-3 text-sm font-medium sm:px-4">
                   Connect existing Worker / Signed installer
                   <ChevronDown className="size-4 shrink-0 text-muted-foreground group-open:rotate-180" />
                 </summary>
@@ -436,8 +438,9 @@ export function WorkerInstallGuide({ mcpEndpoint, distributionApproved = false, 
           );
         })}
       </Tabs>
-      <p className="text-sm leading-relaxed text-muted-foreground">
-        Enter the one-time token interactively, never in a command. Existing Workers retain their identity.
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        The Personal installer performs enrollment after installation. Enter the one-time token interactively, never in a command.
+        Existing identity and execution permissions remain unchanged. No fallback to an old GitHub Release is used.
       </p>
     </div>
   );

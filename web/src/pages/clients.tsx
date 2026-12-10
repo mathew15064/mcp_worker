@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Ban, CircleCheck, Copy, History, Plus, RefreshCw, Search, ShieldX, Trash2 } from 'lucide-react';
+import { Ban, CircleCheck, Copy, History, Plus, RefreshCw, Search, ShieldCheck, ShieldX, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useApp } from '@/app-context';
 import { RowActions } from '@/components/row-actions';
@@ -24,6 +24,7 @@ import {
   FormDialog,
   PageHeading,
   SecretDialog,
+  SecurityNote,
   Section,
   StatusBadge,
 } from '@/components/common';
@@ -50,6 +51,11 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
     <div>
       <PageHeading
         title={personal ? 'My OAuth Clients' : 'OAuth Clients'}
+        description={
+          personal
+            ? 'Create and manage OAuth clients owned by your account.'
+            : 'Manage applications authorized to connect to the MCP gateway.'
+        }
         action={
           <FormDialog
             title="New OAuth Client"
@@ -134,7 +140,8 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
         </Section>
       )}
       <Section
-        title={visible.length + ' clients'}
+        title={'Client registry (' + visible.length + '/' + clients.length + ')'}
+        description="Credentials and scopes stay under server-side permission checks."
         action={
           <div className="relative">
             <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -150,10 +157,10 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
       >
         {visible.length ? (
           <div className="overflow-x-auto">
-            <Table className="mobile-card-table compact-list resource-list">
+            <Table className="mobile-card-table md:min-w-[800px] md:table-fixed">
               <TableHeader>
                 <TableRow>
-                  <TableHead>Client</TableHead><TableHead>Client ID</TableHead>
+                  <TableHead className="w-[20%]">Client</TableHead>
                   {!personal && <TableHead className="w-[17%]">Principal</TableHead>}
                   <TableHead className={personal ? 'w-[12%]' : 'w-[9%]'}>Status</TableHead>
                   <TableHead className="w-[15%]">Scopes</TableHead>
@@ -163,14 +170,11 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
               </TableHeader>
               <TableBody>
                 {visible.map((client) => (
-                  <TableRow key={client.id} compactLabel={client.display_name}>
+                  <TableRow key={client.id}>
                     <TableCell className="min-w-0">
-                      <p className="break-words text-base font-medium" title={client.display_name}>{client.display_name}</p>
-                      <p className="text-sm text-muted-foreground">{client.allowed_scopes.map(scope => scope.replace('mcp_worker.', '')).join(' · ')}</p>
-                    </TableCell>
-                    <TableCell data-detail data-label="Client ID">
+                      <p className="truncate font-medium" title={client.display_name}>{client.display_name}</p>
                       <button
-                        className="mt-1 flex max-w-full items-center gap-1 overflow-hidden text-left font-mono text-xs text-muted-foreground hover:text-foreground"
+                        className="mt-1 flex max-w-full items-center gap-1 overflow-hidden text-left font-mono text-[11px] text-muted-foreground hover:text-foreground"
                         onClick={() => {
                           void navigator.clipboard
                             .writeText(client.client_id)
@@ -182,7 +186,7 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
                       </button>
                     </TableCell>
                     {!personal && (
-                      <TableCell data-detail data-label="Principal" className="min-w-0">
+                      <TableCell data-label="Principal" className="min-w-0">
                         <button
                           type="button"
                           className="flex w-full min-w-0 items-center gap-1.5 text-left font-mono text-[11px] text-muted-foreground hover:text-foreground"
@@ -199,10 +203,10 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
                         </button>
                       </TableCell>
                     )}
-                    <TableCell data-label="Status" data-summary-status>
+                    <TableCell data-label="Status">
                       <StatusBadge status={client.status} />
                     </TableCell>
-                    <TableCell data-detail data-label="Scopes">
+                    <TableCell data-label="Scopes">
                       <div className="flex max-w-52 flex-wrap gap-1">
                         {client.allowed_scopes.map((scope) => (
                           <Badge key={scope} variant="outline" className="font-mono text-[10px]">
@@ -211,12 +215,12 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
                         ))}
                       </div>
                     </TableCell>
-                    <TableCell data-detail data-label="Last authorized" className="whitespace-normal text-xs text-muted-foreground">
+                    <TableCell data-label="Last authorized" className="whitespace-normal text-xs text-muted-foreground">
                       {client.last_authorized_at
                         ? new Date(client.last_authorized_at).toLocaleString()
                         : 'Never'}
                     </TableCell>
-                    <TableCell data-row-actions>
+                    <TableCell>
                       <RowActions
                         resource={client.display_name}
                         actions={[
@@ -284,6 +288,15 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
           />
         )}
       </Section>
+      <div className="mt-5">
+        <SecurityNote>
+          <span className="inline-flex items-center gap-2">
+            <ShieldCheck className="size-4" />
+            Only approved scopes are granted. Secrets are never displayed again after creation or
+            rotation.
+          </span>
+        </SecurityNote>
+      </div>
       <SecretDialog secret={state?.secret} mcpUrl={state?.endpoint || ''} />
     </div>
   );
