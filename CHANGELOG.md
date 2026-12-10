@@ -1,5 +1,14 @@
 # Changelog
 
+## Worker v3.0.3 — 2026-12-10 (CWD hotfix)
+
+- Fix Rust Worker 3.0.2 rejecting the gateway's nullable `cwd` in workspace
+  execution and managed process starts. Missing, null and empty CWD use the
+  existing configured default; explicit paths retain anchored validation.
+- Add worker regression tests and gateway qualification for omitted CWD in
+  `workspace_exec`, `check_run`, `process_start` and `code_mode`.
+- Development candidate only; no production release or deployment claimed.
+
 ## v4.1.0-rc.1 — 2026-12-07 (Personal Self-hosted RC)
 
 - Source tag resolves to commit `d1d1f12b64e4be6e57cb94a1becba8894072f86a`.
