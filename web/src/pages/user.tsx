@@ -43,7 +43,7 @@ export function UserHome() {
           </Button>
         }
       />
-      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 md:gap-4">
+      <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
         <MetricCard
           label="Account"
           value="Active"
@@ -113,7 +113,7 @@ export function ConnectChatGPT() {
         title="Connect ChatGPT"
         description="Connect to this MCP gateway using OAuth."
       />
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(260px,1fr)]">
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(260px,1fr)]">
         <Section
           title="MCP connection URL"
           description="Canonical resource address for your ChatGPT connector."
@@ -140,7 +140,7 @@ export function ConnectChatGPT() {
           <div className="space-y-4">
             {steps.map((step, index) => (
               <div className="flex gap-3" key={step.title}>
-                <div className="grid size-7 shrink-0 place-items-center rounded-full border border-border bg-secondary text-xs font-semibold">
+                <div className="grid size-7 shrink-0 place-items-center rounded-md border border-border bg-secondary text-xs font-semibold">
                   {index + 1}
                 </div>
                 <div>
@@ -177,7 +177,7 @@ export function MyTools() {
       <div className="mb-5 grid gap-4 sm:grid-cols-2">
         <Section title="Read tools" description="Discovery and information under read scope.">
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="size-5 text-emerald-500" />
+            <CheckCircle2 className="size-5 text-success" />
             <span className="text-sm font-medium">runtime_info available</span>
           </div>
         </Section>
@@ -230,7 +230,7 @@ export function MyAccount() {
   return (
     <div>
       <PageHeading title="Account" description="Manage your personal profile and security." />
-      <div className="grid gap-5 lg:grid-cols-2">
+      <div className="grid gap-4 lg:grid-cols-2">
         <Section title="My profile" description="Your approved account identity.">
           <ActionForm action="/account/profile" submitLabel="Save profile">
             <input type="hidden" name="return_to" value="/account/profile" />

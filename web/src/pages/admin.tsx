@@ -11,6 +11,7 @@ import {
   EyeOff,
   KeyRound,
   Plus,
+  RefreshCw,
   RotateCcw,
   Server,
   ShieldCheck,
@@ -75,21 +76,21 @@ export function AdminOverview() {
         description="Monitor the MCP gateway and its connected resources."
         action={
           <>
-            <Button className="md:hidden" variant="outline" disabled={refreshing} onClick={async () => {
+            <Button variant="outline" disabled={refreshing} onClick={async () => {
               setRefreshing(true);
               try { await refresh(true); } finally { setRefreshing(false); }
-            }}>{refreshing ? 'Refreshing…' : 'Refresh overview'}</Button>
-            <Button asChild variant="outline" className="hidden md:inline-flex">
+            }}><RefreshCw className="size-4" />{refreshing ? 'Refreshing…' : 'Refresh overview'}</Button>
+            <Button asChild variant="ghost">
               <Link to="/admin/onboarding">Getting Started<ArrowRight className="size-4" /></Link>
             </Button>
           </>
         }
       />
-      <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border bg-card p-3 md:hidden">
+      <div className="mb-4 flex items-center justify-between gap-2 rounded-lg border bg-card px-4 py-3">
         <StatusBadge status={state?.storage.state === 'READY' ? 'READY' : 'Check storage'} />
         <span className="text-xs text-muted-foreground">Server v{runtime?.version || '—'}</span>
       </div>
-      <div className="mb-4 grid grid-cols-2 gap-2 md:gap-4 xl:grid-cols-4">
+      <div className="mb-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
         <MetricCard
           label="Data Store"
           value={state?.storage.state === 'READY' ? 'SQLite' : 'Check'}
@@ -109,13 +110,13 @@ export function AdminOverview() {
           icon={<KeyRound className="size-4" />}
         />
         <MetricCard
-          label="Workers"
-          value={workers.length}
-          note={online + ' connected'}
+          label="Connected Workers"
+          value={online + ' / ' + workers.length}
+          note={(workers.length - online) + ' not connected'}
           icon={<Server className="size-4" />}
         />
       </div>
-      <Section className="mb-4 md:hidden" title="Workers" action={<Button asChild variant="outline"><Link to="/admin/workers">View all</Link></Button>}>
+      <Section className="mb-4" title="Worker status" action={<Button asChild variant="outline"><Link to="/admin/workers">View all</Link></Button>}>
         {workers.length ? [...workers].sort((a, b) => Number(a.connected) - Number(b.connected)).slice(0, 4).map(worker => (
           <Link key={worker.id} to="/admin/workers" className="flex min-h-11 items-center justify-between gap-2 border-b py-2 last:border-0">
             <span className="min-w-0 break-words font-medium">{worker.name}</span>
@@ -123,7 +124,7 @@ export function AdminOverview() {
           </Link>
         )) : <p className="text-sm text-muted-foreground">No Workers enrolled</p>}
       </Section>
-      <div className="grid gap-5 lg:grid-cols-2">
+      <div className="grid gap-4 lg:grid-cols-2">
         <Section
           title="Runtime Information"
           description="Identity of the currently deployed MCP service."
@@ -244,62 +245,8 @@ export function AdminUsers() {
           </FormDialog>
         }
       />
-      <div className="mobile-policy-grid mb-5 grid gap-5 lg:grid-cols-2 xl:grid-cols-3">
-        <Section
-          title="Public registration"
-          icon={<UserPlus className="size-4"/>}
-          description="New accounts still require administrator approval."
-        >
-          <div className="mobile-policy-row flex min-h-10 items-center justify-between gap-5">
-            <div className="min-w-0"><span className="mobile-policy-label text-sm">Allow account requests</span>
-              <span className="mobile-policy-state block md:hidden" data-enabled={registration}>{registration ? 'Enabled' : 'Disabled'}</span></div>
-            <Switch
-              aria-label="Allow account requests"
-              checked={registration}
-              onCheckedChange={setRegistration}
-            />
-          </div>
-          <Button
-            className="mobile-policy-save mt-5"
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() => void submit('/admin/registration', { enabled: registration })}
-          >
-            <Save className="size-4 md:hidden" />
-            Save registration policy
-          </Button>
-        </Section>
-        <Section
-          title="Personal Worker enrollment"
-          icon={<Server className="size-4"/>}
-          description="Allow approved accounts to install and enroll their own signed Workers."
-        >
-          <div className="mobile-policy-row flex min-h-10 items-center justify-between gap-5">
-            <div className="min-w-0"><span className="mobile-policy-label text-sm">Allow personal enrollment</span>
-              <span className="mobile-policy-state block md:hidden" data-enabled={personalEnrollment}>{personalEnrollment ? 'Enabled' : 'Disabled'}</span></div>
-            <Switch
-              aria-label="Allow personal enrollment"
-              checked={personalEnrollment}
-              onCheckedChange={setPersonalEnrollment}
-            />
-          </div>
-          <Button
-            className="mobile-policy-save mt-5"
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() =>
-              void submit('/admin/personal-enrollment', { enabled: personalEnrollment })
-            }
-          >
-            <Save className="size-4 md:hidden" />
-            Save personal enrollment policy
-          </Button>
-        </Section>
-      </div>
       <Section
-        title={'All users (' + users.length + ')'}
+        title={'Users (' + visible.length + '/' + users.length + ')'}
         action={
           <Input
             className="w-full sm:w-52"
@@ -427,6 +374,60 @@ export function AdminUsers() {
           />
         )}
       </Section>
+      <div className="mobile-policy-grid mt-4 grid gap-4 lg:grid-cols-2">
+        <Section
+          title="Public registration"
+          icon={<UserPlus className="size-4"/>}
+          description="New accounts still require administrator approval."
+        >
+          <div className="mobile-policy-row flex min-h-11 items-center justify-between gap-4">
+            <div className="min-w-0"><span className="mobile-policy-label text-sm">Allow account requests</span>
+              <span className="mobile-policy-state block text-xs text-muted-foreground" data-enabled={registration}>{registration ? 'Enabled' : 'Disabled'}</span></div>
+            <Switch
+              aria-label="Allow account requests"
+              checked={registration}
+              onCheckedChange={setRegistration}
+            />
+          </div>
+          <Button
+            className="mobile-policy-save mt-3"
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onClick={() => void submit('/admin/registration', { enabled: registration })}
+          >
+            <Save className="size-4 md:hidden" />
+            Save registration policy
+          </Button>
+        </Section>
+        <Section
+          title="Personal Worker enrollment"
+          icon={<Server className="size-4"/>}
+          description="Allow approved accounts to install and enroll their own signed Workers."
+        >
+          <div className="mobile-policy-row flex min-h-11 items-center justify-between gap-4">
+            <div className="min-w-0"><span className="mobile-policy-label text-sm">Allow personal enrollment</span>
+              <span className="mobile-policy-state block text-xs text-muted-foreground" data-enabled={personalEnrollment}>{personalEnrollment ? 'Enabled' : 'Disabled'}</span></div>
+            <Switch
+              aria-label="Allow personal enrollment"
+              checked={personalEnrollment}
+              onCheckedChange={setPersonalEnrollment}
+            />
+          </div>
+          <Button
+            className="mobile-policy-save mt-3"
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onClick={() =>
+              void submit('/admin/personal-enrollment', { enabled: personalEnrollment })
+            }
+          >
+            <Save className="size-4 md:hidden" />
+            Save personal enrollment policy
+          </Button>
+        </Section>
+      </div>
     </div>
   );
 }
@@ -561,7 +562,7 @@ export function AdminSettings() {
         title="Settings"
         description="Manage runtime, MCP, database and operational configuration."
       />
-      <div className="mb-4 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap" role="tablist" aria-label="Settings sections">
+      <div className="mb-4 flex flex-wrap gap-2 rounded-lg border bg-card p-2" role="tablist" aria-label="Settings sections">
         {tabs.map((tab) => (
           <Button
             asChild
@@ -569,7 +570,7 @@ export function AdminSettings() {
             size="sm"
             role="tab"
             aria-selected={tab.id === section}
-            variant={section === tab.id ? 'secondary' : 'outline'}
+            variant={section === tab.id ? 'default' : 'ghost'}
           >
             <Link to={'/admin/settings/' + tab.id}>{tab.name}</Link>
           </Button>

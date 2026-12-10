@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Link, NavLink, useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useTheme } from 'next-themes';
 import {
   Activity,
@@ -102,6 +102,11 @@ const userGroups: NavGroup[] = [
   },
 ];
 
+function isNavActive(item: NavItem, pathname: string) {
+  return pathname === item.href ||
+    (item.href.startsWith('/admin/settings/') && pathname.startsWith('/admin/settings/'));
+}
+
 function AppNavigation({ role }: { role: Exclude<Role, null> }) {
   const { setOpenMobile } = useSidebar();
   const currentPath = useLocation().pathname;
@@ -139,19 +144,19 @@ function AppNavigation({ role }: { role: Exclude<Role, null> }) {
                     <SidebarMenuButton
                       asChild
                       tooltip={item.label}
-                      isActive={currentPath === item.href}
-                      className="min-h-11 md:min-h-0 h-9 rounded-lg px-3 hover:bg-sidebar-accent/60 data-[active=true]:border-s-2 data-[active=true]:border-sidebar-ring data-[active=true]:bg-sidebar-accent data-[active=true]:font-semibold data-[active=true]:hover:bg-sidebar-accent"
+                      isActive={isNavActive(item, currentPath)}
+                      className="min-h-11 md:min-h-0 h-9 rounded-md px-3 hover:bg-sidebar-accent/60 data-[active=true]:bg-sidebar-accent data-[active=true]:font-semibold data-[active=true]:hover:bg-sidebar-accent"
                     >
-                      <NavLink
+                      <Link
                         to={item.href}
-                        end={item.href === '/admin' || item.href === '/account'}
+                        aria-current={isNavActive(item, currentPath) ? 'page' : undefined}
                         onClick={() => setOpenMobile(false)}
                         className="flex items-center gap-2 rounded-lg"
                         aria-label={item.label}
                       >
                         <item.icon className="size-4" />
                         <span>{item.label}</span>
-                      </NavLink>
+                      </Link>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 ))}
@@ -162,7 +167,7 @@ function AppNavigation({ role }: { role: Exclude<Role, null> }) {
       </SidebarContent>
       <SidebarFooter className="space-y-2 p-3">
         <div className="flex items-center gap-2 rounded-lg border border-sidebar-border/80 bg-sidebar-accent/30 p-2 group-data-[collapsible=icon]:hidden">
-          <span className="size-2 rounded-full bg-emerald-500" />
+          <span aria-hidden="true" className={state?.storage.state === 'READY' ? 'size-2 rounded-full bg-success' : 'size-2 rounded-full bg-warning'} />
           <span className="min-w-0 flex-1 truncate text-xs text-sidebar-foreground">
             MCP Service
           </span>
@@ -202,8 +207,7 @@ function MobileNavigation({ role }: { role: Exclude<Role, null> }) {
     ? [adminGroups[0].items[0], adminGroups[1].items[1], adminGroups[0].items[1], adminGroups[0].items[2]]
     : [userGroups[0].items[0], userGroups[2].items[1], userGroups[0].items[2], userGroups[0].items[3]];
   const secondary = groups.flatMap(group => group.items).filter(item => !primary.some(p => p.href === item.href));
-  const active = (item: NavItem) => pathname === item.href ||
-    (item.href.startsWith('/admin/settings/') && pathname.startsWith('/admin/settings/'));
+  const active = (item: NavItem) => isNavActive(item, pathname);
   return (
     <nav aria-label="Mobile navigation" className="mobile-bottom-nav md:hidden">
       {primary.map(item => (
@@ -241,7 +245,7 @@ function BreadcrumbTitle() {
   const groups = state?.role === 'admin' ? adminGroups : userGroups;
   const active = groups
     .flatMap((group) => group.items)
-    .find((item) => item.href === location.pathname);
+    .find((item) => isNavActive(item, location.pathname));
   const section = location.pathname.startsWith('/admin/settings/')
     ? 'Settings'
     : active?.label || 'Workspace';
@@ -268,9 +272,9 @@ export function AppShell({ role, children }: { role: Exclude<Role, null>; childr
     <SidebarProvider defaultOpen>
       <AppNavigation role={role} />
       <SidebarInset className="min-w-0 bg-background">
-        <header className="mobile-header sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-border/70 bg-background/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/80 md:px-7">
-          <SidebarTrigger aria-label="Toggle sidebar" />
-          <Separator orientation="vertical" className="h-5" />
+        <header className="mobile-header sticky top-0 z-20 flex h-14 items-center gap-3 border-b bg-background px-4 md:px-6">
+          <SidebarTrigger aria-label="Toggle sidebar" className="hidden md:inline-flex" />
+          <Separator orientation="vertical" className="hidden h-5 md:block" />
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <span className="hidden text-sm text-muted-foreground sm:inline">mcp_worker</span>
             <span className="hidden text-muted-foreground sm:inline">/</span>
@@ -280,8 +284,8 @@ export function AppShell({ role, children }: { role: Exclude<Role, null>; childr
             <span
               className={
                 state?.storage.state === 'READY'
-                  ? 'size-1.5 rounded-full bg-emerald-400'
-                  : 'size-1.5 rounded-full bg-amber-400'
+                  ? 'size-1.5 rounded-full bg-success'
+                  : 'size-1.5 rounded-full bg-warning'
               }
             />
             {state?.storage.state === 'READY' ? 'Healthy' : 'Check storage'}
@@ -338,9 +342,9 @@ export function AppShell({ role, children }: { role: Exclude<Role, null>; childr
             </DropdownMenuContent>
           </DropdownMenu>
         </header>
-        <div className="mobile-main mx-auto w-full max-w-[1500px] flex-1 px-3 py-4 md:px-8 md:py-8">
+        <main className="mobile-main mx-auto w-full min-w-0 max-w-[1500px] flex-1 px-4 py-5 md:px-6 md:py-6">
           {children}
-        </div>
+        </main>
         <footer className="hidden md:flex flex-wrap items-center justify-between gap-2 border-t border-border/50 px-5 py-3 text-[11px] text-muted-foreground md:px-8">
           <span>mcp_worker · Centralized MCP Platform</span>
           <span className="inline-flex items-center gap-1">

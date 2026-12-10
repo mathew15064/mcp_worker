@@ -125,7 +125,7 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
         <Section
           title="Identity isolation"
           description="Clients are always bound to your account."
-          className="mb-5"
+          className="mb-4"
         >
           <div className="grid gap-4 text-sm sm:grid-cols-2">
             <div>
@@ -140,11 +140,11 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
         </Section>
       )}
       <Section
-        title={'Client registry (' + clients.length + ')'}
+        title={'Client registry (' + visible.length + '/' + clients.length + ')'}
         description="Credentials and scopes stay under server-side permission checks."
         action={
           <div className="relative">
-            <Search className="absolute start-3 top-2.5 size-4 text-muted-foreground" />
+            <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               aria-label="Search clients"
               placeholder="Search clients..."
@@ -157,7 +157,7 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
       >
         {visible.length ? (
           <div className="overflow-x-auto">
-            <Table className="mobile-card-table md:min-w-[1060px] md:table-fixed">
+            <Table className="mobile-card-table md:min-w-[800px] md:table-fixed">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-[20%]">Client</TableHead>
@@ -165,7 +165,7 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
                   <TableHead className={personal ? 'w-[12%]' : 'w-[9%]'}>Status</TableHead>
                   <TableHead className="w-[15%]">Scopes</TableHead>
                   <TableHead className="w-[14%]">Last authorized</TableHead>
-                  <TableHead className="w-32 text-end">Actions</TableHead>
+                  <TableHead className="w-28 text-end">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -215,7 +215,7 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
                         ))}
                       </div>
                     </TableCell>
-                    <TableCell data-label="Last authorized" className="whitespace-nowrap text-xs text-muted-foreground">
+                    <TableCell data-label="Last authorized" className="whitespace-normal text-xs text-muted-foreground">
                       {client.last_authorized_at
                         ? new Date(client.last_authorized_at).toLocaleString()
                         : 'Never'}

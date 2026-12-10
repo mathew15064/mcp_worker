@@ -99,7 +99,7 @@ export function RowActions({
             variant="outline"
             aria-label={'Actions for ' + resource}
             aria-haspopup="menu"
-            className="min-w-28 justify-between gap-2"
+            className="justify-between gap-1.5"
           >
             <MoreHorizontal className="size-4" />
             Actions

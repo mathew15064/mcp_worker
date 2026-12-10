@@ -87,13 +87,13 @@ export function ActivityPage({ personal = false }: { personal?: boolean }) {
         }
       />
       {!personal && (
-        <Section className="mb-5" title="Filters">
-          <form onSubmit={search} className="space-y-5">
-            <div className="grid gap-x-5 gap-y-5 sm:grid-cols-2 xl:grid-cols-[minmax(250px,2fr)_repeat(3,minmax(140px,1fr))]">
-              <div className="min-w-0 space-y-2">
+        <Section className="mb-4" title="Filters">
+          <form onSubmit={search} className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(180px,2fr)_repeat(3,minmax(120px,1fr))]">
+              <div className="min-w-0 space-y-1.5">
                 <Label htmlFor="audit-search">Search</Label>
                 <div className="relative">
-                  <Search className="absolute start-3 top-2.5 size-4 text-muted-foreground" />
+                  <Search className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     id="audit-search"
                     className="ps-9"
@@ -104,10 +104,10 @@ export function ActivityPage({ personal = false }: { personal?: boolean }) {
                   />
                 </div>
               </div>
-              <div className="min-w-0 space-y-2">
-                <Label>Client</Label>
+              <div className="min-w-0 space-y-1.5">
+                <Label htmlFor="audit-client">Client</Label>
                 <Select value={client} onValueChange={setClient}>
-                  <SelectTrigger className="w-full">
+                  <SelectTrigger id="audit-client" className="w-full">
                     <SelectValue placeholder="All clients" />
                   </SelectTrigger>
                   <SelectContent>
@@ -120,10 +120,10 @@ export function ActivityPage({ personal = false }: { personal?: boolean }) {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="min-w-0 space-y-2">
-                <Label>Tool</Label>
+              <div className="min-w-0 space-y-1.5">
+                <Label htmlFor="audit-tool">Tool</Label>
                 <Select value={tool} onValueChange={setTool}>
-                  <SelectTrigger className="w-full">
+                  <SelectTrigger id="audit-tool" className="w-full">
                     <SelectValue placeholder="All tools" />
                   </SelectTrigger>
                   <SelectContent>
@@ -136,10 +136,10 @@ export function ActivityPage({ personal = false }: { personal?: boolean }) {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="min-w-0 space-y-2">
-                <Label>Result</Label>
+              <div className="min-w-0 space-y-1.5">
+                <Label htmlFor="audit-result">Result</Label>
                 <Select value={result} onValueChange={setResult}>
-                  <SelectTrigger className="w-full">
+                  <SelectTrigger id="audit-result" className="w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -153,8 +153,8 @@ export function ActivityPage({ personal = false }: { personal?: boolean }) {
                 </Select>
               </div>
             </div>
-            <div className="flex justify-end border-t border-border/60 pt-4">
-              <Button type="submit" className="min-w-24">Apply</Button>
+            <div className="flex justify-end">
+              <Button type="submit" className="min-w-24">Apply filters</Button>
             </div>
           </form>
         </Section>
@@ -178,7 +178,7 @@ export function ActivityPage({ personal = false }: { personal?: boolean }) {
                   <TableHead>Tool</TableHead>
                   <TableHead>Result</TableHead>
                   <TableHead>HTTP</TableHead>
-                  {!personal && <TableHead>Details</TableHead>}
+                  {!personal && <TableHead className="text-end">Details</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -206,7 +206,7 @@ export function ActivityPage({ personal = false }: { personal?: boolean }) {
                     </TableCell>
                     <TableCell data-label="HTTP" className="tabular-nums text-xs">{log.http_status ?? '—'}</TableCell>
                     {!personal && (
-                      <TableCell>
+                      <TableCell className="text-end">
                         <Button
                           variant="outline"
                           size="sm"
@@ -229,7 +229,7 @@ export function ActivityPage({ personal = false }: { personal?: boolean }) {
           />
         )}
         {!personal && maxPage > 1 && (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t pt-3">
             <p className="text-xs text-muted-foreground">
               Page {page} of {maxPage}
             </p>

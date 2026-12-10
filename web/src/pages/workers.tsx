@@ -25,6 +25,7 @@ import {
   EnrollmentDialog,
   Field,
   FormDialog,
+  MetricCard,
   PageHeading,
   SecurityNote,
   Section,
@@ -241,29 +242,22 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
           </Button>
         }
       />
-      <Tabs value={activeTab} onValueChange={selectTab} className="min-w-0 gap-5">
-        <TabsList aria-label="Worker sections" className="grid h-12 w-full max-w-md grid-cols-2 gap-1 rounded-xl border border-border/80 bg-muted/80 p-1 shadow-sm">
-          <TabsTrigger value="workers" className="h-full min-w-0 rounded-lg px-3 text-xs font-semibold data-active:border-border/70 data-active:bg-background data-active:shadow-sm sm:text-sm">
+      <Tabs value={activeTab} onValueChange={selectTab} className="min-w-0 gap-4">
+        <TabsList aria-label="Worker sections" className="grid h-auto w-full max-w-md grid-cols-2 gap-1 p-1">
+          <TabsTrigger value="workers" className="min-h-9 min-w-0 px-3 text-xs sm:text-sm">
             <Server className="size-4" />
             Workers
           </TabsTrigger>
-          <TabsTrigger value="install" className="h-full min-w-0 rounded-lg px-3 text-xs font-semibold data-active:border-border/70 data-active:bg-background data-active:shadow-sm sm:text-sm">
+          <TabsTrigger value="install" className="min-h-9 min-w-0 px-3 text-xs sm:text-sm">
             <Plus className="size-4" />
             Install Worker
           </TabsTrigger>
         </TabsList>
-        <TabsContent value="workers" className="min-w-0 space-y-5">
-          <div className="grid grid-cols-3 gap-2 md:hidden">
-            {[['Total', workers.length], ['Online', online], ['Offline', offline]].map(([label, count]) => (
-              <div key={label} className="min-w-0 rounded-xl border bg-card p-3 text-center">
-                <p className="text-xs text-muted-foreground">{label}</p>
-                <p className="text-xl font-semibold tabular-nums">{count}</p>
-              </div>
-            ))}
-          </div>
-          <div className="hidden gap-4 md:grid md:grid-cols-2">
-            <Section title="Enrolled Workers"><p className="text-2xl font-semibold">{workers.length}</p><p className="mt-1 text-xs text-muted-foreground">Total known execution agents</p></Section>
-            <Section title="Connected"><p className="text-2xl font-semibold">{online}</p><p className="mt-1 text-xs text-muted-foreground">Authenticated outbound WSS</p></Section>
+        <TabsContent value="workers" className="min-w-0 space-y-4">
+          <div className="grid grid-cols-3 gap-2 sm:gap-3">
+            <MetricCard label="Total" value={workers.length} />
+            <MetricCard label="Connected" value={online} />
+            <MetricCard label="Not connected" value={offline} />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <span role="status">{presenceError ? 'Status refresh failed — showing last known state' : lastRefresh ? 'Updated ' + lastRefresh.toLocaleTimeString() : 'Live status · refreshes every 15s while visible'}</span>
@@ -276,9 +270,9 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
               !personal ? <EnrollmentTokenForm action="/admin/workers/enrollment" /> : null
             }
           >
-            <div className="mb-3 flex flex-col gap-2 sm:flex-row">
-              <Input aria-label="Search workers" placeholder="Search by hostname…" value={filter} onChange={event => setFilter(event.target.value)} />
-              <select aria-label="Filter worker status" className="min-h-11 rounded-lg border bg-background px-3 text-sm sm:min-h-8"
+            <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+              <Input className="sm:max-w-xs" aria-label="Search workers" placeholder="Search by hostname…" value={filter} onChange={event => setFilter(event.target.value)} />
+              <select aria-label="Filter worker status" className="h-11 rounded-lg border bg-background px-3 text-sm sm:h-9"
                 value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
                 <option value="all">All statuses</option><option value="online">Online</option><option value="offline">Offline</option><option value="disabled">Disabled</option>
               </select>
@@ -343,7 +337,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                               {worker.runtime_report.uptime_seconds != null && (
                                 <p className="text-[11px] text-muted-foreground">Uptime {Math.floor(worker.runtime_report.uptime_seconds / 60)} min</p>
                               )}
-                              <p className="text-[11px] text-muted-foreground">Reported by Worker</p>
+                              <p className="sr-only">Reported by Worker</p>
                             </div>
                           ) : <span className="text-xs text-muted-foreground">{worker.connected ? 'Awaiting runtime report' : 'Unknown (offline)'}</span>}
                         </TableCell>
@@ -449,7 +443,7 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
             )}
           </Section>
         </TabsContent>
-        <TabsContent value="install" className="min-w-0 space-y-5">
+        <TabsContent value="install" className="min-w-0 space-y-4">
           {!releaseApproved && (
             <Alert>
               <ShieldCheck className="size-4" />

@@ -59,9 +59,9 @@ export function PageHeading({
     document.title = title + ' · MCP Worker';
   }, [title]);
   return (
-    <div className="mobile-page-heading mb-4 md:mb-7 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-      <div className="space-y-1">
-        <h1 className="text-xl md:text-[1.7rem] font-semibold tracking-tight">{title}</h1>
+    <div className="mobile-page-heading mb-5 md:mb-6 flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div className="min-w-0 space-y-1">
+        <h1 className="text-2xl md:text-[1.75rem] font-semibold leading-tight tracking-tight">{title}</h1>
         {description && <p className="text-sm text-muted-foreground">{description}</p>}
       </div>
       {action && <div className="mobile-page-heading-action flex flex-wrap items-center gap-2">{action}</div>}
@@ -85,13 +85,13 @@ export function Section({
   className?: string;
 }) {
   return (
-    <Card className={cn('mobile-section gap-3 md:gap-5 border-border/90 shadow-none [--card-spacing:--spacing(3)] md:[--card-spacing:--spacing(6)]', className)}>
+    <Card className={cn('mobile-section min-w-0 gap-4 shadow-none [--card-spacing:--spacing(4)] md:[--card-spacing:--spacing(5)]', className)}>
       {(title || description || action) && (
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex min-w-0 items-start gap-3">
-            {icon && <span className="mobile-policy-icon hidden md:hidden" aria-hidden="true">{icon}</span>}
+            {icon && <span className="mobile-policy-icon inline-grid size-8 shrink-0 place-items-center rounded-md bg-accent text-accent-foreground" aria-hidden="true">{icon}</span>}
             <div className="min-w-0 space-y-1">
-              {title && <h2 className="text-[0.95rem] font-semibold">{title}</h2>}
+              {title && <h2 className="text-base font-semibold tracking-tight">{title}</h2>}
               {description && <CardDescription>{description}</CardDescription>}
             </div>
           </div>
@@ -115,13 +115,13 @@ export function MetricCard({
   icon?: ReactNode;
 }) {
   return (
-    <Card className="gap-1 md:gap-2 border-border/90 py-3 md:py-5 shadow-none [--card-spacing:--spacing(3)] md:[--card-spacing:--spacing(4)]">
+    <Card className="min-w-0 gap-2 py-3 md:py-4 shadow-none [--card-spacing:--spacing(3)] md:[--card-spacing:--spacing(4)]">
       <CardHeader className="flex items-center justify-between gap-3 py-0">
-        <CardDescription className="text-xs font-medium">{label}</CardDescription>
+        <CardDescription className="text-xs font-medium leading-snug">{label}</CardDescription>
         <div className="text-muted-foreground">{icon}</div>
       </CardHeader>
       <CardContent className="space-y-1 pt-1">
-        <div className="text-xl md:text-2xl font-semibold tabular-nums tracking-tight">{value}</div>
+        <div className="text-xl md:text-2xl font-semibold tabular-nums tracking-tight break-words">{value}</div>
         {note && <p className="text-xs text-muted-foreground">{note}</p>}
       </CardContent>
     </Card>
@@ -130,28 +130,24 @@ export function MetricCard({
 
 export function StatusBadge({ status }: { status: string | boolean | undefined | null }) {
   const value = String(status ?? 'unknown');
-  const positive =
-    status === true ||
-    [
-      'active',
-      'online',
-      'healthy',
-      'READY',
-      'SUCCESS',
-      'enabled',
-      'Connected',
-      'Isolated',
-      'Personal',
-    ].includes(value);
-  const negative = ['disabled', 'revoked', 'rejected', 'ERROR', 'DENIED', 'offline'].includes(
-    value,
-  );
+  const normalized = value.toLowerCase();
+  const positive = status === true || ['active', 'online', 'healthy', 'ready', 'success', 'enabled', 'connected'].includes(normalized);
+  const negative = ['revoked', 'rejected', 'error', 'denied'].includes(normalized);
+  const warning = ['pending', 'check', 'check storage', 'unconfigured'].includes(normalized);
+
   return (
     <Badge
-      variant={positive ? 'secondary' : negative ? 'destructive' : 'outline'}
-      className="font-medium capitalize"
+      variant={negative ? 'destructive' : 'outline'}
+      className={cn(
+        'font-medium capitalize',
+        positive && 'border-success/25 bg-success/10 text-success',
+        warning && 'border-warning/25 bg-warning/10 text-warning',
+        !positive && !negative && !warning && 'text-muted-foreground',
+      )}
     >
-      {positive && <span className="me-1 inline-block size-1.5 rounded-full bg-emerald-400" />}
+      {(positive || warning || normalized === 'offline') && (
+        <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
+      )}
       {value}
     </Badge>
   );
