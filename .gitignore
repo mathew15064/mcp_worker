@@ -42,3 +42,7 @@ worker/bin/WORKER_RELEASE
 # Rust build and private verification/rollback artifacts
 /rust-backend/target/
 
+
+# Local Direct Git build cache and temporary staging (dist/ is tracked)
+/.direct-build/
+/.direct-stage-*/

@@ -1,5 +1,114 @@
 # SQLite-only release engineering (Personal Self-hosted)
 
+## Direct Git deployment (owner-managed DEV workflow)
+
+The owner-approved Direct Git layout supersedes manual per-change Gateway/UI
+release packaging for the private deployment. Historical artifacts and the
+signed/public and native owner-managed Worker trust policies below remain
+intact. Direct build is implemented; the reusable deployment driver is a
+DEV candidate. Continue using the previously accepted production transaction
+until real fixture cutover/rollback and authenticated MCP are qualified and
+the new production workflow is explicitly authorized.
+
+On Arch, with the existing pinned builder images, locked frontend dependencies
+and populated offline Cargo registries:
+
+```sh
+./scripts/build.sh auto --plan
+./scripts/build.sh auto
+./scripts/build.sh auto --verify
+```
+
+- `dist/mcp-worker` and `dist/ui/` are direct runtime files. Vite builds on
+  DEV only. Unchanged input fingerprints reuse the existing files. The
+  existing Personal Go bundle stays independently pinned and mounted.
+- `dist/worker/` retains the exact native owner-managed binary names,
+  SHA256SUMS, RELEASE_METADATA.json and redistribution inventory. Keeping
+  this nested bundle avoids duplicate binaries or changing the existing
+  startup contract. Existing per-host approvals still refer to the old
+  immutable package and are not replaced by this DEV operation.
+- `dist/BUILD_INPUTS` records component input fingerprints (source,
+  lockfile, relevant builder configuration and image), binary/index hashes,
+  historical source/artifact pins and candidate status. The initial retained
+  Updater 0.1.2 has an older source lock than DEV; its observed DEV fingerprint
+  is not a claim that the binary was built from that lock.
+- `dist/SHA256SUMS` binds the exact inventory including nested manifest and
+  build inputs. `--verify` checks integrity and input freshness, not
+  deployment authorization. Pin its digest independently when approving a
+  full Git commit. New builds are pending qualification; dependency changes
+  require advisory and notice review, not automatic acceptance.
+- Cargo uses existing `scripts/build.sh`/`verify.sh` with pinned GNU/MUSL
+  images, offline registries and non-root source snapshots. The optional
+  internal fourth argument is an embedded owner source commit supplied by
+  the direct driver from clean committed inputs, never an authorization.
+  The default cache is ignored `.direct-build/` with `gnu-registry/` and
+  `musl-registry/`; an existing dedicated cache may be selected through
+  `MCP_BUILD_CACHE`. Populate registries using the existing approved cache
+  process. Cached dependencies are reused; changed root crates recompile.
+  The pinned UI image validates installed lock inventory; run locked npm ci
+  on DEV if dependencies are missing or stale. No production compiler.
+- Worker/Updater source changes require clean committed inputs and a higher
+  canonical technical version. The driver builds the changed native binary,
+  checks embedded identity, and generates candidate bundle metadata; it
+  reuses notices only for unchanged dependency inventories. If dependencies
+  differ, stop for the existing owner-managed notice/qualification process.
+  New candidate compatibility/lifecycle and per-host approval are required
+  before deployment. Never grant signed trust or fabricate approval files.
+- Commit source and `dist/` only under explicit owner authorization (native
+  source commit must precede its build). No per-UI/Gateway release version,
+  archive, notes or separate release approval. Do not commit cache,
+  node_modules, credentials, database or private evidence.
+
+### Direct deployment (DEV candidate)
+
+On Arch, build only changed components, test, commit and push source and dist
+when explicitly approved. On Interdata, the intended operator workflow is:
+
+```sh
+git pull --ff-only
+./scripts/deploy.sh APPROVED_GIT_SHA APPROVED_MANIFEST_SHA256
+```
+
+The deploy command uses the existing private Interdata profile, not a generic
+deployment engine. Provision the root-owned 0700 /root/mcp-direct-deploy
+directory once under a separate production authorization. There is no new
+per-release configuration file, version, archive or metadata. Shell stages
+the approved Git tree independently of the mutable checkout, verifies
+source freshness and SHA256SUMS, and skips restart when bytes are unchanged.
+Existing Docker image, environment and persistent mounts are retained.
+Database source changes require a separate migration/recovery plan.
+Changed Worker/Updater bundles still require native owner-managed rollout.
+
+For a changed Gateway/UI, the authenticated operator records the actual
+fleet workload check in root-owned 0600 /root/mcp-direct-deploy/workloads.json
+(commit, manifest, checked_at Unix seconds, and workers array of id, status,
+idle; offline idle is null). The driver rechecks freshness, fleet presence,
+local workload, DNS, backup and runtime profile before cutover. It reuses
+the accepted maintenance helpers and systemd ExecStopPost rollback.
+After https-ready, the external authenticated MCP client verifies runtime_info
+and executes a smoke on the exact Interdata Worker, checks candidate identity,
+then submits the independent proof using:
+
+```sh
+./scripts/deploy.sh ack TRANSACTION_DIRECTORY ACK_JSON_FILE
+```
+
+The root-owned proof contains transaction directory basename, commit, manifest,
+worker_id, candidate_id, source_fingerprint, runtime_id, runtime_started_at
+and checked_at (Unix seconds), tool_count=16 and authenticated_mcp=true only
+after successful actual checks. Absent or invalid proof causes rollback.
+No automatic database restore or deletion of existing recovery material.
+Check the systemd result and accepted/rolled-back marker; reconcile failures
+before retry.
+
+The shell workflow replaces the previous Python deployment engine; the
+small check helper retains Docker, SQLite and security checks. DEV syntax,
+artifact integrity and targeted non-mutating checks do not qualify a real
+cutover. The existing execution restriction on the previous fixture remains;
+do not retry it or adopt the new script in production until authorized and
+qualified. Continue using the previously accepted production procedure.
+
+
 The artifact-runtime workflow distributes locally built application files
 independently of one pinned official Debian runtime and one persistent SQLite
 volume. No custom application image, GHCR or GitHub Actions build is required.

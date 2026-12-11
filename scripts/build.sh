@@ -3,12 +3,23 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 usage() {
-    echo 'Usage: build.sh worker|updater|gateway ABSOLUTE_TARGET_DIR [ABSOLUTE_SOURCE_DIR]' >&2
+    echo 'Usage: build.sh auto [--plan|--verify] OR worker|updater|gateway ABSOLUTE_TARGET_DIR [ABSOLUTE_SOURCE_DIR]' >&2
     exit 2
 }
 die() { echo "Build refused: $*" >&2; exit 1; }
 
-[ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage
+if [ "${1:-}" = auto ]; then
+    shift
+    exec python3 "$ROOT/scripts/direct-build.py" "$@"
+fi
+[ "$#" -ge 2 ] && [ "$#" -le 4 ] || usage
+# Explicit provenance is supplied only by the clean-source direct-build driver.
+# An embedded identity is not a release approval or a signature.
+owner_commit=${4:-}
+if [ "$#" = 4 ]; then
+    [ "$1" = worker ] || [ "$1" = updater ] || usage
+    printf '%s\n' "$owner_commit" | grep -Eq '^[0-9a-f]{40}$' || die 'invalid owner source commit'
+fi
 component=$1
 case "$component" in
     worker) crate=worker-rust; binary=worker-rust; compiler=1.100.1; target=x86_64-unknown-linux-musl ;;
@@ -60,8 +71,8 @@ case "$target:$host" in
 esac
 printf '%s\n%s\ntarget=%s\n' "$actual_rustc" "$actual_cargo" "$target"
 
-# Development-only output: a dirty or uncommitted checkout must never receive
-# a release identity. The separate reviewed release workflow supplies provenance.
+# Ordinary low-level invocations retain DEV identity. The direct driver verifies
+# committed inputs before explicitly supplying owner provenance.
 if [ "$target" = x86_64-unknown-linux-musl ]; then
     [ "$(cc -dumpmachine)" = x86_64-alpine-linux-musl ] || die 'unexpected MUSL C compiler target'
     [ "$(cc -dumpfullversion)" = 15.2.0 ] || die 'unexpected MUSL C compiler version'
@@ -80,12 +91,26 @@ if [ "$target" = x86_64-unknown-linux-musl ]; then
     [ ! -L "$unwind_dir" ] && [ -L "$unwind_dir/libunwind.a" ] &&
         [ "$(readlink "$unwind_dir/libunwind.a")" = "$unwind" ] || die 'unexpected unwind directory'
     [ "$(find "$unwind_dir" -mindepth 1 -maxdepth 1 | wc -l)" -eq 1 ] || die 'unexpected unwind input'
-    clean_env env CC_x86_64_unknown_linux_musl=cc LIBRARY_PATH="$unwind_dir" \
+    set --
+    if [ -n "$owner_commit" ]; then
+        case "$component" in
+            worker) set -- "WORKER_RELEASE_COMMIT=$owner_commit" "WORKER_RELEASE_RUSTC_VERSION=$compiler" ;;
+            updater) set -- "UPDATER_RELEASE_COMMIT=$owner_commit" "UPDATER_RELEASE_RUSTC_VERSION=$compiler" ;;
+        esac
+    fi
+    # Force the changed root crate to compile, while reusing cached dependencies.
+    if [ "${MCP_DIRECT_BUILD:-}" = 1 ]; then
+        clean_env cargo clean --release --offline --locked --target "$target" -p "$binary"
+    fi
+    clean_env env "$@" CC_x86_64_unknown_linux_musl=cc LIBRARY_PATH="$unwind_dir" \
         AR_x86_64_unknown_linux_musl=ar CARGO_PROFILE_RELEASE_STRIP=true \
         cargo build --release --locked --offline --target "$target" --bin "$binary"
     artifact="$target_dir/$target/release/$binary"
 else
     # Explicitly check the GNU host above; preserve the existing host-target cache layout.
+    if [ "${MCP_DIRECT_BUILD:-}" = 1 ]; then
+        clean_env cargo clean --release --offline --locked -p "$binary"
+    fi
     clean_env cargo build --release --locked --offline --bin "$binary"
     artifact="$target_dir/release/$binary"
 fi

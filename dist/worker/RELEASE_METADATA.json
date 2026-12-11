@@ -1,0 +1,57 @@
+{
+  "status": "LOCAL_OWNER_MANAGED_CANDIDATE_REVIEW_PENDING",
+  "publication_authorized": false,
+  "deployment": false,
+  "stable": false,
+  "canonical_signed_distribution": false,
+  "qualification_evidence_manifest_sha256": "b67a810a3ba8ada38b94ba4760cfed7760044e92eeba7c87e35b31571471f09b",
+  "limits": [
+    "Performance deferred",
+    "New A/B reproducibility not verified",
+    "Off-host recovery unverified",
+    "Independent owner approval pending"
+  ],
+  "distribution": "local immutable owner-managed Git candidate; not approved for publication",
+  "canonical_signed_release": false,
+  "platform": "linux/amd64",
+  "target": "x86_64-unknown-linux-musl",
+  "linkage": "static PIE",
+  "source": {
+    "worker": {
+      "version": "3.0.4",
+      "source_commit": "5b775c6a9549243cef6e16cac4a90d57c1ae9b2e",
+      "cargo_toml_sha256": "900c1f84aa2dad4ad0a083528ca3ae26998a79c973ea0bb66db58bd34fcd1541",
+      "cargo_lock_sha256": "62dc92de8f88905189f799341a04a831f575e292deac40130d35b992d8118b17"
+    },
+    "updater": {
+      "version": "0.1.2",
+      "source_commit": "5fa4e681bc011c5799551f3921c5fb562093cf25",
+      "cargo_toml_sha256": "227919f4c468a7c62721d4eee1d31071709890c649d2c4197f2002b2b3b2c219",
+      "cargo_lock_sha256": "c545977acbfddf4d448ff753b3b53d805e11dbb385be89fd6eb98dfadbb63683"
+    }
+  },
+  "toolchain": "Worker rustc 1.100.1 Alpine pinned image sha256:1516edc7c08f794dd10cb88f2d23e07d1b95867cd381c1c2178030918166d391; Updater retained exact historical artifact",
+  "assets": {
+    "owner-managed-3.0.4-worker_mcp-linux-amd64": {
+      "sha256": "1452812a87fce18c50931aa69b08c82f19b513ab4b66992e2043748ab235687f",
+      "bytes": 3769120
+    },
+    "owner-managed-0.1.2-mcp-worker-updater-linux-amd64": {
+      "sha256": "868f405197cd2c992bd48a55f80ea875a883bb02d823ebbe4d7978b4dcf1f977",
+      "bytes": 759816
+    }
+  },
+  "redistribution_notices_sha256": "14120e053ceeff2d4fbc3ce83930707e43aa6b24de22eea0f29c37651370b65b",
+  "qualification": {
+    "build_and_provenance": "PASS",
+    "prior_source_regression": "PASS",
+    "prior_compatibility_and_bad_pin_refusal": "PASS",
+    "positive_candidate_compatibility": "PENDING local artifact commit and independent review",
+    "native_lifecycle": "NOT RUN"
+  },
+  "security": {
+    "updater": "Exact old lock advisory ok; three yanked Serde warnings",
+    "notices": "Alpine source-specific notice completeness not reviewed"
+  },
+  "independent_manifest_pin_approved": false
+}
