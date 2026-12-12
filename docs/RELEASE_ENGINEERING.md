@@ -77,7 +77,13 @@ the approved Git tree independently of the mutable checkout, verifies
 source freshness and SHA256SUMS, and skips restart when bytes are unchanged.
 Existing Docker image, environment and persistent mounts are retained.
 Database source changes require a separate migration/recovery plan.
-Changed Worker/Updater bundles still require native owner-managed rollout.
+The independently approved top-level manifest binds the native bundle,
+including its nested manifest and metadata. Gateway deployment verifies
+these bytes without selecting or mounting the native Worker/Updater.
+A Worker-only dist change needs no Gateway restart. The existing Personal
+mount is retained. Native activation still requires separate per-host
+owner approval, dependency review, compatibility and rollback evidence;
+a Direct Git manifest pin is not that approval.
 
 For a changed Gateway/UI, the authenticated operator records the actual
 fleet workload check in root-owned 0600 /root/mcp-direct-deploy/workloads.json

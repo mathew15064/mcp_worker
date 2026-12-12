@@ -117,6 +117,8 @@ def load(directory=DIST):
     metadata = json.loads((directory / "worker/RELEASE_METADATA.json").read_text())
     require(metadata["canonical_signed_release"] is False and metadata["platform"] == "linux/amd64",
             "unexpected Worker trust channel")
+    require(metadata["redistribution_notices_sha256"] == sha(directory / "worker/THIRD_PARTY_NOTICES.tar.gz"),
+            "owner redistribution notices mismatch")
     require(records["gateway"]["output"] == "mcp-worker" and
             records["ui"]["output"] == "ui/index.html", "unexpected output path")
     for component in ("worker", "updater"):

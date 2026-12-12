@@ -1,5 +1,2 @@
-# Local owner-managed release candidate
-
-Worker 3.0.4: Serde family 1.0.230 and nullable CWD fix retained. Updater 0.1.2 byte-identical to prior release; three yanked Serde warnings. Positive compatibility and native lifecycle pending.
-
-Not Stable, not signed, not published or deployed. Independent approval required. Performance deferred. Redistribution review is not complete.
+Direct Git Linux AMD64 candidate: Worker 3.0.5 / Updater 0.1.3.
+Source 9cce42206ad1c51751b67a8e2ffcac116cb972ad; verified static MUSL release binaries reused. Independent review and lifecycle acceptance pending.

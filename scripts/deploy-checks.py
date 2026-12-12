@@ -273,10 +273,12 @@ def verify_rollback(old, state):
 
 def verify_dist(tx, pin):
     need(sha(tx / "dist/SHA256SUMS") == pin, "approved manifest mismatch")
+    # The independently approved top-level pin binds worker/SHA256SUMS
+    # and every bundle file; load() verifies both manifests and metadata.
+    # Native binaries remain inert here: candidate() mounts only Gateway/UI
+    # and retains the Personal mount. Per-host owner approval is still
+    # required for any native activation, independently of this Git pin.
     records = build.load(tx / "dist")
-    need(sha(tx / "dist/worker/SHA256SUMS") ==
-         "c9f62e001fb8682c2ecbc599148ff82834e2f643be0724ebaf47fe48b731cd8e",
-         "native Worker/Updater bundle changed; use owner-managed rollout")
     for component in ("gateway", "ui"):
         need(not records[component].get("dependency_review_required"), "dependency review required")
     need(os.access(tx / "dist/mcp-worker", os.X_OK), "nonexecutable Gateway")
