@@ -5,6 +5,12 @@ pub const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 pub const HEARTBEAT_INTERVAL_MS: u64 = 20_000;
 pub const HANDSHAKE_TIMEOUT_MS: u64 = 12_000;
 pub const MAX_CONCURRENT_JOBS: usize = 32;
+pub const MAX_COMMAND_BYTES: usize = 32_000;
+// Worst-case JSON escaping: six bytes per input byte, two streams.
+// Leave envelope space below the 4 MiB wire ceiling.
+pub const MAX_STREAM_BYTES: usize = 320 * 1024;
+pub const MAX_FILE_WRITE: usize = 2 * 1024 * 1024;
+pub const MAX_ARTIFACT: usize = 10 * 1024 * 1024;
 
 fn default_job_timeout() -> u64 {
     u64::MAX

@@ -9,6 +9,12 @@ pub mod execution;
 #[cfg(target_os = "linux")]
 pub mod files;
 pub mod resource;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod windows_daemon;
+#[cfg(windows)]
+pub mod windows_files;
+#[cfg(windows)]
+pub mod windows_process;
 
 #[cfg(target_os = "linux")]
 pub mod process_log;
@@ -23,7 +29,7 @@ pub mod tmux;
 
 #[cfg(target_os = "linux")]
 pub mod agent;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod dispatch;
 
 #[cfg(target_os = "linux")]
@@ -58,7 +64,7 @@ pub mod session;
 
 pub mod release;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod owner_release;
 
 #[cfg(target_os = "linux")]

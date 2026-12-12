@@ -109,6 +109,13 @@ fn signed_release_and_streaming_stage() {
     }
     assert!(stage(&artifact, BrokenReader, directory.path()).is_err());
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+
+    let windows = fixture.trust.verify(&fixture.target, &fixture.manifest, &fixture.signature,
+        &fixture.metadata, "worker_mcp-windows-amd64.exe").unwrap();
+    assert_eq!(windows.filename(), "worker_mcp-windows-amd64.exe");
+    let staged = stage(&windows, ARTIFACT, directory.path()).unwrap();
+    assert_eq!(fs::read(staged.path()).unwrap(), ARTIFACT);
+    assert!(stage(&windows, &b"tampered"[..], directory.path()).is_err());
 }
 
 #[test]

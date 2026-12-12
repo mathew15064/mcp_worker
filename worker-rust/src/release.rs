@@ -414,8 +414,10 @@ pub(crate) fn build_identity() -> io::Result<(&'static str, &'static str)> {
         .ok_or_else(|| invalid("WORKER_RELEASE_PROVENANCE_REQUIRED"))?;
     let compiler = option_env!("WORKER_RELEASE_RUSTC_VERSION")
         .ok_or_else(|| invalid("WORKER_RELEASE_PROVENANCE_REQUIRED"))?;
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64"))
-        || !source_commit(commit)
+    if !cfg!(all(
+        any(target_os = "linux", windows),
+        target_arch = "x86_64"
+    )) || !source_commit(commit)
         || version_parts(compiler).is_err()
         || compiler.len() > 32
     {
@@ -427,8 +429,13 @@ pub(crate) fn build_identity() -> io::Result<(&'static str, &'static str)> {
 /// Format only the validated, embedded build identity.
 pub fn version_output() -> io::Result<String> {
     let (commit, compiler) = build_identity()?;
+    let platform = if cfg!(windows) {
+        "windows/amd64"
+    } else {
+        "linux/amd64"
+    };
     Ok(format!(
-        "worker_mcp {} commit={commit} runtime=rustc{compiler} linux/amd64\n",
+        "worker_mcp {} commit={commit} runtime=rustc{compiler} {platform}\n",
         env!("CARGO_PKG_VERSION")
     ))
 }

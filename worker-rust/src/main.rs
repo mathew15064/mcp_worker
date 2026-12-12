@@ -1,4 +1,52 @@
 fn main() {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        let args: Vec<_> = std::env::args_os().collect();
+        if args.len() == 6 && args[1] == "run-owner" {
+            let result = args[4]
+                .to_str()
+                .ok_or_else(|| std::io::Error::other("invalid approval digest"))
+                .and_then(|sha| {
+                    worker_rust::windows_daemon::run_owner_task(
+                        std::path::Path::new(&args[2]),
+                        std::path::Path::new(&args[3]),
+                        sha,
+                        std::path::Path::new(&args[5]),
+                    )
+                });
+            if let Err(error) = result {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        if args.len() == 3 && args[1] == "compat-check" {
+            if let Err(error) =
+                worker_rust::windows_daemon::check_go_compatible(std::path::Path::new(&args[2]))
+            {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        if args.len() == 2 && args[1] == "run" {
+            if let Err(error) = worker_rust::windows_daemon::run_go_compatible() {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        if args.len() == 2 && args[1] == "version" {
+            match worker_rust::release::version_output() {
+                Ok(identity) => print!("{identity}"),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+    }
     #[cfg(target_os = "linux")]
     {
         let args: Vec<_> = std::env::args_os().collect();

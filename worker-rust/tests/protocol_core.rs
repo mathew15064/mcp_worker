@@ -3,7 +3,7 @@ use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use serde_json::{Value, json};
 use worker_rust::{
     auth::{AuthError, Identity, canonical_message},
-    config::{Config, State},
+    config::{Config, State, validate_origin},
     lifecycle::{Connection, Disconnect, Phase, classify_close, classify_handshake},
     protocol::{
         MAX_MESSAGE_BYTES, ProtocolError, ServerMessage, WorkerError, WorkerMessage, decode_server,
@@ -14,6 +14,40 @@ use worker_rust::{
 const ID: &str = "11111111-2222-4333-8444-555555555555";
 const OTHER_ID: &str = "11111111-2222-4333-8444-555555555556";
 const SERVER_TIME: &str = "2026-12-08T11:30:00.123Z";
+
+#[test]
+fn https_exact_origin_subset() {
+    for valid in [
+        "https://fixture.invalid",
+        "https://host.invalid:443",
+        "https://127.0.0.1:8443",
+        "https://[::1]:443",
+    ] {
+        assert!(validate_origin(valid).is_ok(), "{valid}");
+    }
+    for invalid in [
+        "http://fixture.invalid",
+        "https://",
+        "https://user@host.invalid",
+        "https://fixture.invalid/",
+        "https://fixture.invalid?q=1",
+        "https://fixture.invalid#fragment",
+        "https://fixture.invalid:0",
+        "https://fixture.invalid:65536",
+        "https://fixture.invalid:",
+        "https://a..invalid",
+        "https://-a.invalid",
+        "https://a.invalid\\evil",
+        "https://%65vil.invalid",
+        "https://127.1",
+        "https://0x7f000001",
+        "https://[::1%25eth0]",
+        "https://fixture.invalid ",
+        "https://例.invalid",
+    ] {
+        assert!(validate_origin(invalid).is_err(), "{invalid}");
+    }
+}
 
 // Synthetic seed and canonical Go PKCS#8 v1/SPKI layout, never enrolled.
 fn synthetic_state() -> Value {
@@ -87,7 +121,12 @@ fn pkcs8_v1_identity_signs_exact_headers() {
     assert_eq!(headers["x-br-worker-runtime"], "rust");
     assert_eq!(headers["x-br-worker-protocol"], "1");
     assert_eq!(headers["x-br-worker-version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(headers["x-br-worker-platform"], "linux/amd64");
+    let platform = if cfg!(windows) {
+        "windows/amd64"
+    } else {
+        "linux/amd64"
+    };
+    assert_eq!(headers["x-br-worker-platform"], platform);
     let nonce = &headers["x-br-worker-nonce"];
     assert_eq!(nonce.len(), 32);
     assert!(
@@ -143,6 +182,56 @@ fn mismatched_and_malformed_identity_rejected() {
         Identity::from_state(&state),
         Err(AuthError::InvalidIdentity)
     ));
+}
+
+#[test]
+fn parsed_enrollment_validation_is_platform_independent() {
+    let state: State = serde_json::from_value(synthetic_state()).expect("state");
+    let mut config = Config {
+        server_url: "https://fixture.invalid".into(),
+        ..Config::default()
+    };
+    assert!(Identity::from_enrollment(&config, &state).is_ok());
+    config.allow_insecure_http = true;
+    assert_eq!(
+        Identity::from_enrollment(&config, &state)
+            .err()
+            .unwrap()
+            .to_string(),
+        "WORKER_ENROLLED_ORIGIN_MISMATCH"
+    );
+    config.allow_insecure_http = false;
+    config.server_url = "https://other.invalid".into();
+    assert_eq!(
+        Identity::from_enrollment(&config, &state)
+            .err()
+            .unwrap()
+            .to_string(),
+        "WORKER_ENROLLED_ORIGIN_MISMATCH"
+    );
+    config.server_url = "https://fixture.invalid".into();
+    for (field, value, expected) in [
+        ("private_key", "invalid", "WORKER_IDENTITY_INVALID"),
+        ("name", " ", "WORKER_STATE_INVALID"),
+        ("enrolled_at", "", "WORKER_STATE_INVALID"),
+        (
+            "server_url",
+            "http://fixture.invalid",
+            "WORKER_SERVER_URL_INVALID",
+        ),
+    ] {
+        let mut altered = synthetic_state();
+        altered[field] = json!(value);
+        let altered: State = serde_json::from_value(altered).expect("state");
+        assert_eq!(
+            Identity::from_enrollment(&config, &altered)
+                .err()
+                .unwrap()
+                .to_string(),
+            expected,
+            "{field}"
+        );
+    }
 }
 
 #[test]

@@ -11,7 +11,6 @@ use worker_rust::{
     lifecycle::{Connection, Disconnect},
     private_state::{
         CONFIG_NAME, FixtureHome, NativeLifecycle, STATE_NAME, load_native_enrollment,
-        validate_origin,
     },
     receipt::FixtureReceiptCheck,
     resource::Cancellation,
@@ -85,37 +84,7 @@ fn check() -> FixtureReceiptCheck<'static> {
 }
 
 #[test]
-fn https_exact_origin_subset() {
-    for valid in [
-        "https://fixture.invalid",
-        "https://host.invalid:443",
-        "https://127.0.0.1:8443",
-        "https://[::1]:443",
-    ] {
-        assert!(validate_origin(valid).is_ok(), "{valid}");
-    }
-    for invalid in [
-        "http://fixture.invalid",
-        "https://",
-        "https://user@host.invalid",
-        "https://fixture.invalid/",
-        "https://fixture.invalid?q=1",
-        "https://fixture.invalid#fragment",
-        "https://fixture.invalid:0",
-        "https://fixture.invalid:65536",
-        "https://fixture.invalid:",
-        "https://a..invalid",
-        "https://-a.invalid",
-        "https://a.invalid\\evil",
-        "https://%65vil.invalid",
-        "https://127.1",
-        "https://0x7f000001",
-        "https://[::1%25eth0]",
-        "https://fixture.invalid ",
-        "https://例.invalid",
-    ] {
-        assert!(validate_origin(invalid).is_err(), "{invalid}");
-    }
+fn enrolled_origin_must_match_and_disallow_http() {
     let home = fixture();
     let mut altered = config();
     altered["server_url"] = json!("https://fixture.invalid:443");

@@ -99,6 +99,8 @@ mod tests {
         for runtime in ["go1.26.10", "rustc1.100.1"] {
             assert!(validate_version_output(&format!("{prefix}{runtime} linux/amd64\n"), &pin, "linux/amd64").is_ok());
         }
+        assert!(validate_version_output(&format!("{prefix}rustc1.100.1 windows/amd64\r\n"), &pin, "windows/amd64").is_ok());
+        assert!(validate_version_output(&format!("{prefix}rustc1.100.1 linux/amd64\n"), &pin, "windows/amd64").is_err());
         for wrong in [
             format!("{prefix}rustc linux/amd64\n"),
             format!("{prefix}rustc01.100.1 linux/amd64\n"),

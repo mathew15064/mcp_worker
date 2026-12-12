@@ -1,4 +1,6 @@
-use std::fs::{self, File};
+use std::fs;
+#[cfg(not(windows))]
+use std::fs::File;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 
@@ -51,6 +53,9 @@ impl Journal {
             return Err(io::Error::new(ErrorKind::InvalidData, "unsafe journal"));
         }
         let mut bytes = Vec::new();
+        #[cfg(windows)]
+        crate::lifecycle::windows::open_regular(path)?.take(MAX_JOURNAL_BYTES + 1).read_to_end(&mut bytes)?;
+        #[cfg(not(windows))]
         File::open(path)?.take(MAX_JOURNAL_BYTES + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_JOURNAL_BYTES {
             return Err(io::Error::new(ErrorKind::InvalidData, "oversized journal"));
@@ -103,6 +108,8 @@ impl Journal {
         let mut temporary = NamedTempFile::new_in(directory)?;
         temporary.write_all(&bytes)?;
         temporary.as_file().sync_all()?;
+        #[cfg(windows)]
+        crate::lifecycle::windows::private_acl(temporary.as_file(), false)?;
         Ok(temporary)
     }
 }

@@ -14,8 +14,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::resource::Cancellation;
 
-pub const MAX_FILE_WRITE: usize = 2 * 1024 * 1024;
-pub const MAX_ARTIFACT: usize = 10 * 1024 * 1024;
+pub use crate::protocol::{MAX_ARTIFACT, MAX_FILE_WRITE};
 
 const RESOLVE_NO_MAGICLINKS: u64 = 0x02;
 const RESOLVE_NO_SYMLINKS: u64 = 0x04;

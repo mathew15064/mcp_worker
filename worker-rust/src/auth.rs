@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, io};
 
 use base64::{
     Engine,
@@ -10,7 +10,7 @@ use ring::{
 };
 use zeroize::Zeroizing;
 
-use crate::config::State;
+use crate::config::{Config, State, validate_origin};
 
 pub const CONNECT_PATH: &str = "/worker/v1/connect";
 const PUBLIC_KEY_PREFIX: [u8; 12] = [
@@ -34,6 +34,21 @@ pub struct Identity {
 }
 
 impl Identity {
+    /// Validate parsed enrollment only; callers must establish private storage and ownership.
+    pub fn from_enrollment(config: &Config, state: &State) -> io::Result<Self> {
+        let invalid = |code| io::Error::new(io::ErrorKind::InvalidData, code);
+        validate_origin(&config.server_url)?;
+        validate_origin(&state.server_url)?;
+        if config.server_url != state.server_url || config.allow_insecure_http {
+            return Err(invalid("WORKER_ENROLLED_ORIGIN_MISMATCH"));
+        }
+        let identity = Self::from_state(state).map_err(|_| invalid("WORKER_IDENTITY_INVALID"))?;
+        if state.name.trim().is_empty() || state.enrolled_at.trim().is_empty() {
+            return Err(invalid("WORKER_STATE_INVALID"));
+        }
+        Ok(identity)
+    }
+
     pub fn from_state(state: &State) -> Result<Self, AuthError> {
         if !valid_worker_id(&state.worker_id) {
             return Err(AuthError::InvalidIdentity);
@@ -62,9 +77,11 @@ impl Identity {
         &self,
         timestamp_ms: u64,
     ) -> Result<BTreeMap<&'static str, String>, AuthError> {
-        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            return Err(AuthError::UnsupportedPlatform);
-        }
+        let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("linux", "x86_64") => "linux/amd64",
+            ("windows", "x86_64") => "windows/amd64",
+            _ => return Err(AuthError::UnsupportedPlatform),
+        };
         let timestamp = timestamp_ms.to_string();
         if !(10..=16).contains(&timestamp.len()) {
             return Err(AuthError::InvalidTimestamp);
@@ -83,7 +100,7 @@ impl Identity {
             ("x-br-worker-signature", signature),
             ("x-br-worker-version", env!("CARGO_PKG_VERSION").to_owned()),
             ("x-br-worker-runtime", "rust".to_owned()),
-            ("x-br-worker-platform", "linux/amd64".to_owned()),
+            ("x-br-worker-platform", platform.to_owned()),
             ("x-br-worker-protocol", "1".to_owned()),
         ]))
     }

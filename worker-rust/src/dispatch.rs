@@ -1,5 +1,7 @@
 //! Strict synthetic dispatch policy. No remote authority or capability advertisement.
-use crate::{execution::MAX_COMMAND_BYTES, protocol::ServerMessage};
+use crate::protocol::{
+    MAX_ARTIFACT, MAX_COMMAND_BYTES, MAX_FILE_WRITE, MAX_STREAM_BYTES, ServerMessage,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::{collections::BTreeSet, path::PathBuf};
@@ -184,7 +186,7 @@ impl Policy {
                 let max_output_bytes = payload
                     .max_output_bytes
                     .unwrap_or(1024 * 1024)
-                    .clamp(1, crate::execution::MAX_STREAM_BYTES as i64)
+                    .clamp(1, MAX_STREAM_BYTES as i64)
                     as usize;
                 let execution_ms = payload
                     .timeout_ms
@@ -228,7 +230,7 @@ impl Policy {
             Operation::FileWrite => {
                 let payload: WritePayload = decode(payload)?;
                 validate_path(&payload.path)?;
-                if payload.content.len() > crate::files::MAX_FILE_WRITE {
+                if payload.content.len() > MAX_FILE_WRITE {
                     return Err(Rejection::FileTooLarge);
                 }
                 Action::Write {
@@ -245,7 +247,7 @@ impl Policy {
                     max_bytes: payload
                         .max_bytes
                         .unwrap_or(2 * 1024 * 1024)
-                        .clamp(1, 10 * 1024 * 1024) as usize,
+                        .clamp(1, MAX_ARTIFACT as i64) as usize,
                 }
             }
             Operation::ShellInspect
@@ -441,4 +443,121 @@ pub(crate) enum Action {
         cursor: i64,
         max_bytes: i64,
     },
+}
+
+#[cfg(test)]
+mod portable_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn request(payload: Value) -> ServerMessage {
+        ServerMessage::Job {
+            job_id: "synthetic-job".into(),
+            operation: "workspace.exec".into(),
+            payload: payload.as_object().unwrap().clone(),
+            timeout_ms: 5000,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn workspace_dispatch_to_local_windows_executor() {
+        use crate::{resource::Cancellation, windows_process::execute_workspace};
+        use std::time::Duration;
+        let policy = Policy::new([Operation::WorkspaceExec], true, 10000);
+        let job = policy.validate(request(json!({
+            "command":"[Console]::Write('fixture-out'); [Console]::Error.Write('fixture-err'); exit 7",
+            "cwd":null,
+            "timeout_ms":5000,
+            "max_output_bytes":128
+        }))).expect("authorized fixture request");
+        let Action::Start {
+            managed,
+            command,
+            cwd,
+            timeout_ms,
+            max_output_bytes,
+        } = job.action
+        else {
+            panic!("unexpected action");
+        };
+        assert!(!managed);
+        assert_eq!(cwd, PathBuf::from("."));
+        // Fixture only: the caller supplies its trusted directory, not a remote path.
+        let executable = std::env::current_exe().unwrap();
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        };
+        let root = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(executable.parent().unwrap())
+            .unwrap();
+        let trusted_cwd = crate::windows_files::PinnedCwd::beneath(&root, &cwd).unwrap();
+        let result = execute_workspace(
+            &command,
+            trusted_cwd.path(),
+            Duration::from_millis(timeout_ms),
+            max_output_bytes,
+            &Cancellation::default(),
+        )
+        .unwrap();
+        assert_eq!(result.exit_code, 7);
+        assert_eq!(result.stdout, "fixture-out");
+        assert_eq!(result.stderr, "fixture-err");
+        assert!(!result.stdout_truncated && !result.stderr_truncated);
+    }
+
+    #[test]
+    fn authorization_and_limits_are_platform_independent() {
+        let payload =
+            json!({"command":"fixture","cwd":null,"timeout_ms":9000,"max_output_bytes":9999999});
+        let denied = Policy::new([], true, 3000);
+        assert_eq!(
+            denied.validate(request(payload.clone())).err(),
+            Some(Rejection::CapabilityDenied)
+        );
+        let disabled = Policy::new([Operation::WorkspaceExec], false, 3000);
+        assert_eq!(
+            disabled.validate(request(payload.clone())).err(),
+            Some(Rejection::ShellDisabled)
+        );
+        let policy = Policy::new([Operation::WorkspaceExec], true, 3000);
+        let mut elevated = payload.clone();
+        elevated["run_as"] = json!("other-user");
+        assert_eq!(
+            policy.validate(request(elevated)).err(),
+            Some(Rejection::RunAsUnsupported)
+        );
+        let mut malformed = payload.clone();
+        malformed["unknown"] = json!(true);
+        assert_eq!(
+            policy.validate(request(malformed)).err(),
+            Some(Rejection::InvalidPayload)
+        );
+        let job = policy
+            .validate(request(payload))
+            .expect("validated synthetic job");
+        assert_eq!(job.id, "synthetic-job");
+        assert_eq!(job.timeout_ms, 3000);
+        match job.action {
+            Action::Start {
+                managed,
+                command,
+                cwd,
+                timeout_ms,
+                max_output_bytes,
+            } => {
+                assert!(!managed);
+                assert_eq!(command, "fixture");
+                assert_eq!(cwd, PathBuf::from("."));
+                assert_eq!(timeout_ms, 3000);
+                assert_eq!(max_output_bytes, MAX_STREAM_BYTES);
+            }
+            _ => panic!("unexpected action"),
+        }
+    }
 }

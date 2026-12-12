@@ -113,8 +113,10 @@ fn release_identity() -> std::io::Result<String> {
     let denied = || std::io::Error::other("UPDATER_RELEASE_PROVENANCE_REQUIRED");
     let commit = option_env!("UPDATER_RELEASE_COMMIT").ok_or_else(denied)?;
     let compiler = option_env!("UPDATER_RELEASE_RUSTC_VERSION").ok_or_else(denied)?;
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64"))
-        || commit.len() != 40
+    if !cfg!(all(
+        any(target_os = "linux", windows),
+        target_arch = "x86_64"
+    )) || commit.len() != 40
         || !commit
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -125,8 +127,13 @@ fn release_identity() -> std::io::Result<String> {
     {
         return Err(denied());
     }
+    let platform = if cfg!(windows) {
+        "windows/amd64"
+    } else {
+        "linux/amd64"
+    };
     Ok(format!(
-        "mcp-worker-updater {} commit={commit} runtime=rustc{compiler} linux/amd64",
+        "mcp-worker-updater {} commit={commit} runtime=rustc{compiler} {platform}",
         env!("CARGO_PKG_VERSION")
     ))
 }
@@ -137,6 +144,8 @@ fn main() {
         Some("release-version") if args.len() == 2 => {
             release_identity().map(|identity| println!("{identity}"))
         }
+        #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
+        Some("dev-enroll") => mcp_worker_updater::enroll::execute(&args[2..]),
         Some("version") if args.len() == 2 => {
             println!("mcp-worker-updater {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -159,6 +168,12 @@ fn main() {
         Some("experimental-owner") => owner_maintenance(&args[2..], "experimental"),
         #[cfg(target_os = "linux")]
         Some("owner-managed") => owner_maintenance(&args[2..], "owner-managed"),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        Some("owner-managed") => release_identity()
+            .and_then(|_| mcp_worker_updater::lifecycle::windows::owner_managed(&args[2..])),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        Some("compat-check") => release_identity()
+            .and_then(|_| mcp_worker_updater::lifecycle::windows::compat_check(&args[2..])),
         #[cfg(target_os = "linux")]
         Some(
             operation

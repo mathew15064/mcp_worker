@@ -28,6 +28,36 @@ redirect refusal, bounded timeouts, approved identity/authorization, execution
 of the verified binary's version command and native lifecycle are still pending.
 The CLI only prints its version; all other actions fail closed.
 
+## Extreme MVP — local Rust Quick Install (DEV)
+
+Linux AMD64 and Windows AMD64 use the same two-step workflow. No Go
+executable is needed for enrollment or foreground startup. The public
+Personal installer and its signed trust policy are unchanged.
+
+1. Independently verify the Updater executable SHA-256 before execution.
+   Provision an empty private DEV home (0700 on Linux; protected current
+   user/SYSTEM ACL on Windows) and an existing disjoint workspace. Run
+   `mcp-worker-updater dev-enroll HOME HTTPS_ORIGIN NAME WORKSPACE` with a
+   fresh DEV enrollment grant supplied on stdin only (a hidden interactive
+   prompt or a secure stdin source, never a command argument or shell history).
+   The command creates the key, enrolls once, and prints the Worker ID and
+   config/public-key digests. An ambiguous failure retains the private pending
+   key; do not retry or reset that home automatically.
+2. The OS owner independently verifies the immutable release package and
+   provisions approval bound to the new enrollment. Use
+   `scripts/quick-install-rust-dev.sh` (Linux) or
+   `scripts/quick-install-rust-dev.ps1` (Windows) with the explicit home,
+   Worker, Updater, approval and independent approval/Worker/Updater SHA-256
+   pins. Both launchers check the existing startup verifier before running
+   the Worker in the foreground. They do not replace a binary or install
+   a service. Check the exact new UUID in the DEV Gateway and run a harmless
+   workspace command before accepting.
+
+This is not the public clean-install distribution path. Native Windows
+execution, actual Gateway enrollment/connection and owner-approved release
+packaging remain to be demonstrated. Dirty-source DEV binaries cannot
+substitute for independently approved immutable release provenance.
+
 ## Development verification
 
 Use the existing offline Rust registry cache, then run from this directory:
@@ -72,13 +102,46 @@ development environment permits this disposable fixture:
 
     cargo test --locked --offline --test core recovery_tests::native_systemd_fixture_transaction -- --ignored --exact
 
-Windows contains an owned-child fixture adapter only. It is not a Scheduled
-Task integration, does not establish ACL/reparse protection, and has not been
-compiled or run natively. Transaction::open remains Unsupported on Windows
-until native installation ownership and replacement/recovery can be qualified.
-No real Worker is eligible for this development transaction. The CLI remains
-version-only. Full crash/power-loss and authenticated acceptance, Windows
-native transaction, production installation mapping and benchmarks remain open.
+Windows AMD64 has a separate disposable fixture lifecycle and the shared
+signed fixture transaction, including private ACL checks and ReplaceFileW.
+These paths are cross-built, not native-qualified. Real installations must
+not use the signed fixture transaction.
+
+### Windows owner-managed trial selection (DEV)
+
+The independent Updater has local `owner-managed activate PLAN PLAN_SHA256`
+and `owner-managed rollback PLAN PLAN_SHA256` entrypoints. This is separate
+from the signed release transaction and Personal installation. Both immutable
+packages and the independent Updater must already have compatible embedded
+release provenance and independently approved SHA-256 pins.
+
+The independently provisioned owner-controlled JSON plan contains exactly:
+`transaction_id` and `task_id` (32 lowercase hex), `home`, `journal_dir`,
+`config_file_sha256`, `state_file_sha256`, `previous` and `candidate`.
+Each slot contains `worker` (absolute executable path), `approval` (absolute
+approval JSON path), `approval_sha256` and `worker_sha256`. Both releases must
+bind the same enrollment and the current independently approved Updater;
+candidate version must increase. State, journal, plan and package paths are
+checked before selection. The journal is written under the separate existing
+private journal directory.
+
+The pre-provisioned manual trial task is named `MCP Worker Owner Managed
+<task_id>` in the root task folder, with the current account's Limited /
+Interactive principal, one action, no triggers, no restart policy and
+IgnoreNew. The action must be one of the exact approved executables, with
+`run-owner "HOME" "APPROVAL" APPROVAL_SHA256 "PACKAGE"` and working directory
+HOME. The OS owner must cleanly stop and disable the task first; a stale
+connection receipt or held Worker lock refuses maintenance. No force-stop,
+registration, account change or Personal task adoption is performed.
+Selection changes only the bound task action and starts the selected release.
+
+The shared Journal retains the exact plan digest and target release. A
+successful local activation remains Verifying; rollback selects the exact
+previous slot from the same plan after another clean stop. Unknown state,
+failed task operations or changed enrollment retain recovery evidence. There
+is no automatic retry or authenticated acceptance. Native Windows task and
+Gateway confirmation, power-loss durability and actual owner-approved
+packages remain unqualified; do not deploy these DEV binaries.
 
 ## Batch 3 — local acceptance prerequisites
 

@@ -20,10 +20,7 @@ use crate::{
     resource::{Cancellation, JobLimit, JobPermit, MemorySnapshot, blocks_start},
 };
 
-pub const MAX_COMMAND_BYTES: usize = 32_000;
-// Worst-case JSON escaping: six bytes per input byte, two streams.
-// Leave envelope space below the 4 MiB wire ceiling.
-pub const MAX_STREAM_BYTES: usize = 320 * 1024;
+pub use crate::protocol::{MAX_COMMAND_BYTES, MAX_STREAM_BYTES};
 
 #[derive(Serialize, Debug)]
 pub struct ExecutionResult {

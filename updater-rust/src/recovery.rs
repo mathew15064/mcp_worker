@@ -1,6 +1,8 @@
 //! Local transaction core. The first integration is a private disposable
 //! installation. Real installations require an independently reviewed adapter.
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
+#[cfg(not(windows))]
+use std::fs::OpenOptions;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -19,6 +21,10 @@ const RECORDS: [&str; 7] = [
     "release-key-sha256", "release-public-key.pem", "config.json", "state.json",
 ];
 const RECORD_LIMIT: u64 = 16 * 1024;
+#[cfg(windows)]
+const BINARIES: [&str; 3] = ["worker.exe", "previous.exe", "candidate.exe"];
+#[cfg(not(windows))]
+const BINARIES: [&str; 3] = ["worker", "previous", "candidate"];
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +56,8 @@ pub struct Transaction {
     _lock: File,
     #[cfg(unix)]
     root_identity: (u64, u64),
+    #[cfg(windows)]
+    pinned: Vec<File>,
 }
 
 impl Transaction {
@@ -68,7 +76,17 @@ impl Transaction {
         Ok(transaction)
     }
 
-    #[cfg(not(unix))]
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub fn open(root: &Path) -> io::Result<Self> {
+        let pinned = crate::lifecycle::windows::pin_root(root)?;
+        let lock = crate::lifecycle::windows::open_lock(root, true)?;
+        lock.try_lock().map_err(io::Error::other)?;
+        let transaction = Self { root: root.to_owned(), _lock: lock, pinned };
+        transaction.require_locked_root()?;
+        Ok(transaction)
+    }
+
+    #[cfg(not(any(unix, all(windows, target_arch = "x86_64"))))]
     pub fn open(_root: &Path) -> io::Result<Self> {
 
         Err(io::Error::new(ErrorKind::Unsupported, "native ACL-bound installation not qualified"))
@@ -92,7 +110,7 @@ impl Transaction {
         {
             return Err(invalid("invalid recovery binding"));
         }
-        for name in ["recovery.json", "journal.json", "previous", "candidate"] {
+        for name in ["recovery.json", "journal.json", BINARIES[1], BINARIES[2]] {
             match fs::symlink_metadata(self.root.join(name)) {
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
                 Ok(_) => return Err(invalid("existing recovery evidence")),
@@ -111,7 +129,7 @@ impl Transaction {
             platform: platform.to_owned(),
             lifecycle_binding: lifecycle.binding(),
         };
-        let live = self.root.join("worker");
+        let live = self.root.join(BINARIES[0]);
         self.require_hash(&live, previous_sha256)?;
         lifecycle.require_idle(&live)?;
         #[cfg(unix)]
@@ -123,12 +141,19 @@ impl Transaction {
         }
         // Both recovery copies are placed on the installation filesystem and
         // made durable before the phase record can arm a mutation.
-        self.copy_binary(&live, "previous", previous_sha256, false)?;
-        self.copy_binary(staged.path(), "candidate", artifact.sha256(), false)?;
+        self.copy_binary(&live, BINARIES[1], previous_sha256, false)?;
+        // Close the staging file before reopening it with restrictive sharing
+        // on Windows. TempPath still removes only this staging file on drop.
+        #[cfg(windows)]
+        let staged = staged.into_temp_path();
+        #[cfg(windows)]
+        self.copy_binary(staged.as_ref(), BINARIES[2], artifact.sha256(), false)?;
+        #[cfg(not(windows))]
+        self.copy_binary(staged.path(), BINARIES[2], artifact.sha256(), false)?;
         verify_version(&live, &record.previous, platform)?;
-        verify_version(&self.root.join("candidate"), &record.target, platform)?;
+        verify_version(&self.root.join(BINARIES[2]), &record.target, platform)?;
         self.require_hash(&live, previous_sha256)?;
-        self.require_hash(&self.root.join("candidate"), artifact.sha256())?;
+        self.require_hash(&self.root.join(BINARIES[2]), artifact.sha256())?;
         self.require_unchanged(&record)?;
         let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
         if bytes.len() as u64 > RECORD_LIMIT {
@@ -137,6 +162,8 @@ impl Transaction {
         let mut file = NamedTempFile::new_in(&self.root)?;
         file.write_all(&bytes)?;
         file.as_file().sync_all()?;
+        #[cfg(windows)]
+        crate::lifecycle::windows::private_acl(file.as_file(), false)?;
         file.persist_noclobber(self.root.join("recovery.json")).map_err(|error| error.error)?;
         sync_directory(&self.root)?;
         Journal { transaction_id: record.transaction_id, target: record.target, phase: Phase::Staged,
@@ -152,18 +179,18 @@ impl Transaction {
         if lifecycle.binding() != record.lifecycle_binding || journal.phase != Phase::Staged {
             return Err(invalid("transaction not staged"));
         }
-        let live = self.root.join("worker");
+        let live = self.root.join(BINARIES[0]);
         self.require_unchanged(&record)?;
         self.require_hash(&live, &record.previous_sha256)?;
-        self.require_hash(&self.root.join("previous"), &record.previous_sha256)?;
-        self.require_hash(&self.root.join("candidate"), &record.target_sha256)?;
+        self.require_hash(&self.root.join(BINARIES[1]), &record.previous_sha256)?;
+        self.require_hash(&self.root.join(BINARIES[2]), &record.target_sha256)?;
         lifecycle.require_idle(&live)?;
         journal.advance(&self.root.join("journal.json"), Phase::Applying)?;
         let result = (|| {
             lifecycle.stop(&live)?;
             self.require_unchanged(&record)?;
             self.require_hash(&live, &record.previous_sha256)?;
-            self.copy_binary(&self.root.join("candidate"), "worker", &record.target_sha256, true)?;
+            self.copy_binary(&self.root.join(BINARIES[2]), BINARIES[0], &record.target_sha256, true)?;
             lifecycle.start(&live)?;
             lifecycle.require_running(&live)?;
             self.require_hash(&live, &record.target_sha256)?;
@@ -198,10 +225,10 @@ impl Transaction {
             return Err(invalid("local acceptance evidence differs"));
         }
         self.require_unchanged(&record)?;
-        let live = self.root.join("worker");
+        let live = self.root.join(BINARIES[0]);
         self.require_hash(&live, &record.target_sha256)?;
-        self.require_hash(&self.root.join("candidate"), &record.target_sha256)?;
-        self.require_hash(&self.root.join("previous"), &record.previous_sha256)?;
+        self.require_hash(&self.root.join(BINARIES[2]), &record.target_sha256)?;
+        self.require_hash(&self.root.join(BINARIES[1]), &record.previous_sha256)?;
         lifecycle.require_running(&live)?;
         verify_version(&live, &record.target, &record.platform)?;
         self.require_hash(&live, &record.target_sha256)?;
@@ -275,12 +302,12 @@ impl Transaction {
             return Err(invalid("transaction not armed for recovery"));
         }
         self.require_unchanged(&record)?;
-        let live = self.root.join("worker");
+        let live = self.root.join(BINARIES[0]);
         if journal.phase == Phase::Staged {
             // No activation was armed. Preserve a healthy old process. If it
             // exited meanwhile, restart only after independent stopped evidence.
             self.require_hash(&live, &record.previous_sha256)?;
-            self.require_hash(&self.root.join("previous"), &record.previous_sha256)?;
+            self.require_hash(&self.root.join(BINARIES[1]), &record.previous_sha256)?;
             if lifecycle.require_running(&live).is_err() {
                 lifecycle.require_stopped(&live)?;
                 verify_version(&live, &record.previous, &record.platform)?;
@@ -296,10 +323,10 @@ impl Transaction {
         if hash != record.previous_sha256 && hash != record.target_sha256 {
             return Err(invalid("unknown current executable; retain recovery"));
         }
-        self.require_hash(&self.root.join("previous"), &record.previous_sha256)?;
+        self.require_hash(&self.root.join(BINARIES[1]), &record.previous_sha256)?;
         lifecycle.stop(&live)?;
         if hash == record.target_sha256 {
-            self.copy_binary(&self.root.join("previous"), "worker", &record.previous_sha256, true)?;
+            self.copy_binary(&self.root.join(BINARIES[1]), BINARIES[0], &record.previous_sha256, true)?;
         }
         self.require_hash(&live, &record.previous_sha256)?;
         verify_version(&live, &record.previous, &record.platform)?;
@@ -325,9 +352,24 @@ impl Transaction {
                 return Err(invalid("fixture transaction lock differs"));
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            use crate::lifecycle::windows::{identity, open_lock, pin_root, private_acl};
+            let pinned = pin_root(&self.root)?;
+            let current = pinned.last().ok_or_else(|| invalid("missing pinned fixture root"))?;
+            let held = self.pinned.last().ok_or_else(|| invalid("missing pinned fixture root"))?;
+            if identity(current, true)? != identity(held, true)? {
+                return Err(invalid("locked fixture root differs"));
+            }
+            let lock = open_lock(&self.root, false)?;
+            private_acl(&self._lock, false)?;
+            if identity(&lock, false)? != identity(&self._lock, false)? {
+                return Err(invalid("fixture transaction lock differs"));
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
         return Err(io::Error::new(ErrorKind::Unsupported, "native installation binding not qualified"));
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         Ok(())
     }
 
@@ -403,8 +445,30 @@ impl Transaction {
             output.as_file().set_permissions(fs::Permissions::from_mode(0o700))?;
         }
         output.as_file().sync_all()?;
+        #[cfg(windows)]
+        crate::lifecycle::windows::private_acl(output.as_file(), false)?;
+        #[cfg(windows)]
+        self.require_locked_root()?;
         let destination = self.root.join(name);
         if replace {
+            #[cfg(windows)]
+            {
+                use std::os::windows::ffi::OsStrExt;
+                use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+                // The independently verified previous/candidate copies and
+                // Applying journal already exist. Never ignore ACL errors.
+                open_regular(&destination)?;
+                let staged = output.into_temp_path();
+                let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+                let from = wide(staged.as_ref());
+                let to = wide(&destination);
+                if unsafe { ReplaceFileW(to.as_ptr(), from.as_ptr(), std::ptr::null(), 0,
+                    std::ptr::null(), std::ptr::null()) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                self.require_hash(&destination, expected)?;
+            }
+            #[cfg(not(windows))]
             output.persist(destination).map_err(|error| error.error)?;
         } else {
             output.persist_noclobber(destination).map_err(|error| error.error)?;
@@ -457,6 +521,7 @@ pub(crate) fn fixture_root_identity(root: &Path) -> io::Result<(u64, u64)> {
     Ok((meta.dev(), meta.ino()))
 }
 
+#[cfg(not(windows))]
 pub(crate) fn verify_metadata(meta: &fs::Metadata) -> io::Result<()> {
 
     if !meta.is_file() {
@@ -472,6 +537,12 @@ pub(crate) fn verify_metadata(meta: &fs::Metadata) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn open_regular(path: &Path) -> io::Result<File> {
+    crate::lifecycle::windows::open_regular(path)
+}
+
+#[cfg(not(windows))]
 fn open_regular(path: &Path) -> io::Result<File> {
 
     verify_metadata(&fs::symlink_metadata(path)?)?;

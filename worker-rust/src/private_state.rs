@@ -19,12 +19,13 @@ use ring::rand::{SecureRandom, SystemRandom};
 use std::{
     fs::{DirBuilder, File},
     io,
-    net::{Ipv4Addr, Ipv6Addr},
     os::fd::AsRawFd,
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+
+pub use crate::config::validate_origin;
 
 const STATE_LIMIT: usize = 128 * 1024;
 pub const CONFIG_NAME: &str = "synthetic-config.json";
@@ -1081,16 +1082,7 @@ fn read_enrollment(
         .map_err(|_| invalid("WORKER_STATE_INVALID"))?;
     let state: State =
         serde_json::from_slice(&state_bytes).map_err(|_| invalid("WORKER_STATE_INVALID"))?;
-    validate_origin(&config.server_url)?;
-    validate_origin(&state.server_url)?;
-    if config.server_url != state.server_url || config.allow_insecure_http {
-        return Err(invalid("WORKER_ENROLLED_ORIGIN_MISMATCH"));
-    }
-    // Validate the keypair; never expose the private PEM in a returned view.
-    let identity = Identity::from_state(&state).map_err(|_| invalid("WORKER_IDENTITY_INVALID"))?;
-    if state.name.trim().is_empty() || state.enrolled_at.trim().is_empty() {
-        return Err(invalid("WORKER_STATE_INVALID"));
-    }
+    let identity = Identity::from_enrollment(&config, &state)?;
     check_private_home(root, path, home_identity)?;
     // Detect ordinary edits between config and state reads.
     if *config_bytes != *root.read_private(config_name, STATE_LIMIT)?
@@ -1228,65 +1220,6 @@ impl Drop for FixtureHome {
             let _ = std::fs::remove_dir(&self.path);
         }
     }
-}
-
-/// Deliberately strict ASCII HTTPS origin subset, not a general URL parser.
-/// No network resolution, userinfo, path, query, fragment, or normalization.
-pub fn validate_origin(value: &str) -> io::Result<()> {
-    let denied = || invalid("WORKER_SERVER_URL_INVALID");
-    let authority = value.strip_prefix("https://").ok_or_else(denied)?;
-    if authority.is_empty() || authority.len() > 300 || !authority.is_ascii() {
-        return Err(denied());
-    }
-    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
-        let (host, suffix) = bracketed.split_once(']').ok_or_else(denied)?;
-        host.parse::<Ipv6Addr>().map_err(|_| denied())?;
-        let port = if suffix.is_empty() {
-            None
-        } else {
-            Some(suffix.strip_prefix(':').ok_or_else(denied)?)
-        };
-        (host, port)
-    } else {
-        let (host, port) = match authority.split_once(':') {
-            Some((host, port)) => (host, Some(port)),
-            None => (authority, None),
-        };
-        if host.is_empty() || host.len() > 253 {
-            return Err(denied());
-        }
-        if host.parse::<Ipv4Addr>().is_err() {
-            // Reject alternate all-numeric IP spellings and ambiguous numeric TLDs.
-            let last = host.rsplit('.').next().ok_or_else(denied)?;
-            if !last.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
-                return Err(denied());
-            }
-            for label in host.split('.') {
-                if label.is_empty()
-                    || label.len() > 63
-                    || label.starts_with('-')
-                    || label.ends_with('-')
-                    || !label
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-                {
-                    return Err(denied());
-                }
-            }
-        }
-        (host, port)
-    };
-    if host.is_empty() {
-        return Err(denied());
-    }
-    if let Some(port) = port
-        && (port.is_empty()
-            || !port.bytes().all(|byte| byte.is_ascii_digit())
-            || port.parse::<u16>().ok().filter(|port| *port != 0).is_none())
-    {
-        return Err(denied());
-    }
-    Ok(())
 }
 
 #[cfg(test)]
