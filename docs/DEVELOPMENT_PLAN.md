@@ -1,5 +1,16 @@
 # MCP Worker 4.1 — current release checkpoint
 
+## Current repository checkpoint — 2026-12-13
+
+Main and DEV contain the Rust-first cleanup and Web installer pin fix at
+`109c7dfa91a8f2cdfa6184925bd0770dfccd7eb6`. The verified manifest SHA-256 is
+`e252a4bcc51fcc5127ed9ba47049820b924915222e5e7730b5c265c911881a9f`.
+114 historical artifact paths were removed from HEAD (not Git history); the
+4.1.2 and 2.4.5 native test bundles remain. The Web cleanup and independent
+installer pin contract were built and targeted-verified; Rust binaries and
+Go compatibility remain unchanged. Browser and clean-host installer
+qualification are deferred. The updated Web is not deployed.
+
 ## Current owner-managed baseline — 2026-12-13
 
 Gateway 4.1.4 and the Rust Quick Install Web UI were accepted on the owner

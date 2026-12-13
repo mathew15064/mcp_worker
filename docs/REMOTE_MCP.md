@@ -2,7 +2,7 @@
 
 mcp_worker is model-agnostic: it can be used from **any client that implements the required remote MCP transport and OAuth 2.0 authorization-code / PKCE flow**. ChatGPT is one example, not a required runtime or an exclusive integration. Other chat apps, agents and IDE clients need to be checked individually for remote MCP/OAuth support; a generic chat interface without MCP support cannot connect directly.
 
-**The chat client handles conversation; mcp_worker handles authorized tool routing; the lightweight Go Worker runs on your machine.** You do not need to install Codex CLI, Claude Code or another AI coding-agent runtime on the Worker host. The Worker itself is still required. For installation, see [Quick Setup](QUICKSTART.md) and [Go Worker](../worker/README.md).
+**The chat client handles conversation; mcp_worker handles authorized tool routing; the native Worker runs on your machine.** You do not need to install Codex CLI, Claude Code or another AI coding-agent runtime on the Worker host. The Worker itself is still required. For installation, see [Quickstart](QUICKSTART.md), [Rust Worker](../worker-rust/README.md) and [legacy Go Worker](../worker/README.md).
 
 The default standalone endpoint is loopback HTTP; a cloud connector cannot
 reach it. Do not forward the standalone HTTP port or expose the SQLite database volume. Remote
@@ -97,8 +97,9 @@ initially; use terminal and offline_access only when required. Do not paste
 secrets into chat or issue reports.
 
 Approve consent as the correct owner. Refresh the client's tool list, call
-runtime_info with empty arguments, and confirm the expected commit and 15
-tools in Audit Log. Then verify terminal_list and only the intended Worker
+runtime_info with empty arguments, and confirm the expected runtime version,
+source fingerprint and 16-tool catalog. Git SHA may be absent at runtime;
+correlate the independently verified artifact with the release commit. Then verify terminal_list and only the intended Worker
 profiles; test a harmless workspace operation before allowing writes or
 shell execution. Disable/revoke the client if the configuration is wrong.
 For a remote Worker use HTTPS/WSS, not --insecure-http. Local testing does

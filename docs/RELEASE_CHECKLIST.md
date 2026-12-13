@@ -1,12 +1,21 @@
 # Rust 4.1 release readiness checklist
 
-Scope: SQLite-only Gateway with locally built artifacts on the pinned official
-Debian runtime and separate Go Worker artifacts from reviewed source. Existing-data
-cutover needs separate authorization. Historical image/tag releases are distinct.
+Scope: Rust Gateway 4.1.4, native Worker 3.0.5, Updater 0.1.3 and React UI.
+Use verified Direct Git artifacts and retain the independently pinned legacy
+Personal Go bundle. Existing-data cutover needs separate authorization.
+Historical archive/image/tag releases are distinct.
 
-## Current RC2 and Worker 2.4.5 disposition (2026-12-07)
+## Current repository disposition
 
-Gateway RC2 is deployed and accepted for Personal Self-hosted use. Separate
+Main and DEV were synchronized at cleanup commit `109c7dfa91a8f2cdfa6184925bd0770dfccd7eb6`.
+Smart Build verified all component inputs and manifests; only Web was rebuilt.
+The independent installer pin shell contract passed 8/8 simulated cases.
+Browser regression and clean-host installer qualification remain deferred.
+The updated Web has not been deployed. See [current evidence](DEVELOPMENT_PLAN.md).
+
+## Historical RC2 and Worker 2.4.5 disposition (2026-12-07)
+
+Gateway RC2 was deployed and accepted for Personal Self-hosted use. Separate
 owner-managed Worker 2.4.5 Linux/Windows amd64 artifacts are published and accepted
 on the reachable fleet within the recorded scope. One offline target remains
 pending. Stable is HOLD; no new signed release, GitHub Release or tag exists.
@@ -29,7 +38,7 @@ claim that Stable exists or all gates have passed.
 ## Candidate checklist
 
 - [ ] Source tree clean, Cargo.lock, web/package-lock.json and worker-go/go.sum match reviewed manifests, one SQLite runtime adapter and no MySQL library/image/importer; record the exact Git SHA.
-- [ ] Locked Rust regression, strict Clippy, React typecheck/build/lint, Go tests and cross-builds, and no unexpected skips; verify the fifteen unchanged legacy schemas and the full sixteen-tool catalog.
+- [ ] Locked Rust regression, strict Clippy, React typecheck/build/lint, applicable legacy Go tests and cross-builds, and no unexpected skips; verify the fifteen unchanged legacy schemas and the full sixteen-tool catalog.
 - [ ] Build application artifacts once from the reviewed source; record immutable source/artifact identities, outer and inner manifests, pinned runtime digest, non-root access and private SQLite volume. Verify provenance limitations and published bytes; no custom application image is required.
 - [ ] Run isolated fresh `sh quick-setup.sh --init` with independently reviewed manifest pin, Admin login, User/OAuth PKCE, Worker registration, WSS, audited tool calls, restart persistence and permission guards. Verify update/rollback against synthetic data; do not initialize an existing volume.
 - [ ] Confirm unauthenticated MCP requests are rejected, retired Dev/Hosted routes return 404 and public signed Worker distribution returns HTTP 503. Verify authenticated pinned Personal distribution. Do **not** disable the gate to claim a release pass.

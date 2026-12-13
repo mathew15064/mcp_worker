@@ -1,6 +1,6 @@
-# Rust gateway — MCP Worker 4.0
+# Rust Gateway — 4.1.4
 
-Current isolated scope and evidence: [development checkpoint](../docs/DEVELOPMENT_PLAN.md).
+Current release scope and historical evidence: [development checkpoint](../docs/DEVELOPMENT_PLAN.md).
 This is not deployment or publication authorization.
 
 ## Runtime
@@ -18,8 +18,9 @@ and Rust concurrently against the same volume.
 
 See [Quickstart](../docs/QUICKSTART.md) and [backup/restore](../docs/BACKUP_RESTORE.md)
 for the root installer, exact origin, trusted proxy and rollback boundaries.
-Personal distribution is separate from the public signed gate, and requires
-both reviewed manifest and commit pins. See [Worker lifecycle](../worker/README.md).
+Rust owner-managed installation and legacy Personal distribution are separate
+from the public signed gate. See [Rust Worker](../worker-rust/README.md),
+[legacy Go lifecycle](../worker/README.md) and the independent release pins.
 
 ## Local development
 

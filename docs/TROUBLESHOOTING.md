@@ -1,8 +1,9 @@
 # Troubleshooting
 
-Use the saved installer environment and project. The examples below use
-the default Quick Setup container and .env.setup; substitute the exact values
-for an isolated/custom installation.
+Use the actual approved Gateway deployment and installed Worker service.
+Legacy Quick Setup examples use .env.setup and its default container name;
+substitute the verified values for the relevant deployment. Never use a fresh
+installer to repair an existing instance.
 
 | Symptom | Check / safe action |
 |---|---|
@@ -14,7 +15,7 @@ for an isolated/custom installation.
 | DEGRADED | Check SQLite file integrity, local disk/volume permissions and schema version; preserve APP_ENCRYPTION_KEY. |
 | Login fails | Use the original installer env privately; check cookies, HTTPS/proxy settings and rate limits. |
 | MCP 401 / 403 | Check token expiry, client enabled state, consent owner, scopes and profile ownership. Reauthorize; do not bypass auth. |
-| Worker offline | Check worker_mcp status, worker_mcp logs, Admin online state, DNS/TLS and outbound WSS. Use explicit loopback HTTP only for local testing. |
+| Worker offline | Check the installed systemd unit and journal for Rust, or the legacy Go CLI status/logs. Check Admin presence, DNS/TLS and outbound WSS. Use explicit loopback HTTP only for local testing. |
 | Install checksum/signature failure | Stop; obtain matching artifacts and trusted key from an approved source. Never bypass integrity checks. |
 | Worker upgrade failure | Preserve identity/config; check previous runtime and connection. Follow Worker rollback instructions. |
 | Lost installer env | Restore the matching env and volumes from backup; do not regenerate secrets. |
@@ -25,8 +26,11 @@ Useful local diagnostics (review/redact output before sharing):
     docker logs --tail=100 mcp_worker-server
     curl -fsS http://127.0.0.1:3333/healthz
     curl -fsS http://127.0.0.1:3333/readyz
-    worker_mcp version
-    worker_mcp status
+
+For a Rust Worker, use the exact installed executable with `version` and
+inspect its actual systemd service with `systemctl status` and
+`journalctl -u`. Legacy Go installations retain their status/logs commands.
+See [Rust Worker](../worker-rust/README.md) or [legacy Go](../worker/README.md).
 
 A process-health success is not database readiness or Worker authentication.
 Audit Log and runtime_info provide evidence for authenticated calls. If a

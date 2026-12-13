@@ -1,4 +1,18 @@
-# Quick Setup — Rust 4.1 artifact runtime
+# Quickstart — Rust-first deployment
+
+## Current Direct Git workflow
+
+Start with the [root README](../README.md) for the exact reviewed Git and
+manifest pins, and [release engineering](RELEASE_ENGINEERING.md) for build
+and deployment boundaries. The repository includes the Rust Gateway, React
+UI and native Worker/Updater bundle in `dist/`. The Personal Go bundle is
+separate. The reusable Direct Deploy driver remains a DEV candidate; do not
+assume it is an approved fresh-install or production-cutover procedure.
+
+For a fresh Linux AMD64 Worker, see [Rust Worker](../worker-rust/README.md).
+For OAuth clients see [Remote MCP](REMOTE_MCP.md).
+
+## Historical Quick Setup archive workflow
 
 This guide retains the qualified historical Gateway RC2 archive-based fresh
 installation procedure. The current owner deployment uses Gateway 4.1.4 and
@@ -17,7 +31,7 @@ once, independently of application releases:
 docker pull --platform linux/amd64 docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ```
 
-Use the [current immutable Gateway RC2 download instructions](RELEASE_ENGINEERING.md#current-immutable-artifacts).
+Use the [historical immutable Gateway RC2 download instructions](RELEASE_ENGINEERING.md#current-immutable-artifacts).
 The approved RC2 archive is available as Git-tracked files, not a GitHub Release.
 Verify the outer manifest and archive before extraction, extract only the
 reviewed payload into a new owner-controlled version directory, and verify its

@@ -1,8 +1,12 @@
-# AGENTS.md — MCP Worker 4.0
+# AGENTS.md — MCP Worker
 
 ## Scope and provenance
 
-Development on Arch Linux, branch `dev/laravel-rust-v4`, baseline `702d72bf369e47dfff446fc90a141e0ef2c763da`. This is the owner's 23-rule condensed checklist recovered from the 2026-12-04 CURRENT checkpoint, not a verbatim original. Reconcile against the original rules if available. Existing README, CONTRIBUTING.md, SECURITY.md and docs/SECURITY_MODEL.md security and release constraints continue to apply. The owner authorized scoped V4 development and isolated cleanup only. The current evidence and retained limitations are indexed in docs/DEVELOPMENT_PLAN.md.
+Current development is Rust-first (Gateway 4.1.4, Worker 3.0.5, Updater 0.1.3),
+with 16 MCP tools, React UI, Direct Git artifacts and retained Go compatibility.
+Main and DEV were synchronized at the cleanup commit `109c7df`.
+
+Historical rule provenance: development on Arch Linux, branch `dev/laravel-rust-v4`, baseline `702d72bf369e47dfff446fc90a141e0ef2c763da`. This is the owner's 23-rule condensed checklist recovered from the 2026-12-04 CURRENT checkpoint, not a verbatim original. Reconcile against the original rules if available. Existing README, CONTRIBUTING.md, SECURITY.md and docs/SECURITY_MODEL.md security and release constraints continue to apply. The owner authorized scoped V4 development and isolated cleanup only. The current evidence and retained limitations are indexed in docs/DEVELOPMENT_PLAN.md.
 
 ## Master coding rules
 

@@ -1,13 +1,17 @@
-# MCP Worker 4.1 architecture
+# Architecture — Rust Gateway, Worker and Updater
 
 The Rust gateway is the only active application backend. React renders the
-same-origin dashboard; standalone Go Workers initiate authenticated outbound
-WSS. There is one SQLite app-data volume, no additional database or queue
+same-origin dashboard; native Rust Workers initiate authenticated outbound
+WSS. Go Workers remain supported for legacy installations. There is one SQLite app-data volume, no additional database or queue
 service. The retired Node runtime is an independent rollback artifact.
 
 ## Boundaries
 
-- Root Dockerfile packages the optimized Rust executable, reviewed web/dist
+- Direct Git keeps the Gateway executable, UI and native Worker/Updater bundle
+  in `dist/`. Builds run on DEV; the existing Personal Go bundle is mounted
+  separately. The independent Updater performs owner-approved local maintenance
+  and rollback; it is not an always-running service or automatic updater.
+- The historical root Dockerfile packages the optimized Rust executable, reviewed web/dist
   output and pinned eight-platform Personal Worker bundle. The build context
   contains no source, secrets or databases.
 - Explicit serve loads validated ENV and an existing compatible private
@@ -27,7 +31,10 @@ service. The retired Node runtime is an independent rollback artifact.
   Node does not honor that lease: stop it before cutover or rollback.
 - OAuth/PKCE, CSRF, Passkeys, Turnstile, audit, encrypted settings, signed Worker
   challenges, ownership and operation-specific scopes are enforced server-side.
-- Personal distribution uses mandatory commit and manifest SHA-256 pins,
+- Rust Quick Install for fresh Linux AMD64 hosts is owner-managed and unsigned.
+  The latest Web command requires an independent installer checksum before
+  execution; independent package and enrollment approval still apply.
+- Legacy Personal distribution uses mandatory commit and manifest SHA-256 pins,
   HTTPS and enrollment policy. Public signed routes are independently gated.
   Hosted provisioning and unsigned Dev downloads are retired. Historical
   database values remain readable and cannot authorize Hosted execution.

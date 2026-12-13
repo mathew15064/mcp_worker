@@ -15,14 +15,15 @@ dashboard palette (dark-first), sidebar layout and same-origin deployment.
   actions with server-issued CSRF tokens.
 - Rust browser controllers and UI state service provide the same-origin JSON API.
 
-Business logic, SQLite, OAuth/PKCE, WSS and all 15 MCP tools run in the Rust
+Business logic, SQLite, OAuth/PKCE, WSS and all 16 MCP tools run in the Rust
 gateway. React has no direct database access.
 
 ## Development and verification
 
 From the repository root, run npm --prefix web ci, npm --prefix web run build,
-and npm --prefix web run lint. Output is web/dist/. Package it as /app/public/ui
-in the reviewed Rust runtime. Use npm --prefix web run dev for hot reload with
+and npm --prefix web run lint. Output is web/dist/. For the approved Direct Git workflow use the root
+`./scripts/build.sh auto`; it copies reviewed UI assets into `dist/ui/`.
+The runtime mounts them at /app/public/ui. Use npm --prefix web run dev for hot reload with
 MCP_WORKER_UI_BACKEND set to the isolated gateway address.
 Use the Rust integration and Chromium fixtures for browser contract checks.
 No second server or root Node backend package is required.
@@ -35,7 +36,13 @@ once in a masked dialog and must never be embedded in copied commands.
 Personal enrollment follows the account owner and Admin policy. Existing
 connections are not disabled merely by stopping enrollment issuance.
 
-Personal installer commands use HTTPS with mandatory version/commit/manifest
+Rust Quick Install supports fresh Linux AMD64 systemd machines when allowed
+by enrollment policy. The latest command requests an independently approved
+installer SHA-256 before download and checks the script before execution.
+It is unsigned and does not enable automatic updates. The older deployed UI
+requires independent manual verification before root execution.
+
+Legacy Personal installer commands use HTTPS with mandatory version/commit/manifest
 pins. Linux manual and systemd workflows and macOS/Windows maintenance
 commands remain available under their reviewed conditions. Signed public
 distribution stays gated; Hosted provisioning and unsigned Dev downloads

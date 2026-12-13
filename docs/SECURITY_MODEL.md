@@ -43,6 +43,13 @@ routes. Do not treat an unsigned local artifact as an authenticated
 public release. See [Worker lifecycle](../worker/README.md) and
 [release engineering](RELEASE_ENGINEERING.md).
 
+Rust owner-managed artifacts are unsigned and do not satisfy the canonical
+signed release policy. Independently approve the installer bytes before
+root execution, plus the immutable package manifest and enrollment binding.
+Do not use a checksum from the same download server as a trust root.
+The current repository Web enforces a terminal pin prompt; older deployed
+Web assets do not.
+
 RC1 passed isolated Linux tests, scoped dependency scans and actual external
 HTTPS/ChatGPT integration in the reviewed owner deployment. This is not a
 security certification or evidence for native macOS/Windows installers,
@@ -55,7 +62,7 @@ The optional `@su` prefix in a direct user request describes a specific
 administrative task. It does not change MCP scopes, Worker ownership,
 OS permissions, client approval requirements or platform safety controls.
 The current runtime does not interpret this prefix or implement account
-switching through it. The Go Worker runs as its existing OS account.
+switching through it. The Worker runs as its existing OS account.
 
 For example, `@su - Restart the named service on the named Worker` or
 `@su - Update the named application's Admin credential` identifies an

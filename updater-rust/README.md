@@ -1,8 +1,18 @@
-# Rust Worker Updater — Batch 1 core
+# Rust Worker Updater — 0.1.3
 
-Standalone development crate; not an installed service or an update client yet.
-The existing signed Worker policy remains authoritative. No production trust
-root, network route, shell capability, Worker state or Gateway change is made.
+Independent owner-invoked maintenance executable. The accepted Linux AMD64
+package supports reviewed local enrollment, compatibility checks and updates
+with rollback procedures. It does not run continuously, discover new versions
+automatically or authorize remote activation. Windows native rollout is not
+fully qualified. Keep the existing enrollment, approval and rollback files.
+
+See [current maintenance and immutable pins](../docs/RELEASE_ENGINEERING.md)
+and [Rust Worker](../worker-rust/README.md). Signed remote distribution remains
+separate and disabled. The sections below preserve earlier DEV design and
+qualification records; statements about pending implementation describe those
+batches, not a claim that the current CLI only prints its version.
+
+## Historical Batch 1 core
 
 ## Core boundaries
 

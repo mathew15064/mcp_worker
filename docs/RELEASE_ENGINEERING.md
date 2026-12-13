@@ -29,9 +29,8 @@ and populated offline Cargo registries:
   immutable package and are not replaced by this DEV operation.
 - `dist/BUILD_INPUTS` records component input fingerprints (source,
   lockfile, relevant builder configuration and image), binary/index hashes,
-  historical source/artifact pins and candidate status. The initial retained
-  Updater 0.1.2 has an older source lock than DEV; its observed DEV fingerprint
-  is not a claim that the binary was built from that lock.
+  historical source/artifact pins and candidate status. The historical initial retained Updater 0.1.2 had an older source lock than
+  DEV. Current Updater 0.1.3 has its own immutable package provenance.
 - `dist/SHA256SUMS` binds the exact inventory including nested manifest and
   build inputs. `--verify` checks integrity and input freshness, not
   deployment authorization. Pin its digest independently when approving a
@@ -164,6 +163,11 @@ requirement for this workflow. The existing offline Trivy/CycloneDX image scan
 does not scan mounted application artifacts; do not claim a new scan was run.
 
 ## Current immutable artifacts
+
+The verified repository cleanup and Web security candidate is
+`109c7dfa91a8f2cdfa6184925bd0770dfccd7eb6`, manifest SHA-256
+`e252a4bcc51fcc5127ed9ba47049820b924915222e5e7730b5c265c911881a9f`.
+The new Web remains undeployed; browser regression is deferred.
 
 The active owner-managed Gateway 4.1.4 / Web deployment is pinned to
 `91278d9672a765f95a565308cff09bc5067bcb45`, with top-level manifest SHA-256

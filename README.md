@@ -5,7 +5,7 @@ your own computers and servers. One Rust gateway, one SQLite database,
 a React dashboard and native Workers connected over outbound authenticated WSS.
 No separate AI agent, inbound SSH dependency, Redis or MySQL is required.
 
-## Current architecture
+## Architecture
 
 | Component | Current owner-managed baseline |
 | --- | --- |
@@ -15,11 +15,11 @@ No separate AI agent, inbound SSH dependency, Redis or MySQL is required.
 | Web dashboard | React — `web/` |
 | Build and release | Direct Git, `scripts/` and `dist/` |
 
-The Rust Linux Quick Install endpoint and dashboard assets were deployed
-and verified on 2026-12-13. The Linux fleet has eight accepted Rust Workers.
-Windows Rust rollout and the offline Worker remain deferred. Personal Go
-compatibility for existing installations and other platforms is retained in
-`worker-go/`; see [legacy lifecycle](worker/README.md).
+Rust is the primary implementation. Linux AMD64 is the accepted native
+Worker target; Windows rollout and other native targets are not fully qualified.
+Personal Go compatibility remains available for existing installations and
+legacy platforms. See [Rust Worker](worker-rust/README.md) and
+[legacy Go lifecycle](worker/README.md).
 
 The AI client handles conversation and reasoning; the gateway authorizes and
 routes tool requests; the Worker executes them under its actual OS account.
@@ -30,7 +30,11 @@ Clients must support remote MCP and OAuth 2.0 authorization code with PKCE.
 ### 1. Gateway
 
 Use the independently reviewed immutable Git commit and SHA-256 manifest.
-Current Direct Git deployment baseline:
+Latest verified repository artifact set (source cleanup and installer pin fix):
+[`109c7dfa91a8f2cdfa6184925bd0770dfccd7eb6`](https://github.com/mathew15064/mcp_worker/tree/109c7dfa91a8f2cdfa6184925bd0770dfccd7eb6/dist).
+Manifest SHA-256: `e252a4bcc51fcc5127ed9ba47049820b924915222e5e7730b5c265c911881a9f`.
+
+Separate deployed Gateway/Web baseline (2026-12-13):
 [`91278d9672a765f95a565308cff09bc5067bcb45`](https://github.com/mathew15064/mcp_worker/tree/91278d9672a765f95a565308cff09bc5067bcb45/dist).
 The top-level `dist/SHA256SUMS` SHA-256 is
 `406a4e169fe281af5355f9f9430747050eb312379d33f90d91b5ceb9533b54ea`.
@@ -59,11 +63,10 @@ Install Worker** or **My Workers** page offers Rust Quick Install when
 Personal enrollment policy allows it. The current installer is owner-managed,
 unsigned and requires explicit root authority; it refuses existing Worker
 homes and services. Independently review the installer source and SHA-256
-before executing it as root. The DEV Web command now requires the independently
-approved installer SHA-256 at its first terminal prompt, before downloading or
-executing the script; the deployed 2026-12-13 Web baseline does not yet enforce
-that prompt. A checksum from the download server alone is not a trust root. Obtain the immutable release and
-manifest pins from an independently reviewed source before approval.
+before executing it as root. The latest repository Web command requires an independently approved installer
+SHA-256 before download or execution. The deployed Web baseline does not yet
+enforce that prompt. A server-supplied checksum alone is not a trust root.
+Obtain both installer and release manifest pins independently.
 
 The [Worker and Updater bundle](https://github.com/mathew15064/mcp_worker/tree/aa0392e4d81e2901c1781c63f240da99cd17fcb2/dist/worker)
 uses the independently reviewed nested manifest SHA-256
@@ -102,9 +105,9 @@ See [remote MCP and OAuth](docs/REMOTE_MCP.md).
 | Repositories | `repo_snapshot`, `git_diff`, `code_search` | Inspect source, changes and code |
 | Checks | `check_run` | Run configured checks/tests |
 | Processes | `process_start`, `process_status`, `process_logs`, `process_stop` | Start, inspect and stop managed tasks |
-| Code Mode | `code_mode` | Bounded synchronous JavaScript orchestration of existing tools (Linux Personal Self-hosted RC) |
+| Code Mode | `code_mode` | Bounded synchronous JavaScript orchestration of existing tools (Linux Personal Self-hosted) |
 
-Code Mode accepts an explicit Worker UUID, a JavaScript function body, and an optional timeout. Call tools synchronously as `tools.repo_snapshot({repo: "/workspace/project"})`, omitting the Worker/profile in subcalls, then return JSON. Each operation retains its existing authorization. No automatic retries or transactional rollback. Limits: 20 calls, 32 KiB script, 120 s wall time, 16 MiB engine heap, 128 KiB returned JSON. Code Mode subcalls share an in-memory per-OAuth-client rolling 60-second budget using the existing MCP rate setting. Token refresh does not reset that budget; process restart does. A global capacity cap fails closed. Legacy standalone tools and OAuth endpoint limits remain unchanged. RC2 is operational in the reviewed owner deployment; independent automatic client tool selection is not yet verified. See [security boundaries](docs/SECURITY_MODEL.md).
+Code Mode accepts an explicit Worker UUID, a JavaScript function body, and an optional timeout. Call tools synchronously as `tools.repo_snapshot({repo: "/workspace/project"})`, omitting the Worker/profile in subcalls, then return JSON. Each operation retains its existing authorization. No automatic retries or transactional rollback. Limits: 20 calls, 32 KiB script, 120 s wall time, 16 MiB engine heap, 128 KiB returned JSON. Code Mode subcalls share an in-memory per-OAuth-client rolling 60-second budget using the existing MCP rate setting. Token refresh does not reset that budget; process restart does. A global capacity cap fails closed. Legacy standalone tools and OAuth endpoint limits remain unchanged. Independent automatic client tool selection is not yet verified. See [security boundaries](docs/SECURITY_MODEL.md).
 
 Tools accept `worker: "<UUID>"` for explicit Worker selection. Legacy `profile` arguments remain supported for compatible older workflows.
 
