@@ -313,13 +313,30 @@ function OperatingSystemTabs({
   );
 }
 
-export function WorkerInstallGuide({ mcpEndpoint, distributionApproved = false, personalDistribution }: {
+export function WorkerInstallGuide({ mcpEndpoint, distributionApproved = false, personalDistribution, rustDistribution }: {
   mcpEndpoint: string;
   distributionApproved?: boolean;
   personalDistribution?: UiState['data']['personalDistribution'];
+  rustDistribution?: UiState['data']['rustDistribution'];
 }) {
   const origin = installerOrigin(serverBaseUrl(mcpEndpoint));
   const personalAvailable = personalDistribution?.available === true && Boolean(origin) && personalDistribution.origin === origin;
+  const rustAvailable = rustDistribution?.available === true && Boolean(origin) && rustDistribution.origin === origin &&
+    rustDistribution.channel === 'owner-managed' && rustDistribution.platform === 'linux/amd64' &&
+    /^[0-9]+\.[0-9]+\.[0-9]+$/.test(rustDistribution.version) &&
+    /^[0-9]+\.[0-9]+\.[0-9]+$/.test(rustDistribution.updaterVersion) &&
+    /^[0-9a-f]{40}$/.test(rustDistribution.commit) &&
+    /^[0-9a-f]{64}$/.test(rustDistribution.manifestSha256) &&
+    /^[0-9a-f]{64}$/.test(rustDistribution.installerSha256);
+  const rustCommand = rustAvailable && rustDistribution ? [
+    'worker_tmp="$(mktemp -d /tmp/mcp-rust-install.XXXXXXXX)" && (',
+    `  trap 'rm -f -- "$worker_tmp/install.sh"; rmdir -- "$worker_tmp"' EXIT`,
+    `  status=$(curl -q --proto '=https' --max-redirs 0 --connect-timeout 10 --max-time 30 --max-filesize 65536 -fsS -o "$worker_tmp/install.sh" -w '%{http_code}' ` + origin + '/worker/owner-managed/install-linux-amd64.sh) &&',
+    '  test "$status" = 200 &&',
+    "  printf '%s  %s\\n' " + rustDistribution.installerSha256 + ' "$worker_tmp/install.sh" | sha256sum -c - &&',
+    '  sh "$worker_tmp/install.sh" ' + origin,
+    ')',
+  ].join('\n') : '';
   const personalCommand = (mode: 'systemd' | 'manual' | 'install', platform = 'linux') => [
     'worker_tmp="$(mktemp -d /tmp/mcp-personal.XXXXXXXX)" && (',
     `  trap 'rm -f -- "$worker_tmp/install.sh"; rmdir -- "$worker_tmp"' EXIT`,
@@ -368,11 +385,30 @@ export function WorkerInstallGuide({ mcpEndpoint, distributionApproved = false, 
             (os === 'linux' || personalDistribution.platforms?.includes(os));
           return (
             <TabsContent key={os} value={os} className="min-w-0 space-y-3">
+              {os === 'linux' && rustAvailable && rustDistribution && (
+                <section className="min-w-0 space-y-3 rounded-lg border p-3 sm:p-4" data-rust-quick-install>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold">Rust Quick Install — Linux AMD64</h3>
+                    <span className="rounded-md border px-2 py-1 text-xs text-muted-foreground">Rust v{rustDistribution.version}</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground">Native systemd · Updater {rustDistribution.updaterVersion} · Owner-managed (unsigned)</p>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    New Linux x86_64 machines only. Use an explicit root login (HOME=/root) on your own trusted machine. Independently review the immutable release and confirm its manifest SHA-256 at the terminal prompt. Generate a one-time enrollment token, enter it only at the hidden prompt, then approve the new Worker UUID locally. Existing installations require reviewed maintenance.
+                  </p>
+                  <CommandCopy command={rustCommand} label="Copy Rust Quick Install" />
+                  <details className="min-w-0 text-xs text-muted-foreground">
+                    <summary className="cursor-pointer font-medium">Release pins</summary>
+                    <p className="mt-2 break-all">Artifact commit: {rustDistribution.commit}</p>
+                    <p className="mt-1 break-all">Manifest SHA-256: {rustDistribution.manifestSha256}</p>
+                    <p className="mt-2">The installer checksum protects download consistency; the release pin must be verified independently. This is not a signed release.</p>
+                  </details>
+                </section>
+              )}
               {available && personalDistribution ? (
                 <section className="min-w-0 space-y-4 rounded-lg border p-3 sm:p-4" data-personal-install={os}
                   {...{ ['data-personal-' + os + '-install']: '' }}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold">Personal {platformName[os]} Quick Install</h3>
+                    <h3 className="text-sm font-semibold">Personal {platformName[os]} Quick Install (Go legacy)</h3>
                     <span className="rounded-md border px-2 py-1 text-xs text-muted-foreground">Personal v{personalDistribution.version}</span>
                   </div>
                   <p className="text-xs leading-relaxed text-muted-foreground">
@@ -439,7 +475,7 @@ export function WorkerInstallGuide({ mcpEndpoint, distributionApproved = false, 
         })}
       </Tabs>
       <p className="text-xs leading-relaxed text-muted-foreground">
-        The Personal installer performs enrollment after installation. Enter the one-time token interactively, never in a command.
+        Installers use one-time enrollment. Enter the token interactively, never in a command.
         Existing identity and execution permissions remain unchanged. No fallback to an old GitHub Release is used.
       </p>
     </div>

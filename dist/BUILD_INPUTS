@@ -2,13 +2,11 @@
   "gateway": {
     "output": "mcp-worker",
     "version": "4.1.4",
-    "source_commit": "5b775c6a9549243cef6e16cac4a90d57c1ae9b2e",
-    "origin_artifact_commit": "140b405683f66266eba611d8c8aaa659c9509dcb",
-    "origin_manifest_sha256": "b2c730ec0af971fa68c48b0bd01650cb63b8af9b6f1256170834898a08b4a44a",
-    "sha256": "e452f63e6e74760c17091366892b87092398710ee336189f2d8b2b09ea3a62ce",
-    "input_sha256": "5511647e449137f34c3035125dfe502b6874f781e4a610c2042977dfa2688040",
+    "source_commit": null,
+    "sha256": "641605cdbbfec44ac9735c8e7fd139337d4ce67da94aa4a3793436be7d88d790",
+    "input_sha256": "57fa177da7dce697c784d7cbe3184512b0a28c915a552fe6892cba43be90df6f",
     "dependency_lock_sha256": "47b146534463ca46e4535da33b6aad5511be5fefff651d762f8ce8fc1013bba5",
-    "status": "retained_qualified"
+    "status": "candidate_pending_qualification"
   },
   "worker": {
     "output": "worker/owner-managed-3.0.5-worker_mcp-linux-amd64",
@@ -32,13 +30,11 @@
   },
   "ui": {
     "output": "ui/index.html",
-    "version": "ui-4.1.4-r6",
-    "source_commit": "e09ade9c0df7e6f23d766de10564176e1b07b6ac",
-    "origin_artifact_commit": "09d97fd57da483d4e8e920061ce22db7c9761b59",
-    "origin_manifest_sha256": "d3e8d3aadc93bac361ddfcdf6b868e3c666cbf339c9b85ed31d70452b7ce95e8",
-    "sha256": "85b880b55f127c7821c5889fefe0e7016760e2ea23bef5d6bbc420cccafbcfbf",
-    "input_sha256": "5162abe93bcff5a2b2ffb350e6809266f03de4af75611eb055643ce8e2ae8cc0",
+    "version": null,
+    "source_commit": null,
+    "sha256": "9fc82bbff22e9cf606c40d71ec0e0589df8823c88389cf92a7fe07da0fb0b896",
+    "input_sha256": "788104a66423f4a7059f1d5aa64074ef1fc0054c78f6fd4ea13644bf5ee62e8e",
     "dependency_lock_sha256": "ab95fde372863ee79d2827aec24084401953ad74690c0914b0c4fbf182cea883",
-    "status": "retained_qualified"
+    "status": "candidate_pending_qualification"
   }
 }

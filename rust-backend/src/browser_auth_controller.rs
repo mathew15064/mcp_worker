@@ -539,7 +539,7 @@ fn authorize_view(query:&str) -> Result<Url,Response> {
 
 async fn ui_state(State(context):State<Arc<BrowserContext>>,request:Request) -> Response {
 
-    let mut response = match read_ui_state(&context,request.headers(),request.uri().query(),request.extensions().get::<crate::personal_worker_distribution::PersonalInstallerStatus>()).await {
+    let mut response = match read_ui_state(&context,request.headers(),request.uri().query(),request.extensions().get::<crate::personal_worker_distribution::InstallerStatus>()).await {
         Ok(response) => response,
         Err(response) => response,
     };
@@ -587,7 +587,7 @@ async fn current_public_base(context:&BrowserContext) -> Result<String,Response>
     Ok(base)
 }
 
-async fn read_ui_state(context:&BrowserContext,headers:&HeaderMap,query:Option<&str>,personal_installer:Option<&crate::personal_worker_distribution::PersonalInstallerStatus>) -> Result<Response,Response> {
+async fn read_ui_state(context:&BrowserContext,headers:&HeaderMap,query:Option<&str>,personal_installer:Option<&crate::personal_worker_distribution::InstallerStatus>) -> Result<Response,Response> {
 
     let view = ui_view_path(query)?;
     let path = view.path();
@@ -629,7 +629,8 @@ async fn read_ui_state(context:&BrowserContext,headers:&HeaderMap,query:Option<&
             let database=context.shared.database.connection().ok_or_else(unavailable)?;
             let mut connection=database.lock().await;
             if matches!(crate::services::worker_enrollment_http_service::personal_enrollment_enabled(&mut connection).await,Ok(true)) {
-                data["personalDistribution"]=status.0.clone();
+                if let Some(personal)=&status.personal { data["personalDistribution"]=personal.clone(); }
+                if let Some(rust)=&status.rust { data["rustDistribution"]=rust.clone(); }
             }
         }
     let turnstile = page.turnstile;

@@ -27,6 +27,7 @@ fn main() -> io::Result<()> {
         PathBuf::from("Cargo.toml"),
         PathBuf::from("Cargo.lock"),
         PathBuf::from("build.rs"),
+        PathBuf::from("installers/rust-linux.sh"),
         PathBuf::from("tests/fixtures/baseline-contracts.json"),
     ];
     println!("cargo:rerun-if-changed=src");

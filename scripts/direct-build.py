@@ -18,7 +18,7 @@ COMPONENTS = {"gateway": "rust-backend", "worker": "worker-rust",
               "updater": "updater-rust", "ui": "web"}
 GNU = "rust@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c"
 MUSL = "rust@sha256:1516edc7c08f794dd10cb88f2d23e07d1b95867cd381c1c2178030918166d391"
-NODE = "sha256:2d178f2785b96dfbf62a416ca2e40f50e30150b4ff3320d706f0d96e90600eb3"
+NODE = "node@sha256:2d178f2785b96dfbf62a416ca2e40f50e30150b4ff3320d706f0d96e90600eb3"
 COMMON = [".cargo/config.toml", "Dockerfile.builder", "rust-toolchain.toml",
           "scripts/build.sh", "scripts/verify.sh"]
 

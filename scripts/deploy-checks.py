@@ -323,7 +323,7 @@ def main():
         return
     if action == "fingerprint":
         source = Path(args[0]) / "rust-backend"
-        names = ["Cargo.toml", "Cargo.lock", "build.rs", "tests/fixtures/baseline-contracts.json"]
+        names = ["Cargo.toml", "Cargo.lock", "build.rs", "installers/rust-linux.sh", "tests/fixtures/baseline-contracts.json"]
         h = hashlib.sha256()
         # Match the committed source snapshot consumed by the Rust builder.
         tracked = subprocess.check_output(["git", "-C", str(source.parent), "ls-files", "-z",

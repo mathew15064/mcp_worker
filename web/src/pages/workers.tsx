@@ -485,15 +485,15 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
               <SecurityNote>
                 Generate the token, copy it from the one-time dialog, and paste it at the hidden
                 prompt in the Personal installer or when you run <code className="font-mono">mcp_worker login</code>. Never put
-                the token directly in a command or share it with others. Keep the installed Worker and its identity; use an enabled Personal installer or a reviewed signed installer only for a new machine.
+                the token directly in a command or share it with others. Keep the installed Worker and its identity; use an enabled Rust or Personal installer, or a reviewed signed installer, only for a new machine.
               </SecurityNote>
             )}
           </Section>
           <Section
             title="Connect or install Worker"
-            description="Log in directly by server address. Existing Workers do not need a reinstall; new installations use an enabled Personal installer or an approved signed package."
+            description="Log in directly by server address. Existing Workers do not need a reinstall; new installations use an enabled Rust or Personal installer, or an approved signed package."
           >
-            <WorkerInstallGuide mcpEndpoint={state?.endpoint || ''} distributionApproved={releaseApproved} personalDistribution={state?.data.personalDistribution} />
+            <WorkerInstallGuide mcpEndpoint={state?.endpoint || ''} distributionApproved={releaseApproved} personalDistribution={state?.data.personalDistribution} rustDistribution={state?.data.rustDistribution} />
           </Section>
         </TabsContent>
       </Tabs>

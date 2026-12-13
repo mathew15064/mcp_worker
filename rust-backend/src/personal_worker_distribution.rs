@@ -17,7 +17,31 @@ use crate::services::{worker_enrollment_http_service,worker_lifecycle_service};
 use crate::services::personal_worker_bundle::PersonalWorkerBundle;
 
 #[derive(Clone)]
-pub(crate) struct PersonalInstallerStatus(pub serde_json::Value);
+pub(crate) struct InstallerStatus {
+    pub personal:Option<serde_json::Value>,
+    pub rust:Option<serde_json::Value>,
+}
+
+// Separate owner-managed channel. The script requires an independently reviewed
+// manifest pin and a local OS-owner approval; it cannot adopt signed trust.
+const RUST_INSTALLER:&str = include_str!("../installers/rust-linux.sh");
+const RUST_COMMIT:&str = "aa0392e4d81e2901c1781c63f240da99cd17fcb2";
+const RUST_MANIFEST:&str = "64563359d05ca64f6167e287810a608b479b86a117cfd92813867587cdf273ad";
+
+pub(crate) fn rust_installer_status(origin:&str) -> Option<serde_json::Value> {
+
+    let url=url::Url::parse(origin).ok()?;
+    if url.scheme()!="https" || url.host_str().is_none() || !url.username().is_empty()
+        || url.password().is_some() || url.path()!="/" || url.query().is_some()
+        || url.fragment().is_some() || url.origin().ascii_serialization()!=origin
+        || !origin.strip_prefix("https://")?.bytes().all(|b| b.is_ascii_alphanumeric() || b".:-".contains(&b)) {
+        return None;
+    }
+    Some(serde_json::json!({"available":true,"origin":origin,"platform":"linux/amd64",
+        "channel":"owner-managed","version":"3.0.5","updaterVersion":"0.1.3",
+        "commit":RUST_COMMIT,"manifestSha256":RUST_MANIFEST,
+        "installerSha256":hex::encode(ring::digest::digest(&ring::digest::SHA256,RUST_INSTALLER.as_bytes()).as_ref())}))
+}
 
 struct Distribution {
     database:Arc<DatabaseRuntime>,
@@ -38,12 +62,18 @@ pub(crate) fn router(database:Arc<DatabaseRuntime>,origin:String,bundle:Option<A
         limiter:Mutex::new(EnrollmentLimiter::new()),slots:Arc::new(Semaphore::new(2)),
     });
     Router::new()
+        .route("/worker/owner-managed/install-linux-amd64.sh",get(rust_linux_installer))
         .route("/worker/personal/install-linux.sh",get(linux_installer))
         .route("/worker/personal/install-macos.sh",get(macos_installer))
         .route("/worker/personal/install-windows.ps1",get(windows_installer))
         .route("/worker/personal/manifest",get(manifest))
         .route("/worker/personal/artifact/{commit}/{sha256}/{file}",get(artifact))
         .with_state(state)
+}
+
+async fn rust_linux_installer(State(state):State<Arc<Distribution>>,ConnectInfo(peer):ConnectInfo<SocketAddr>) -> Response {
+
+    installer(state,peer,"rust-linux-amd64").await
 }
 
 /// linux_installer
@@ -73,7 +103,15 @@ async fn installer(state:Arc<Distribution>,peer:SocketAddr,platform:&'static str
     if !state.limiter.lock().await.check(peer.ip(),Instant::now()).allowed {
         return failure(StatusCode::TOO_MANY_REQUESTS,"RATE_LIMITED");
     }
-    let Some(bundle) = state.bundle.clone() else {return failure(StatusCode::SERVICE_UNAVAILABLE,"PERSONAL_BUNDLE_UNAVAILABLE");};
+    let rust = platform=="rust-linux-amd64";
+    let bundle = state.bundle.clone();
+    if rust {
+        if rust_installer_status(&state.origin).is_none() {
+            return failure(StatusCode::SERVICE_UNAVAILABLE,"OWNER_MANAGED_INSTALLER_UNAVAILABLE");
+        }
+    } else if bundle.is_none() {
+        return failure(StatusCode::SERVICE_UNAVAILABLE,"PERSONAL_BUNDLE_UNAVAILABLE");
+    }
     let Some(database) = state.database.connection() else {return failure(StatusCode::SERVICE_UNAVAILABLE,"DATABASE_UNAVAILABLE");};
     {
         let mut connection=database.lock().await;
@@ -82,6 +120,11 @@ async fn installer(state:Arc<Distribution>,peer:SocketAddr,platform:&'static str
         }
     }
     let Ok(slot)=state.slots.clone().try_acquire_owned() else {return failure(StatusCode::SERVICE_UNAVAILABLE,"PERSONAL_DOWNLOAD_BUSY");};
+    if rust {
+        return (StatusCode::OK,[(header::CONTENT_TYPE,"text/x-shellscript; charset=utf-8"),
+            (header::CACHE_CONTROL,"no-store"),(header::X_CONTENT_TYPE_OPTIONS,"nosniff")],RUST_INSTALLER).into_response();
+    }
+    let Some(bundle)=bundle else {return failure(StatusCode::SERVICE_UNAVAILABLE,"PERSONAL_BUNDLE_UNAVAILABLE");};
     let origin=state.origin.clone();
     let result=tokio::task::spawn_blocking(move || {
         let script=match platform {
@@ -309,6 +352,45 @@ mod tests {
                 .execute(&mut *connection).await.expect("disable policy");
         }
         assert_eq!(request(&route,manifest_path,Some(admin.token.as_str()),10).await.status(),StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn rust_script_is_independent_of_legacy_bundle_and_policy_bound() {
+
+        let runtime=Arc::new(DatabaseRuntime::for_tests(database().await));
+        let route=router(runtime.clone(),ORIGIN.to_owned(),None);
+        let path="/worker/owner-managed/install-linux-amd64.sh";
+        let status=rust_installer_status(ORIGIN).expect("HTTPS status");
+        assert_eq!(status["platform"],"linux/amd64");
+        assert_eq!(status["channel"],"owner-managed");
+        assert_eq!(status["version"],"3.0.5");
+        assert_eq!(status["updaterVersion"],"0.1.3");
+        assert_eq!(status["commit"],RUST_COMMIT);
+        assert_eq!(status["manifestSha256"],RUST_MANIFEST);
+        let response=request(&route,path,None,20).await;
+        assert_eq!(response.status(),StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL],"no-store");
+        assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS],"nosniff");
+        let bytes=to_bytes(response.into_body(),65536).await.expect("Rust installer");
+        assert_eq!(&bytes[..],RUST_INSTALLER.as_bytes());
+        assert_eq!(status["installerSha256"],sha(&bytes));
+        assert!(RUST_INSTALLER.contains(&format!("artifact_commit={RUST_COMMIT}")));
+        assert!(RUST_INSTALLER.contains(&format!("manifest_sha={RUST_MANIFEST}")));
+        assert!(RUST_INSTALLER.contains("Independently verified manifest SHA-256:"));
+        assert!(RUST_INSTALLER.contains("Type the Worker UUID to approve"));
+        assert_eq!(request(&route,"/worker/personal/install-linux.sh",None,20).await.status(),StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(request(&route,"/worker/owner-managed/install-windows.ps1",None,20).await.status(),StatusCode::NOT_FOUND);
+        for origin in ["http://fixture.invalid","https://user@fixture.invalid","https://fixture.invalid/path","https://fixture.invalid?bad=1"] {
+            assert!(rust_installer_status(origin).is_none());
+            let invalid=router(runtime.clone(),origin.to_owned(),None);
+            assert_eq!(request(&invalid,path,None,21).await.status(),StatusCode::SERVICE_UNAVAILABLE);
+        }
+        {
+            let mut connection=runtime.connection().expect("DB").lock().await;
+            sqlx::query("INSERT INTO system_settings (key,value,updated_at) VALUES ('workers.personal_enrollment.enabled','false','2026-12-06')")
+                .execute(&mut *connection).await.expect("disable policy");
+        }
+        assert_eq!(request(&route,path,None,20).await.status(),StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

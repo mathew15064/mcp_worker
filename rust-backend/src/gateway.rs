@@ -51,7 +51,7 @@ struct BrowserDocuments {
     admin:AdminIdentity,
     public_dir:PathBuf,
     policy_slots:tokio::sync::Semaphore,
-    personal_installer:Option<crate::personal_worker_distribution::PersonalInstallerStatus>,
+    personal_installer:crate::personal_worker_distribution::InstallerStatus,
     stopping:AtomicBool,
     local_http_cookie:bool,
     trusted_proxy:Option<IpAddr>,
@@ -277,8 +277,10 @@ async fn run_gateway(database:DatabaseRuntime,mut config:DevConfig,listener:TcpL
     let router = crate::gateway_router::canonical_gateway_router(shared.clone(),admin.clone(),worker.clone(),config.application_key,login_policy)
         .ok_or("canonical gateway composition refused")?;
     let personal_bundle = personal_bundle.map(Arc::new);
-    let personal_installer = personal_bundle.as_ref().and_then(|bundle|bundle.personal_installer_status(&origin))
-        .map(crate::personal_worker_distribution::PersonalInstallerStatus);
+    let personal_installer = crate::personal_worker_distribution::InstallerStatus {
+        personal:personal_bundle.as_ref().and_then(|bundle|bundle.personal_installer_status(&origin)),
+        rust:crate::personal_worker_distribution::rust_installer_status(&origin),
+    };
     let router = router.merge(crate::personal_worker_distribution::router(shared.database.clone(),origin.clone(),personal_bundle));
     let passkeys=Arc::new(crate::passkey_controller::PasskeyEndpoint::new(shared.clone(),admin.clone(),bindings,config.passkeys_enabled).ok_or("invalid passkey configuration")?);
     let documents = Arc::new(BrowserDocuments {passkeys:passkeys.clone(),shared,worker:worker.clone(),admin,public_dir,policy_slots:tokio::sync::Semaphore::new(8),personal_installer,stopping:AtomicBool::new(false),local_http_cookie,trusted_proxy});
@@ -370,9 +372,7 @@ async fn runtime_boundary(State(documents):State<Arc<BrowserDocuments>>,mut requ
 async fn browser_document(State(documents):State<Arc<BrowserDocuments>>,mut request:Request,next:Next) -> Response {
 
     if let Err(response)=crate::passkey_controller::revalidate_session(&documents.passkeys,request.headers()).await {return response;}
-    if let Some(status)=&documents.personal_installer {
-        request.extensions_mut().insert(status.clone());
-    }
+    request.extensions_mut().insert(documents.personal_installer.clone());
     let path = request.uri().path();
     // Settings must affect the running application, not only its UI.
     if matches!(path,"/mcp"|"/oauth/register"|"/oauth/authorize"|"/oauth/token"|"/oauth/revoke"

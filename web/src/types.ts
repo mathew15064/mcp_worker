@@ -148,6 +148,7 @@ export interface PageData {
   consent?: Consent;
   release?: { productionDistributionApproved: boolean; decision: string };
   personalDistribution?: { available: true; origin: string; version: string; commit: string; manifestSha256: string; platforms?: Array<'linux' | 'macos' | 'windows'> };
+  rustDistribution?: { available: true; origin: string; platform: 'linux/amd64'; channel: 'owner-managed'; version: string; updaterVersion: string; commit: string; manifestSha256: string; installerSha256: string };
 
 }
 export interface UiState {
