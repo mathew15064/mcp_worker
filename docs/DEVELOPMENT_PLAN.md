@@ -2,7 +2,21 @@
 
 ## Current repository checkpoint — 2026-12-13
 
-Main and DEV contain the Rust-first cleanup and Web installer pin fix at
+Restructure M1–M5: the source checkpoint is `8b9ab1badc207f3fb9a4109a7de9022d31beed95`.
+Gateway 4.1.5, Worker 3.0.6 and Updater 0.1.4 were built offline; Web was
+retained byte-for-byte. Manifest SHA-256: `5534ab36da532ca08257a3a855c141212b11a55f26e0e6a0b8c81530e3a9d150`.
+Native bundle manifest: `cf2cb35dd94769bb9edbbeb9bb893d6fb6d8800b6dca136e254d93033a25f073`.
+Gateway locked regression: 253 passed, zero failed, one ignored (Git fixture).
+Worker selected library, dependencies, state, protocol and release suites
+passed (one release-size fixture ignored); Updater 26 passed, one native
+systemd fixture ignored. ELF 3/3, top manifest 19/19 and nested 6/6 passed.
+Native compatibility/lifecycle, dependency review, clean-host installer,
+remaining browser qualification and independent release approval are pending.
+Quick Install retains the older pins; no production deployment.
+
+## Previous repository cleanup checkpoint — 2026-12-13
+
+The previous main and DEV contained the Rust-first cleanup and Web installer pin fix at
 `109c7dfa91a8f2cdfa6184925bd0770dfccd7eb6`. The verified manifest SHA-256 is
 `e252a4bcc51fcc5127ed9ba47049820b924915222e5e7730b5c265c911881a9f`.
 114 historical artifact paths were removed from HEAD (not Git history); the

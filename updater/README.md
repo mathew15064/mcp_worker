@@ -1,4 +1,7 @@
-# Rust Worker Updater — 0.1.3
+# Rust Worker Updater — 0.1.4 candidate
+
+The accepted package remains 0.1.3. The 0.1.4 candidate requires native
+compatibility/lifecycle qualification and independent owner approval.
 
 Independent owner-invoked maintenance executable. The accepted Linux AMD64
 package supports reviewed local enrollment, compatibility checks and updates

@@ -1,6 +1,6 @@
 # Administration and development reference
 
-This document describes the Rust Gateway 4.1.4 Admin, OAuth and Worker interfaces.
+This document describes the Rust Gateway 4.1.5 candidate Admin, OAuth and Worker interfaces; production remains 4.1.4.
 
 ## Storage
 

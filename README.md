@@ -7,15 +7,17 @@ No separate AI agent, inbound SSH dependency, Redis or MySQL is required.
 
 ## Architecture
 
-| Component | Current owner-managed baseline |
+| Component | Repository candidate |
 | --- | --- |
-| Rust Gateway | 4.1.4 — `gateway/` |
-| Native Rust Worker | 3.0.5, Linux AMD64 — `worker/` |
-| Rust Updater | 0.1.3, Linux AMD64 — `updater/` |
+| Rust Gateway | 4.1.5 — `gateway/` |
+| Native Rust Worker | 3.0.6, Linux AMD64 — `worker/` |
+| Rust Updater | 0.1.4, Linux AMD64 — `updater/` |
 | Web dashboard | React — `web/` |
 | Build and release | Direct Git, `scripts/` and `dist/` |
 
-Rust is the primary implementation. Linux AMD64 is the accepted native
+The repository candidate is built and regression-tested, not approved for
+production or native distribution. Production remains Gateway 4.1.4, Worker
+3.0.5 and Updater 0.1.3. Rust is the primary implementation. Linux AMD64 is the accepted native
 Worker target; Windows rollout and other native targets are not fully qualified.
 Personal Go compatibility remains available for existing installations and
 legacy platforms. See [Rust Worker](worker/README.md) and
@@ -30,9 +32,13 @@ Clients must support remote MCP and OAuth 2.0 authorization code with PKCE.
 ### 1. Gateway
 
 Use the independently reviewed immutable Git commit and SHA-256 manifest.
-Latest verified repository artifact set (source cleanup and installer pin fix):
-[`109c7dfa91a8f2cdfa6184925bd0770dfccd7eb6`](https://github.com/mathew15064/mcp_worker/tree/109c7dfa91a8f2cdfa6184925bd0770dfccd7eb6/dist).
-Manifest SHA-256: `e252a4bcc51fcc5127ed9ba47049820b924915222e5e7730b5c265c911881a9f`.
+Repository [candidate artifacts](dist/) (not release-approved).
+Build source checkpoint: `8b9ab1badc207f3fb9a4109a7de9022d31beed95`.
+Manifest SHA-256: `5534ab36da532ca08257a3a855c141212b11a55f26e0e6a0b8c81530e3a9d150`.
+Native bundle manifest: `cf2cb35dd94769bb9edbbeb9bb893d6fb6d8800b6dca136e254d93033a25f073`.
+Gateway regression: 253 passed, 0 failed, 1 ignored. Native compatibility,
+lifecycle, dependency review and independent approval remain outstanding.
+Pin the artifact-bearing commit separately from the source checkpoint.
 
 Separate deployed Gateway/Web baseline (2026-12-13):
 [`91278d9672a765f95a565308cff09bc5067bcb45`](https://github.com/mathew15064/mcp_worker/tree/91278d9672a765f95a565308cff09bc5067bcb45/dist).
@@ -47,9 +53,9 @@ Build on DEV only, with pinned builders and locked dependencies:
 ./scripts/build.sh auto --verify
 ```
 
-The DEV layout migration changes Rust build inputs; existing immutable artifacts
-remain pinned to their original source commits until separately rebuilt and
-qualified under the version gate. Unchanged inputs otherwise reuse artifacts. Integrity verification
+The layout migration rebuilt the three Rust components under the version
+gate; Web inputs and assets are unchanged. Older immutable artifacts and
+approvals remain pinned to their original commits. Integrity verification
 is not release authorization. The current deployment retains the separate
 reviewed Personal Go bundle and the persistent SQLite mount. It uses the
 previously accepted cutover and independent rollback procedure; the reusable
@@ -73,7 +79,7 @@ SHA-256 before download or execution. The deployed Web baseline does not yet
 enforce that prompt. A server-supplied checksum alone is not a trust root.
 Obtain both installer and release manifest pins independently.
 
-The [Worker and Updater bundle](https://github.com/mathew15064/mcp_worker/tree/aa0392e4d81e2901c1781c63f240da99cd17fcb2/dist/worker)
+The Quick Install [Worker 3.0.5 and Updater 0.1.3 bundle](https://github.com/mathew15064/mcp_worker/tree/aa0392e4d81e2901c1781c63f240da99cd17fcb2/dist/worker)
 uses the independently reviewed nested manifest SHA-256
 `64563359d05ca64f6167e287810a608b479b86a117cfd92813867587cdf273ad`.
 The [installer source at the deployed commit](https://github.com/mathew15064/mcp_worker/blob/91278d9672a765f95a565308cff09bc5067bcb45/rust-backend/installers/rust-linux.sh)

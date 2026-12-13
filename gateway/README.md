@@ -1,7 +1,7 @@
-# Rust Gateway — 4.1.4
+# Rust Gateway — 4.1.5 candidate
 
 Current release scope and historical evidence: [development checkpoint](../docs/DEVELOPMENT_PLAN.md).
-This is not deployment or publication authorization.
+Production remains 4.1.4. This is not deployment or publication authorization.
 
 ## Runtime
 
@@ -17,7 +17,7 @@ administrator and application encryption configuration. Never run Node
 and Rust concurrently against the same volume.
 
 See [Quickstart](../docs/QUICKSTART.md) and [backup/restore](../docs/BACKUP_RESTORE.md)
-for the root installer, exact origin, trusted proxy and rollback boundaries.
+for the archive installer in scripts/, exact origin, trusted proxy and rollback boundaries.
 Rust owner-managed installation and legacy Personal distribution are separate
 from the public signed gate. See [Rust Worker](../worker/README.md),
 [legacy Go lifecycle](../legacy/go/README.md) and the independent release pins.

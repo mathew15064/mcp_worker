@@ -1,13 +1,19 @@
 # Rust 4.1 release readiness checklist
 
-Scope: Rust Gateway 4.1.4, native Worker 3.0.5, Updater 0.1.3 and React UI.
+Scope: Rust Gateway 4.1.5, native Worker 3.0.6, Updater 0.1.4 candidates and unchanged React UI.
 Use verified Direct Git artifacts and retain the independently pinned legacy
 Personal Go bundle. Existing-data cutover needs separate authorization.
 Historical archive/image/tag releases are distinct.
 
 ## Current repository disposition
 
-Main and DEV were synchronized at cleanup commit `109c7dfa91a8f2cdfa6184925bd0770dfccd7eb6`.
+Source checkpoint `8b9ab1badc207f3fb9a4109a7de9022d31beed95`; manifest SHA-256
+`5534ab36da532ca08257a3a855c141212b11a55f26e0e6a0b8c81530e3a9d150`. Smart Build and targeted regression passed: Gateway 253/0/1
+(passed/failed/ignored). Native compatibility/lifecycle, dependency review
+and release approval remain pending. Production and Quick Install pins
+are unchanged.
+
+Previously, main and DEV were synchronized at cleanup commit `109c7dfa91a8f2cdfa6184925bd0770dfccd7eb6`.
 Smart Build verified all component inputs and manifests; only Web was rebuilt.
 The independent installer pin shell contract passed 8/8 simulated cases.
 Browser regression and clean-host installer qualification remain deferred.

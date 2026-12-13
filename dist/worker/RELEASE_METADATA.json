@@ -1,5 +1,5 @@
 {
-  "status": "LOCAL_OWNER_MANAGED_RELEASE_CANDIDATE_REVIEW_PENDING",
+  "status": "LOCAL_CANDIDATE_PENDING_QUALIFICATION",
   "canonical_signed_release": false,
   "canonical_signed_distribution": false,
   "publication_authorized": false,
@@ -12,47 +12,42 @@
   "profile": "release/optimized/stripped",
   "source": {
     "worker": {
-      "version": "3.0.5",
-      "source_commit": "9cce42206ad1c51751b67a8e2ffcac116cb972ad",
-      "cargo_toml_sha256": "a64c25cde3b8c41523b8ec2bed83a45946cc793be9341e2f02cfb04d979ace6d",
-      "cargo_lock_sha256": "70ffd3abb63597b69886d810403fc5b6ea0145159749e96b81228a40665df6cf"
+      "version": "3.0.6",
+      "source_commit": "8b9ab1badc207f3fb9a4109a7de9022d31beed95",
+      "cargo_toml_sha256": "8434d83f83210c8df32183e63c4d65be7921d0dab0384a85ed9d6737ac567c36",
+      "cargo_lock_sha256": "69c883fa71e6b87ae540b248c068230654aba35aec07afcd888c23310a078c17"
     },
     "updater": {
-      "version": "0.1.3",
-      "source_commit": "9cce42206ad1c51751b67a8e2ffcac116cb972ad",
-      "cargo_toml_sha256": "8641f983966acffe1476270cdea2d4b25d2f15ccbe538f6cc529a685c6f0d3ba",
-      "cargo_lock_sha256": "f01901a3d9c4812c7ecdfb508b4add4450c2801a2bd16be83c1bc9168ea82195"
+      "version": "0.1.4",
+      "source_commit": "8b9ab1badc207f3fb9a4109a7de9022d31beed95",
+      "cargo_toml_sha256": "49f43d813a021d176622c9b7465cc3ad119396ec79c857f2b541e6c3d49402a7",
+      "cargo_lock_sha256": "b6945572c3be43fb7a0aca2f3f0dc8fe40e8175f8d049c5d1333d79932a031eb"
     }
   },
-  "toolchain": "rustc 1.100.1; pinned Alpine builder rust@sha256:1516edc7c08f794dd10cb88f2d23e07d1b95867cd381c1c2178030918166d391; offline locked dependencies",
+  "toolchain": "Pinned MUSL builder; retained component provenance in source",
   "builder_image": "rust@sha256:1516edc7c08f794dd10cb88f2d23e07d1b95867cd381c1c2178030918166d391",
   "assets": {
-    "owner-managed-3.0.5-worker_mcp-linux-amd64": {
-      "sha256": "ca679dd75360c4b85d59569a73adcdae2804f297c8929380143cf60ae56572c8",
+    "owner-managed-3.0.6-worker_mcp-linux-amd64": {
+      "sha256": "7bf88275c026fb599bcabba57a48e79288b572a1ac9934520f22ed4561618520",
       "bytes": 3769120
     },
-    "owner-managed-0.1.3-mcp-worker-updater-linux-amd64": {
-      "sha256": "1ac3c307b6dc03cd7001ba86c956dc91c761f33ec70b8aca461f4872e3f9741c",
+    "owner-managed-0.1.4-mcp-worker-updater-linux-amd64": {
+      "sha256": "7332707406523d3b92ba83d252b15e9336cc7402775eb4a3bbad190d60e2d47c",
       "bytes": 3581880
     }
   },
   "redistribution_notices_sha256": "b4aecf8f4e796eb823cdf2615aa8af250be2c4bf832c0d4d47204610fc470867",
   "qualification": {
-    "source_commit": "PASS",
-    "build_and_provenance": "PASS",
-    "static_pie": "PASS",
-    "manifest": "PASS",
-    "prior_linux_dev_e2e": "PASS on earlier DEV build; not this candidate",
-    "native_lifecycle": "NOT RUN for this candidate"
+    "build_identity": "PASS",
+    "compatibility": "NOT RUN",
+    "native_lifecycle": "NOT RUN"
   },
   "limits": [
-    "Independent owner approval and advisory/notice review pending.",
-    "Candidate activation and rollback not run.",
-    "No publication, deployment or signed distribution authorization."
+    "Independent owner review, compatibility and lifecycle qualification required"
   ],
   "distribution": "Direct Git owner-managed candidate; not approved",
   "security": {
-    "notices": "Updated target-filtered locked dependency inventory and archived notice coverage checked; owner legal review pending",
+    "notices": "Prior inventory retained only after unchanged dependency check",
     "advisories": "New candidate review required"
   }
 }

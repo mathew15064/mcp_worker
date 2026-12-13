@@ -30,7 +30,7 @@ and populated offline Cargo registries:
 - `dist/BUILD_INPUTS` records component input fingerprints (source,
   lockfile, relevant builder configuration and image), binary/index hashes,
   historical source/artifact pins and candidate status. The historical initial retained Updater 0.1.2 had an older source lock than
-  DEV. Current Updater 0.1.3 has its own immutable package provenance.
+  DEV. Accepted Updater 0.1.3 and candidate 0.1.4 have separate package provenance.
 - `dist/SHA256SUMS` binds the exact inventory including nested manifest and
   build inputs. `--verify` checks integrity and input freshness, not
   deployment authorization. Pin its digest independently when approving a
@@ -70,8 +70,8 @@ The active Rust crates are now gateway/, worker/ and updater/. Legacy Go
 source and fixture bundles are under legacy/go/ and legacy/fixtures/. Older
 immutable commits retain their original paths. Historical lockfiles are
 resolved at the recorded artifact source commit. Path changes invalidate
-Rust build-input fingerprints; the existing dist bytes and records are
-retained unchanged until a separately authorized build and qualification.
+Rust build-input fingerprints; the authorized M4 build produced new candidate
+Rust bytes and records, leaving Web unchanged. Prior immutable pins remain valid.
 Worker/Updater rebuilds still require higher technical versions and clean
 committed source. The pinned builder image declarations now live at
 `scripts/Dockerfile.builder`, still included in the Rust input fingerprint.
@@ -186,7 +186,13 @@ does not scan mounted application artifacts; do not claim a new scan was run.
 
 ## Current immutable artifacts
 
-The verified repository cleanup and Web security candidate is
+The restructured repository candidate uses source checkpoint
+`8b9ab1badc207f3fb9a4109a7de9022d31beed95` and manifest SHA-256
+`5534ab36da532ca08257a3a855c141212b11a55f26e0e6a0b8c81530e3a9d150`. Native bundle manifest SHA-256:
+`cf2cb35dd94769bb9edbbeb9bb893d6fb6d8800b6dca136e254d93033a25f073`. Pin the artifact-bearing Git commit separately.
+The candidate is not approved for native distribution or deployment.
+
+The previous repository cleanup and Web security candidate was
 `109c7dfa91a8f2cdfa6184925bd0770dfccd7eb6`, manifest SHA-256
 `e252a4bcc51fcc5127ed9ba47049820b924915222e5e7730b5c265c911881a9f`.
 The new Web remains undeployed; browser regression is deferred.

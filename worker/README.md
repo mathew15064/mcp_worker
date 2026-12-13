@@ -1,4 +1,8 @@
-# Rust Worker — 3.0.5
+# Rust Worker — 3.0.6 candidate
+
+The candidate is not approved for deployment. Quick Install and the accepted
+Linux fleet retain Worker 3.0.5; native compatibility and lifecycle
+qualification for 3.0.6 remain outstanding.
 
 Native agent for authorized MCP operations. Connects to the Rust Gateway over
 authenticated outbound WSS using its existing enrollment identity. The Worker
@@ -21,7 +25,8 @@ A running process alone does not prove successful WSS authentication.
 
 ## Maintenance
 
-[Updater 0.1.3](../updater/README.md) is independent of the Worker.
+[Updater](../updater/README.md) is independent of the Worker. The accepted
+maintenance bundle uses 0.1.3; 0.1.4 is a candidate.
 Use the reviewed local maintenance procedure and immutable release pins in
 [release engineering](../docs/RELEASE_ENGINEERING.md). Preserve the existing
 UUID, configuration, key, approval and previous binary. Stop active workloads

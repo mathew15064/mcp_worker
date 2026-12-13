@@ -1,30 +1,31 @@
 {
   "gateway": {
     "output": "mcp-worker",
-    "version": "4.1.4",
+    "version": "4.1.5",
     "source_commit": null,
-    "sha256": "641605cdbbfec44ac9735c8e7fd139337d4ce67da94aa4a3793436be7d88d790",
-    "input_sha256": "57fa177da7dce697c784d7cbe3184512b0a28c915a552fe6892cba43be90df6f",
-    "dependency_lock_sha256": "47b146534463ca46e4535da33b6aad5511be5fefff651d762f8ce8fc1013bba5",
-    "status": "candidate_pending_qualification"
+    "sha256": "a301bb57673383d52957c5cc3376399ee342545fb402942fb2e3d4fd47da40d4",
+    "input_sha256": "c9d44be3f8d686706a0250a0aa50513f73ff001412787aa7bdb36ac4942617dd",
+    "dependency_lock_sha256": "e4fca3e5b685fa6c2af77da9aebdc7fde11a8aee622b20a1bd6da9e0784182af",
+    "status": "candidate_pending_qualification",
+    "dependency_review_required": true
   },
   "worker": {
-    "output": "worker/owner-managed-3.0.5-worker_mcp-linux-amd64",
-    "version": "3.0.5",
-    "source_commit": "9cce42206ad1c51751b67a8e2ffcac116cb972ad",
-    "sha256": "ca679dd75360c4b85d59569a73adcdae2804f297c8929380143cf60ae56572c8",
-    "input_sha256": "492b513d35d4522659d598fb07ccdaf829844d550a77a6a07547039a9009768a",
-    "dependency_lock_sha256": "70ffd3abb63597b69886d810403fc5b6ea0145159749e96b81228a40665df6cf",
+    "output": "worker/owner-managed-3.0.6-worker_mcp-linux-amd64",
+    "version": "3.0.6",
+    "source_commit": "8b9ab1badc207f3fb9a4109a7de9022d31beed95",
+    "sha256": "7bf88275c026fb599bcabba57a48e79288b572a1ac9934520f22ed4561618520",
+    "input_sha256": "56d36e68014eb7c86dfcd2f83cd0cedeec322475686047714c89cecf57b991e5",
+    "dependency_lock_sha256": "69c883fa71e6b87ae540b248c068230654aba35aec07afcd888c23310a078c17",
     "status": "candidate_pending_qualification",
     "dependency_review_required": true
   },
   "updater": {
-    "output": "worker/owner-managed-0.1.3-mcp-worker-updater-linux-amd64",
-    "version": "0.1.3",
-    "source_commit": "9cce42206ad1c51751b67a8e2ffcac116cb972ad",
-    "sha256": "1ac3c307b6dc03cd7001ba86c956dc91c761f33ec70b8aca461f4872e3f9741c",
-    "input_sha256": "cbdd4ce37af3cd140f217c48ca68f017044d99870205b9d6fd1ccc56c54106d1",
-    "dependency_lock_sha256": "f01901a3d9c4812c7ecdfb508b4add4450c2801a2bd16be83c1bc9168ea82195",
+    "output": "worker/owner-managed-0.1.4-mcp-worker-updater-linux-amd64",
+    "version": "0.1.4",
+    "source_commit": "8b9ab1badc207f3fb9a4109a7de9022d31beed95",
+    "sha256": "7332707406523d3b92ba83d252b15e9336cc7402775eb4a3bbad190d60e2d47c",
+    "input_sha256": "665a474222dec9084355dcdba06e0add96963965000dadb98f26c5b8a228723f",
+    "dependency_lock_sha256": "b6945572c3be43fb7a0aca2f3f0dc8fe40e8175f8d049c5d1333d79932a031eb",
     "status": "candidate_pending_qualification",
     "dependency_review_required": true
   },
