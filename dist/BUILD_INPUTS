@@ -32,8 +32,8 @@
     "output": "ui/index.html",
     "version": null,
     "source_commit": null,
-    "sha256": "9fc82bbff22e9cf606c40d71ec0e0589df8823c88389cf92a7fe07da0fb0b896",
-    "input_sha256": "788104a66423f4a7059f1d5aa64074ef1fc0054c78f6fd4ea13644bf5ee62e8e",
+    "sha256": "6f51bdba01e5f354ad2f95dde165c0d6e2673ccd5c740b86ba1d525700f2e544",
+    "input_sha256": "d18a300433599fb57bc75f6b2d882ce8aa06ea5f25bf186648cb6a62a178bb02",
     "dependency_lock_sha256": "ab95fde372863ee79d2827aec24084401953ad74690c0914b0c4fbf182cea883",
     "status": "candidate_pending_qualification"
   }

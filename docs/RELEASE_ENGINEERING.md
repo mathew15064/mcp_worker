@@ -165,10 +165,20 @@ does not scan mounted application artifacts; do not claim a new scan was run.
 
 ## Current immutable artifacts
 
-The accepted Personal Self-hosted candidate is Gateway 4.1.0-rc.2 with the
-unchanged Personal Worker 2.4.3 bundle; Worker 2.4.5 is a separate owner-managed
-Linux/Windows amd64 artifact set. The older RC2 release directory also contains
-owner-managed Worker 2.4.4 binaries for historical recovery.
+The active owner-managed Gateway 4.1.4 / Web deployment is pinned to
+`91278d9672a765f95a565308cff09bc5067bcb45`, with top-level manifest SHA-256
+`406a4e169fe281af5355f9f9430747050eb312379d33f90d91b5ceb9533b54ea`.
+Worker 3.0.5 / Updater 0.1.3 remain pinned to
+`aa0392e4d81e2901c1781c63f240da99cd17fcb2` and nested manifest SHA-256
+`64563359d05ca64f6167e287810a608b479b86a117cfd92813867587cdf273ad`.
+Direct Git replaces repeated archive publication for this owner workflow;
+previously accepted cutover and rollback remain required.
+
+The following historical archive pins remain valid for their reviewed scope.
+Gateway RC2 contains Personal Worker 2.4.3 and historical owner-managed 2.4.4
+binaries; Worker 2.4.5 is a separate Linux/Windows amd64 artifact set.
+Historical packages are retained at their immutable Git commits rather than
+duplicated in the active tree. Keep the 4.1.2 and 2.4.5 native test fixtures.
 
 | Distribution | Immutable artifact commit | Outer SHA256SUMS digest |
 | --- | --- | --- |

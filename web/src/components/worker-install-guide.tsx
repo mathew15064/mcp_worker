@@ -329,11 +329,15 @@ export function WorkerInstallGuide({ mcpEndpoint, distributionApproved = false, 
     /^[0-9a-f]{64}$/.test(rustDistribution.manifestSha256) &&
     /^[0-9a-f]{64}$/.test(rustDistribution.installerSha256);
   const rustCommand = rustAvailable && rustDistribution ? [
-    'worker_tmp="$(mktemp -d /tmp/mcp-rust-install.XXXXXXXX)" && (',
-    `  trap 'rm -f -- "$worker_tmp/install.sh"; rmdir -- "$worker_tmp"' EXIT`,
+    '(',
+    '  printf "%s" "Enter independently approved installer SHA-256: " >/dev/tty &&',
+    '  IFS= read -r installer_pin </dev/tty &&',
+    '  test "$installer_pin" = ' + rustDistribution.installerSha256 + ' &&',
+    '  worker_tmp="$(mktemp -d /tmp/mcp-rust-install.XXXXXXXX)" &&',
+    `  trap 'rm -f -- "$worker_tmp/install.sh"; rmdir -- "$worker_tmp"' EXIT &&`,
     `  status=$(curl -q --proto '=https' --max-redirs 0 --connect-timeout 10 --max-time 30 --max-filesize 65536 -fsS -o "$worker_tmp/install.sh" -w '%{http_code}' ` + origin + '/worker/owner-managed/install-linux-amd64.sh) &&',
     '  test "$status" = 200 &&',
-    "  printf '%s  %s\\n' " + rustDistribution.installerSha256 + ' "$worker_tmp/install.sh" | sha256sum -c - &&',
+    '  printf \'%s  %s\\n\' "$installer_pin" "$worker_tmp/install.sh" | sha256sum -c - &&',
     '  sh "$worker_tmp/install.sh" ' + origin,
     ')',
   ].join('\n') : '';
@@ -393,14 +397,14 @@ export function WorkerInstallGuide({ mcpEndpoint, distributionApproved = false, 
                   </div>
                   <p className="text-xs text-muted-foreground">Native systemd · Updater {rustDistribution.updaterVersion} · Owner-managed (unsigned)</p>
                   <p className="text-xs leading-relaxed text-muted-foreground">
-                    New Linux x86_64 machines only. Use an explicit root login (HOME=/root) on your own trusted machine. Independently review the immutable release and confirm its manifest SHA-256 at the terminal prompt. Generate a one-time enrollment token, enter it only at the hidden prompt, then approve the new Worker UUID locally. Existing installations require reviewed maintenance.
+                    New Linux x86_64 machines only. Use an explicit root login (HOME=/root) on your own trusted machine. Obtain the installer SHA-256 independently from the owner-approved immutable installer source, not from this page. Enter it at the first terminal prompt before download or execution. Then independently confirm the release manifest SHA-256 at the installer prompt. Generate a one-time enrollment token, enter it only at the hidden prompt, then approve the new Worker UUID locally. Existing installations require reviewed maintenance.
                   </p>
                   <CommandCopy command={rustCommand} label="Copy Rust Quick Install" />
                   <details className="min-w-0 text-xs text-muted-foreground">
                     <summary className="cursor-pointer font-medium">Release pins</summary>
                     <p className="mt-2 break-all">Artifact commit: {rustDistribution.commit}</p>
                     <p className="mt-1 break-all">Manifest SHA-256: {rustDistribution.manifestSha256}</p>
-                    <p className="mt-2">The installer checksum protects download consistency; the release pin must be verified independently. This is not a signed release.</p>
+                    <p className="mt-2">Both the installer and release manifest pins must come from independently reviewed sources. A checksum supplied by this server alone is not a trust root. This is not a signed release.</p>
                   </details>
                 </section>
               )}

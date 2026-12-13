@@ -1,9 +1,11 @@
 # Quick Setup — Rust 4.1 artifact runtime
 
-Gateway 4.1.0-rc.2 is deployed in the reviewed Personal Self-hosted environment
-using the artifact-mounted runtime. This is not Stable or authorization for
-another cutover. Existing image-based or bind-mounted installations require
-explicit migration; do not run --init against existing data.
+This guide retains the qualified historical Gateway RC2 archive-based fresh
+installation procedure. The current owner deployment uses Gateway 4.1.4 and
+Direct Git; see [release engineering](RELEASE_ENGINEERING.md) for current
+build and cutover boundaries. Direct Git `dist/` is not a Quick Setup archive
+with a Personal Go bundle. Do not initialize existing data or adopt a new
+cutover without explicit migration and recovery approval.
 
 ## Fresh installation
 

@@ -28,7 +28,7 @@ export async function loadUiState(view: string): Promise<UiState> {
   return payload as UiState;
 }
 
-export function toParams(input: FormData | Record<string, string | boolean | number | undefined>) {
+function toParams(input: FormData | Record<string, string | boolean | number | undefined>) {
   const params = new URLSearchParams();
   if (input instanceof FormData) {
     for (const [name, value] of input.entries())

@@ -37,6 +37,13 @@ async function main() {
     const command = await rust.locator('pre').innerText();
     assert.ok(command.includes(origin + '/worker/owner-managed/install-linux-amd64.sh'));
     assert.ok(command.includes(scriptSha) && command.includes('sha256sum -c -'));
+    const prompt = command.indexOf('IFS= read -r installer_pin </dev/tty');
+    const pinCheck = command.indexOf('test "$installer_pin" = ' + scriptSha);
+    const download = command.indexOf('curl -q');
+    const hashCheck = command.indexOf('"$installer_pin" "$worker_tmp/install.sh" | sha256sum -c -');
+    const execute = command.indexOf('sh "$worker_tmp/install.sh"');
+    assert.ok(prompt >= 0 && prompt < pinCheck && pinCheck < download && download < hashCheck && hashCheck < execute);
+    assert.match(await rust.innerText(), /Obtain the installer SHA-256 independently/);
     assert.ok(!command.includes('br_enroll_') && !command.includes('curl -k'));
     await rust.getByRole('button', { name: 'Copy Rust Quick Install' }).click();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command);

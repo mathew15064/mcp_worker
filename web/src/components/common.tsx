@@ -11,10 +11,8 @@ import { toast } from 'sonner';
 import {
   Check,
   Clipboard,
-  ExternalLink,
   Info,
   LoaderCircle,
-  Plus,
   ShieldAlert,
 } from 'lucide-react';
 import { useApp } from '@/app-context';
@@ -558,34 +556,11 @@ export function DetailRow({ name, children }: { name: string; children: ReactNod
   );
 }
 
-export function ExternalDocumentation({ href, label }: { href: string; label: string }) {
-  return (
-    <a
-      className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-    >
-      {label}
-      <ExternalLink className="size-3.5" />
-    </a>
-  );
-}
-
 export function SecurityNote({ children }: { children: ReactNode }) {
   return (
     <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs leading-relaxed text-muted-foreground">
       <ShieldAlert className="mt-0.5 size-4 shrink-0" />
       <div>{children}</div>
     </div>
-  );
-}
-
-export function AddButton({ children }: { children: ReactNode }) {
-  return (
-    <Button>
-      <Plus className="size-4" />
-      {children}
-    </Button>
   );
 }

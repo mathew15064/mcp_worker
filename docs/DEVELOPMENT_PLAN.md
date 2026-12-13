@@ -1,6 +1,22 @@
 # MCP Worker 4.1 — current release checkpoint
 
-Updated 2026-12-07 ICT. Owner-operated Personal Self-hosted only.
+## Current owner-managed baseline — 2026-12-13
+
+Gateway 4.1.4 and the Rust Quick Install Web UI were accepted on the owner
+deployment at immutable commit `91278d9672a765f95a565308cff09bc5067bcb45`.
+The Linux fleet uses Worker 3.0.5 and Updater 0.1.3. Production verification
+covered the 16-tool MCP catalog, authenticated execution, exact UI assets and
+Rust installer bytes, retained Personal Go distribution, signed HTTP 503 gate,
+SQLite integrity and enrollment preservation, and independently verified
+encrypted backup. Windows and offline rollout, clean-host installer E2E,
+and remaining browser legacy regression are deferred. Auto Update is not enabled.
+
+The Direct Git build uses `dist/`; see the [current workflow](RELEASE_ENGINEERING.md).
+Historical evidence below describes the exact older releases, not the current
+production baseline. Preserve immutable Git pins and independent recovery
+material.
+
+Historical checkpoint, updated 2026-12-07 ICT. Owner-operated Personal Self-hosted only.
 
 ## RC2 baseline and Worker 2.4.5 disposition
 
