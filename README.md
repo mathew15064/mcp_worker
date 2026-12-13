@@ -9,17 +9,17 @@ No separate AI agent, inbound SSH dependency, Redis or MySQL is required.
 
 | Component | Current owner-managed baseline |
 | --- | --- |
-| Rust Gateway | 4.1.4 — `rust-backend/` |
-| Native Rust Worker | 3.0.5, Linux AMD64 — `worker-rust/` |
-| Rust Updater | 0.1.3, Linux AMD64 — `updater-rust/` |
+| Rust Gateway | 4.1.4 — `gateway/` |
+| Native Rust Worker | 3.0.5, Linux AMD64 — `worker/` |
+| Rust Updater | 0.1.3, Linux AMD64 — `updater/` |
 | Web dashboard | React — `web/` |
 | Build and release | Direct Git, `scripts/` and `dist/` |
 
 Rust is the primary implementation. Linux AMD64 is the accepted native
 Worker target; Windows rollout and other native targets are not fully qualified.
 Personal Go compatibility remains available for existing installations and
-legacy platforms. See [Rust Worker](worker-rust/README.md) and
-[legacy Go lifecycle](worker/README.md).
+legacy platforms. See [Rust Worker](worker/README.md) and
+[legacy Go lifecycle](legacy/go/README.md).
 
 The AI client handles conversation and reasoning; the gateway authorizes and
 routes tool requests; the Worker executes them under its actual OS account.
@@ -47,13 +47,18 @@ Build on DEV only, with pinned builders and locked dependencies:
 ./scripts/build.sh auto --verify
 ```
 
-Unchanged component inputs reuse the existing artifacts. Integrity verification
+The DEV layout migration changes Rust build inputs; existing immutable artifacts
+remain pinned to their original source commits until separately rebuilt and
+qualified under the version gate. Unchanged inputs otherwise reuse artifacts. Integrity verification
 is not release authorization. The current deployment retains the separate
 reviewed Personal Go bundle and the persistent SQLite mount. It uses the
 previously accepted cutover and independent rollback procedure; the reusable
 Direct Deploy driver remains a DEV candidate. Do not initialize existing data.
+The legacy archive installer is consolidated in `scripts/setup.sh`
+(with an explicit `--source` mode); the manual Compose file is
+`scripts/compose.yml`. Neither is a Direct Git installer.
 See [release engineering](docs/RELEASE_ENGINEERING.md),
-[Quick Setup for historical archive installations](docs/QUICKSTART.md) and
+[legacy archive setup and manual Compose](docs/QUICKSTART.md) and
 [backup and restore](docs/BACKUP_RESTORE.md).
 
 ### 2. Worker

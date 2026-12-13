@@ -2,7 +2,7 @@
 
 mcp_worker is model-agnostic: it can be used from **any client that implements the required remote MCP transport and OAuth 2.0 authorization-code / PKCE flow**. ChatGPT is one example, not a required runtime or an exclusive integration. Other chat apps, agents and IDE clients need to be checked individually for remote MCP/OAuth support; a generic chat interface without MCP support cannot connect directly.
 
-**The chat client handles conversation; mcp_worker handles authorized tool routing; the native Worker runs on your machine.** You do not need to install Codex CLI, Claude Code or another AI coding-agent runtime on the Worker host. The Worker itself is still required. For installation, see [Quickstart](QUICKSTART.md), [Rust Worker](../worker-rust/README.md) and [legacy Go Worker](../worker/README.md).
+**The chat client handles conversation; mcp_worker handles authorized tool routing; the native Worker runs on your machine.** You do not need to install Codex CLI, Claude Code or another AI coding-agent runtime on the Worker host. The Worker itself is still required. For installation, see [Quickstart](QUICKSTART.md), [Rust Worker](../worker/README.md) and [legacy Go Worker](../legacy/go/README.md).
 
 The default standalone endpoint is loopback HTTP; a cloud connector cannot
 reach it. Do not forward the standalone HTTP port or expose the SQLite database volume. Remote

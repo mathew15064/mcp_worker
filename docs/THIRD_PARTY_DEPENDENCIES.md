@@ -1,6 +1,6 @@
 # Active dependency inventory
 
-Cargo.lock, web/package-lock.json and worker-go/go.mod/go.sum define the
+Cargo.lock, web/package-lock.json and legacy/go/go.mod/go.sum define the
 reviewed source dependency graph. Node/npm build React and support isolated
 maintenance/test tooling only; there is no active Node server or native
 Node SQLite addon in the Rust application image.

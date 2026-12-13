@@ -5,13 +5,13 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 GO_BIN="${GO_BIN:-go}"
 VERSION="${VERSION:?Set the explicit candidate version}"
 COMMIT="${COMMIT:?Set the explicit full 40-character source identity}"
-OUT="$ROOT/worker/bin"
+OUT="$ROOT/legacy/go/bin"
 printf '%s' "$VERSION" | grep -Eq '^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$' || { echo 'Invalid version' >&2; exit 2; }
 printf '%s' "$COMMIT" | grep -Eq '^[0-9a-f]{40}$' || { echo 'Invalid source identity' >&2; exit 2; }
 case "${1:-}" in ''|--runtime-only) ;; *) echo 'Usage: build-worker-go.sh [--runtime-only]' >&2; exit 2 ;; esac
 [ "$#" -le 1 ] || exit 2
 # Never overwrite a reviewed/signed bundle or follow a preexisting output path.
-mkdir -p "$ROOT/worker"
+mkdir -p "$ROOT/legacy/go"
 mkdir "$OUT" || { echo 'Output already exists; use a fresh isolated build tree' >&2; exit 1; }
 
 build() {
@@ -20,7 +20,7 @@ build() {
   suffix="$3"
   ext="${4:-}"
   echo "[worker-build] $os/$arch -> worker_mcp-$os-$suffix$ext"
-  (cd "$ROOT/worker-go" && env CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" "$GO_BIN" build \
+  (cd "$ROOT/legacy/go" && env CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" "$GO_BIN" build \
     -buildvcs=false \
     -trimpath \
     -ldflags "-s -w -X main.version=$VERSION -X main.commit=$COMMIT" \
@@ -37,7 +37,7 @@ build linux arm64 arm64
 build linux 386 386
 
 echo "[worker-build] linux/arm -> worker_mcp-linux-armv7"
-(cd "$ROOT/worker-go" && env GOARM=7 CGO_ENABLED=0 GOOS=linux GOARCH=arm "$GO_BIN" build \
+(cd "$ROOT/legacy/go" && env GOARM=7 CGO_ENABLED=0 GOOS=linux GOARCH=arm "$GO_BIN" build \
   -buildvcs=false \
   -trimpath \
   -ldflags "-s -w -X main.version=$VERSION -X main.commit=$COMMIT" \

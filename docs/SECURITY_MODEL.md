@@ -40,7 +40,7 @@ Checksums detect corruption; independently trusted manifest signatures
 verify artifact authenticity. The separately distributed GitHub signed Worker
 v2.0.0 is documented independently of the still-gated server-hosted download
 routes. Do not treat an unsigned local artifact as an authenticated
-public release. See [Worker lifecycle](../worker/README.md) and
+public release. See [Worker lifecycle](../legacy/go/README.md) and
 [release engineering](RELEASE_ENGINEERING.md).
 
 Rust owner-managed artifacts are unsigned and do not satisfy the canonical

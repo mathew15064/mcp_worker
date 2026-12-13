@@ -58,6 +58,24 @@ and populated offline Cargo registries:
   archive, notes or separate release approval. Do not commit cache,
   node_modules, credentials, database or private evidence.
 
+### Repository layout migration (DEV)
+
+The restructured candidate uses Gateway 4.1.5, Worker 3.0.6 and Updater 0.1.4.
+Only package versions change in the dependency lock inventories. The built
+owner-managed bundle is a local candidate until independently reviewed and
+qualified. Quick Install retains the previous immutable 3.0.5 / 0.1.3
+package and manifest pins; do not repoint it to an unapproved candidate.
+
+The active Rust crates are now gateway/, worker/ and updater/. Legacy Go
+source and fixture bundles are under legacy/go/ and legacy/fixtures/. Older
+immutable commits retain their original paths. Historical lockfiles are
+resolved at the recorded artifact source commit. Path changes invalidate
+Rust build-input fingerprints; the existing dist bytes and records are
+retained unchanged until a separately authorized build and qualification.
+Worker/Updater rebuilds still require higher technical versions and clean
+committed source. The pinned builder image declarations now live at
+`scripts/Dockerfile.builder`, still included in the Rust input fingerprint.
+
 ### Direct deployment (DEV candidate)
 
 On Arch, build only changed components, test, commit and push source and dist
@@ -158,8 +176,12 @@ Use the pinned Debian Bookworm Slim runtime in Quick Setup. Qualify the exact
 artifact bytes mounted read-only with host CA, UID 1000, fresh synthetic SQLite,
 readiness, restart, login, OAuth PKCE, 16 tools, Code Mode, WSS and distribution.
 Test installer lifecycle and preservation of the existing synthetic volume.
-Retain prior image evidence; the root Dockerfile is legacy packaging, not a
-requirement for this workflow. The existing offline Trivy/CycloneDX image scan
+Retain prior image evidence; `legacy/packaging/Dockerfile` is the unchanged
+legacy packaging recipe, not a requirement for this workflow. Copy that recipe
+as Dockerfile and the root .dockerignore into a reviewed isolated context
+containing only the approved application files; never build from repository root.
+The archive setup entrypoint is `scripts/setup.sh`; manual Compose is
+`scripts/compose.yml` (explicit project directory and saved identity). The existing offline Trivy/CycloneDX image scan
 does not scan mounted application artifacts; do not claim a new scan was run.
 
 ## Current immutable artifacts

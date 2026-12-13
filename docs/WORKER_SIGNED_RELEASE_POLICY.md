@@ -7,7 +7,7 @@ No new production signing key, signed release, source publication or
 deployment is approved. The Personal self-hosted channel uses authenticated
 HTTPS and mandatory commit/manifest pins without changing signed trust.
 Hosted provisioning and unsigned Dev distribution are retired.
-The active server gate is rust-backend/src/worker_distribution_gate.rs.
+The active server gate is gateway/src/worker_distribution_gate.rs.
 There is no supported ENV override or old signed-distribution storage mount.
 
 ## Experimental Linux amd64 signed contract — deferred
@@ -195,9 +195,9 @@ HTTP header, user input or self-signed manifest as authority to change roots.
 2. Build locally using the approved exact values, e.g.
    `VERSION=X.Y.Z COMMIT="$(git rev-parse HEAD)" ./scripts/build-worker-go.sh`
    (replace examples with approved real values). Check
-   `cat worker/bin/WORKER_RELEASE`, verify the commit matches the checked-out
+   `cat legacy/go/bin/WORKER_RELEASE`, verify the commit matches the checked-out
    source, `(cd worker/bin && sha256sum -c SHA256SUMS)`, and inspect all nine
-   manifest entries. Execute `worker/bin/worker_mcp-linux-amd64 version`
+   manifest entries. Execute `legacy/go/bin/worker_mcp-linux-amd64 version`
    and compare **both** embedded version/commit to metadata. Independently
    verify macOS/Windows binary version output in native environments.
 3. Run the current locked Rust/React/Go gates and actual signed update negative
@@ -216,7 +216,7 @@ HTTP header, user input or self-signed manifest as authority to change roots.
 5. Independently derive and out-of-band compare the public-key fingerprint:
    `openssl pkey -pubin -in public.pem -outform DER -out public.der` followed
    by `sha256sum public.der`. Validate
-   `openssl dgst -sha256 -verify public.pem -signature worker/bin/SHA256SUMS.sig worker/bin/SHA256SUMS`.
+   `openssl dgst -sha256 -verify public.pem -signature legacy/go/bin/SHA256SUMS.sig legacy/go/bin/SHA256SUMS`.
    Recheck all hashes after signing. Do not upload the signature, key or
    binaries while release approval is pending.
 6. Present the owner a review packet: exact source SHA, release version,

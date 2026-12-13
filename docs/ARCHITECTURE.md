@@ -8,12 +8,15 @@ service. The retired Node runtime is an independent rollback artifact.
 ## Boundaries
 
 - Direct Git keeps the Gateway executable, UI and native Worker/Updater bundle
-  in `dist/`. Builds run on DEV; the existing Personal Go bundle is mounted
+  in `dist/`. Source modules live in `gateway/`, `worker/` and `updater/`;
+  Go compatibility and retained fixtures live in `legacy/`. Builds run on DEV; the existing Personal Go bundle is mounted
   separately. The independent Updater performs owner-approved local maintenance
   and rollback; it is not an always-running service or automatic updater.
-- The historical root Dockerfile packages the optimized Rust executable, reviewed web/dist
+- The historical packaging recipe at `legacy/packaging/Dockerfile` packages the optimized Rust executable, reviewed web/dist
   output and pinned eight-platform Personal Worker bundle. The build context
-  contains no source, secrets or databases.
+  contains no source, secrets or databases. Preserve the root
+  `.dockerignore` allowlist when staging this isolated context. The
+  legacy archive setup and manual Compose configuration live in `scripts/`.
 - Explicit serve loads validated ENV and an existing compatible private
   SQLite database. init-fresh is a distinct empty-volume-only operation.
   healthcheck and readycheck are separate. dev-serve is a private HTTPS

@@ -46,7 +46,7 @@ Legacy Personal installer commands use HTTPS with mandatory version/commit/manif
 pins. Linux manual and systemd workflows and macOS/Windows maintenance
 commands remain available under their reviewed conditions. Signed public
 distribution stays gated; Hosted provisioning and unsigned Dev downloads
-are retired. See [Worker lifecycle](../worker/README.md).
+are retired. See [Worker lifecycle](../legacy/go/README.md).
 
 The Workers, OAuth Clients (Admin/User), and Admin Users tables use a shared **Actions** dropdown
 for multi-action rows. Each action must supply a semantic icon from the existing

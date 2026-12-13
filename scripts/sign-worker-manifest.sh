@@ -25,7 +25,7 @@ KEY_DIR="$(CDPATH= cd -- "$(dirname -- "$KEY")" && pwd -P)"
 case "$KEY_DIR/" in "$ROOT/"|"$ROOT/"*) echo 'Signing key must remain outside the source tree' >&2; exit 2;; esac
 KEY_MODE="$(stat -c %a "$KEY")"
 case "$KEY_MODE" in 400|600) ;; *) echo 'Signing key requires mode 0400 or 0600' >&2; exit 2;; esac
-cd "$ROOT/worker/bin"
+cd "$ROOT/legacy/go/bin"
 test -f SHA256SUMS && test ! -L SHA256SUMS && test -f WORKER_RELEASE && test ! -L WORKER_RELEASE || {
   echo 'Manifest and release metadata must be regular non-symlink files' >&2; exit 1;
 }

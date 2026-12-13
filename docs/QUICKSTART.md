@@ -9,10 +9,19 @@ UI and native Worker/Updater bundle in `dist/`. The Personal Go bundle is
 separate. The reusable Direct Deploy driver remains a DEV candidate; do not
 assume it is an approved fresh-install or production-cutover procedure.
 
-For a fresh Linux AMD64 Worker, see [Rust Worker](../worker-rust/README.md).
+For a fresh Linux AMD64 Worker, see [Rust Worker](../worker/README.md).
 For OAuth clients see [Remote MCP](REMOTE_MCP.md).
 
 ## Historical Quick Setup archive workflow
+
+In the restructured checkout, use one entrypoint, `sh scripts/setup.sh`,
+with the same archive contract and saved state. Quick mode defaults to
+`--init` and uses the caller's state directory. Source mode is
+`sh scripts/setup.sh --source`, defaults to `--start`, and preserves
+the previous repository-root state directory and named project identity.
+For lifecycle actions pass the same explicit `--source` flag when applicable.
+The old root commands remain available at their original immutable commits;
+the RC2 example below intentionally uses the reviewed historical installer.
 
 This guide retains the qualified historical Gateway RC2 archive-based fresh
 installation procedure. The current owner deployment uses Gateway 4.1.4 and
@@ -65,6 +74,9 @@ provisioning, if explicitly selected with MCP_WORKER_TLS_MODE=auto, retains its
 checksum-pinned helper; actual certificate issuance requires separate verification.
 
 Source mode uses the same installer with its own named volume and container.
+In the restructured checkout, `sh scripts/setup.sh --source --init`
+replaces the old `./setup.sh --init` command. Existing installations must
+retain the original .env.setup and exact container/volume identity.
 
 ## Lifecycle
 
@@ -91,7 +103,11 @@ If readiness fails, stop the candidate and explicitly select the prior release;
 do not initialize data again. A failed container creation can be recovered by
 selecting the previous release with --rollback. Retain both artifact directories.
 
-The Compose file expresses the same runtime contract for manually managed setups.
+The manual Compose file is now `scripts/compose.yml`. From the repository
+root, select it explicitly with
+`docker compose --project-directory "$PWD" -f scripts/compose.yml`
+and the existing reviewed environment/project settings. It expresses the
+same runtime contract for manually managed setups.
 It requires a pre-initialized external named volume (MCP_WORKER_VOLUME) and
 verified artifact directory, does not itself validate the release manifest, and
 must not run alongside Quick Setup or another writer on the same volume.

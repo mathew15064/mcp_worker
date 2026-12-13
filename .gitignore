@@ -21,10 +21,10 @@ data/
 /reports/BOT-REPORT-UI-E2E-002/before-screenshots/
 
 # Generated standalone worker binaries
-worker/bin/worker_mcp-*
-worker/bin/SHA256SUMS
-worker/bin/SHA256SUMS.sig
-worker/bin/WORKER_RELEASE
+legacy/go/bin/worker_mcp-*
+legacy/go/bin/SHA256SUMS
+legacy/go/bin/SHA256SUMS.sig
+legacy/go/bin/WORKER_RELEASE
 
 # Private operational evidence and generated reports
 /reports/
@@ -40,7 +40,11 @@ worker/bin/WORKER_RELEASE
 *.rej
 
 # Rust build and private verification/rollback artifacts
+/gateway/target/
+# Retain local pre-move build caches outside Git until independently cleaned.
 /rust-backend/target/
+/worker-rust/target/
+/updater-rust/target/
 
 
 # Local Direct Git build cache and temporary staging (dist/ is tracked)

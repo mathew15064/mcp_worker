@@ -37,10 +37,10 @@ claim that Stable exists or all gates have passed.
 
 ## Candidate checklist
 
-- [ ] Source tree clean, Cargo.lock, web/package-lock.json and worker-go/go.sum match reviewed manifests, one SQLite runtime adapter and no MySQL library/image/importer; record the exact Git SHA.
+- [ ] Source tree clean, Cargo.lock, web/package-lock.json and legacy/go/go.sum match reviewed manifests, one SQLite runtime adapter and no MySQL library/image/importer; record the exact Git SHA.
 - [ ] Locked Rust regression, strict Clippy, React typecheck/build/lint, applicable legacy Go tests and cross-builds, and no unexpected skips; verify the fifteen unchanged legacy schemas and the full sixteen-tool catalog.
 - [ ] Build application artifacts once from the reviewed source; record immutable source/artifact identities, outer and inner manifests, pinned runtime digest, non-root access and private SQLite volume. Verify provenance limitations and published bytes; no custom application image is required.
-- [ ] Run isolated fresh `sh quick-setup.sh --init` with independently reviewed manifest pin, Admin login, User/OAuth PKCE, Worker registration, WSS, audited tool calls, restart persistence and permission guards. Verify update/rollback against synthetic data; do not initialize an existing volume.
+- [ ] Run isolated fresh legacy archive setup (`sh scripts/setup.sh --init` in the restructured checkout; `sh quick-setup.sh --init` at the original pinned commit) with independently reviewed manifest pin, Admin login, User/OAuth PKCE, Worker registration, WSS, audited tool calls, restart persistence and permission guards. Verify update/rollback against synthetic data; do not initialize an existing volume.
 - [ ] Confirm unauthenticated MCP requests are rejected, retired Dev/Hosted routes return 404 and public signed Worker distribution returns HTTP 503. Verify authenticated pinned Personal distribution. Do **not** disable the gate to claim a release pass.
 - [ ] Run available Go test/race/vet and native signed installer negative/rollback tests. Record unavailable native OS/browser tests as NOT_TESTED.
 - [ ] Scan the pinned runtime and application/Worker artifacts for dependencies, licenses and vulnerabilities; document scanner DB recency, notice coverage and SBOM limitations. An image-only scan does not cover mounted binaries.

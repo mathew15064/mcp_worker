@@ -106,7 +106,9 @@ commit=$1; manifest=$2; repo=$(cd "$here/.." && pwd -P)
 cd "$repo"
 [[ $(git rev-parse HEAD) = "$commit" && -z $(git status --porcelain) ]] || die 'Checkout not clean or not approved SHA'
 # Schema/migration changes are a separate database operation, not an ordinary deploy.
-git diff --quiet 5b775c6a9549243cef6e16cac4a90d57c1ae9b2e "$commit" -- rust-backend/src/database || die 'Database contract changed'
+baseline_database=$(git rev-parse --verify 5b775c6a9549243cef6e16cac4a90d57c1ae9b2e:rust-backend/src/database) || die 'Missing baseline database tree'
+candidate_database=$(git rev-parse --verify "$commit:gateway/src/database") || die 'Missing candidate database tree'
+[[ $(git cat-file -t "$baseline_database") = tree && $(git cat-file -t "$candidate_database") = tree && "$baseline_database" = "$candidate_database" ]] || die 'Database contract changed'
 ./scripts/build.sh auto --verify
 pin dist/SHA256SUMS "$manifest"
 exec 9>"$root/deploy.lock"; flock -n 9

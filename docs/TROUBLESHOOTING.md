@@ -10,7 +10,7 @@ installer to repair an existing instance.
 | Missing prerequisite | Install Docker Engine/Compose v2, Git, OpenSSL, flock on the Linux host; verify Docker is running. |
 | Port in use | Choose MCP_WORKER_SETUP_PORT before first setup; do not overwrite an existing installation or change its public URL accidentally. |
 | Web alive, MCP 503 | Check /readyz and Admin Database state. Initialize only a fresh SQLite volume; do not overwrite a nonempty database. |
-| UNCONFIGURED | For a truly fresh installation use ./setup.sh --init on a new project and empty volume. |
+| UNCONFIGURED | For a truly fresh installation use `sh scripts/setup.sh --source --init` only for an approved legacy archive, new project and empty volume. |
 | Obsolete bootstrap detected | Fresh installs require a clean SQLite data directory; never reuse an older database configuration or existing project volume implicitly. |
 | DEGRADED | Check SQLite file integrity, local disk/volume permissions and schema version; preserve APP_ENCRYPTION_KEY. |
 | Login fails | Use the original installer env privately; check cookies, HTTPS/proxy settings and rate limits. |
@@ -30,7 +30,7 @@ Useful local diagnostics (review/redact output before sharing):
 For a Rust Worker, use the exact installed executable with `version` and
 inspect its actual systemd service with `systemctl status` and
 `journalctl -u`. Legacy Go installations retain their status/logs commands.
-See [Rust Worker](../worker-rust/README.md) or [legacy Go](../worker/README.md).
+See [Rust Worker](../worker/README.md) or [legacy Go](../legacy/go/README.md).
 
 A process-health success is not database readiness or Worker authentication.
 Audit Log and runtime_info provide evidence for authenticated calls. If a
@@ -40,4 +40,4 @@ Never expose Docker inspect, raw env files, bearer tokens, private keys
 or unredacted logs to public issue trackers.
 
 For recovery see [backup and restore](BACKUP_RESTORE.md). For safe shutdown
-run setup.sh --down; it retains volumes. Never use down -v, reset database files, or delete data as a generic troubleshooting step.
+use the saved installation mode: `sh scripts/setup.sh --down` for quick mode or `sh scripts/setup.sh --source --down` for source mode. Both retain volumes. Never use down -v, reset database files, or delete data as a generic troubleshooting step.

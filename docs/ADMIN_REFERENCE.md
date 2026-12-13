@@ -6,7 +6,7 @@ This document describes the Rust Gateway 4.1.4 Admin, OAuth and Worker interface
 
 The application uses a local **SQLite** database through Rust SQLx at `DATABASE_PATH` (Docker default `/app/data/mcp_worker.sqlite`), with WAL, foreign keys, `busy_timeout=5000`, schema validation and `integrity_check`. Docker uses **one app container and one persistent app-data volume**. Do not run writable replicas against the same SQLite file and do not host the database on a shared network filesystem.
 
-`./setup.sh --init` is for an entirely new installation. It initializes the validated SQLite schema and an initial admin identity; `./setup.sh` subsequently starts/restarts without reset. Admin → Settings → Database is **read-only status**; there is no database-connection form or server-side setup action.
+For the legacy archive installer, `sh scripts/setup.sh --source --init` is for an entirely new source-mode installation. It initializes the validated SQLite schema and an initial admin identity; `sh scripts/setup.sh --source --start` starts without reset. Use the saved installation identity and independently verified archive, not Direct Git dist/. Admin → Settings → Database is **read-only status**; there is no database-connection form or server-side setup action.
 
 Storage state:
 - `UNCONFIGURED`: no SQLite database exists yet. Production serve refuses startup; use explicit init-fresh only for a new empty volume.

@@ -22,9 +22,9 @@ if [ "$#" = 4 ]; then
 fi
 component=$1
 case "$component" in
-    worker) crate=worker-rust; binary=worker-rust; compiler=1.100.1; target=x86_64-unknown-linux-musl ;;
-    updater) crate=updater-rust; binary=mcp-worker-updater; compiler=1.100.1; target=x86_64-unknown-linux-musl ;;
-    gateway) crate=rust-backend; binary=mcp-worker-v4-poc; compiler=1.99.1; target=x86_64-unknown-linux-gnu ;;
+    worker) crate=worker; binary=worker-rust; compiler=1.100.1; target=x86_64-unknown-linux-musl ;;
+    updater) crate=updater; binary=mcp-worker-updater; compiler=1.100.1; target=x86_64-unknown-linux-musl ;;
+    gateway) crate=gateway; binary=mcp-worker-v4-poc; compiler=1.99.1; target=x86_64-unknown-linux-gnu ;;
     *) usage ;;
 esac
 case "$2" in /*) ;; *) usage ;; esac
@@ -33,7 +33,7 @@ case "${3:-$ROOT/$crate}" in /*) ;; *) usage ;; esac
 source_dir=$(realpath "${3:-$ROOT/$crate}")
 target_dir=$(realpath "$2")
 [ -d "$source_dir" ] && [ -d "$target_dir" ] || die 'source and target directories must exist'
-case "$target_dir/" in "$source_dir/"*|"$ROOT/artifacts/"*) die 'target overlaps source or immutable artifacts' ;; esac
+case "$target_dir/" in "$source_dir/"*|"$ROOT/artifacts/"*|"$ROOT/legacy/fixtures/"*) die 'target overlaps source or immutable artifacts' ;; esac
 case "$source_dir/" in "$ROOT/"*) ;; *) die 'source must be under the builder project root' ;; esac
 case "$source_dir/" in "$target_dir/"*) die 'target contains source' ;; esac
 [ -f "$source_dir/Cargo.toml" ] && [ -f "$source_dir/Cargo.lock" ] || die 'Cargo manifest or lockfile missing'

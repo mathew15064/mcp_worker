@@ -322,13 +322,13 @@ def main():
         verify_dist(tx, args[0])
         return
     if action == "fingerprint":
-        source = Path(args[0]) / "rust-backend"
+        source = Path(args[0]) / "gateway"
         names = ["Cargo.toml", "Cargo.lock", "build.rs", "installers/rust-linux.sh", "tests/fixtures/baseline-contracts.json"]
         h = hashlib.sha256()
         # Match the committed source snapshot consumed by the Rust builder.
         tracked = subprocess.check_output(["git", "-C", str(source.parent), "ls-files", "-z",
-                                           "--", "rust-backend/src"]).decode().split("\0")
-        names += [name.removeprefix("rust-backend/") for name in tracked if name]
+                                           "--", "gateway/src"]).decode().split("\0")
+        names += [name.removeprefix("gateway/") for name in tracked if name]
         for name in sorted(names):
             h.update(name.encode()+b"\0"+(source / name).read_bytes()+b"\0")
         print(h.hexdigest())
