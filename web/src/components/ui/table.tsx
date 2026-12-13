@@ -7,7 +7,10 @@ function Table({ className, ...props }: React.ComponentProps<"table">) {
   return (
     <div
       data-slot="table-container"
-      className="relative w-full overflow-x-auto"
+      role="region"
+      aria-label={props["aria-label"] ?? "Scrollable table"}
+      tabIndex={0}
+      className="relative max-h-[min(60dvh,32rem)] w-full min-w-0 overflow-auto overscroll-y-contain focus-visible:outline-2 focus-visible:-outline-offset-2 md:max-h-[clamp(14rem,42dvh,32rem)]"
     >
       <table
         data-slot="table" role="table"
@@ -22,7 +25,7 @@ function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
   return (
     <thead
       data-slot="table-header" role="rowgroup"
-      className={cn("[&_tr]:border-b", className)}
+      className={cn("[&_tr]:border-b md:sticky md:top-0 md:z-10 md:bg-card md:shadow-[0_1px_0_var(--border)]", className)}
       {...props}
     />
   )
