@@ -86,9 +86,12 @@ See [AGENTS.md](../AGENTS.md#authorized-administration-convention-su).
   without OS/module APIs. It runs in a fresh subprocess with cleared
   environment, closed inherited descriptors, fail-closed seccomp, 128 MiB
   address-space limit, 16 MiB JS heap and 5 s CPU limit.
-- One runner at a time; 32 KiB script, 20 subcalls, 120 s maximum wall time
+- Up to four concurrent runners globally; 32 KiB script, 20 subcalls, 120 s maximum wall time
   and 128 KiB final JSON. The parent binds an explicit Worker UUID, rejects
   Worker/profile overrides and rechecks authorization for each subcall.
+  `tools.parallel([{name, arguments}])` admits up to four independent read-only
+  subcalls at once, returning results in input order, within the same 20-call budget.
+  The whole batch is validated before dispatch; commands and mutations are not allowed.
 - Subcalls share the rolling per-OAuth-client rate budget; token refresh
   does not reset it, process restart does. Legacy tool limits are unchanged.
   Admission and completion metadata are audited without raw subcall payloads;

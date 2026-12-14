@@ -17,7 +17,10 @@ const TOTAL_BYTES:usize=512*1024;
 const MAX_CALLS:usize=20;
 const HEAP_BYTES:usize=16*1024*1024;
 const STACK_BYTES:usize=512*1024;
-static RUNNERS:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(1);
+const MAX_RUNNERS:usize=4;
+const MAX_PARALLEL_CALLS:usize=4;
+const PARALLEL_READ_TOOLS:[&str;9]=["runtime_info","terminal_list","file_read","code_search","repo_snapshot","git_diff","artifact_collect","process_status","process_logs"];
+static RUNNERS:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(MAX_RUNNERS);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,7 +37,16 @@ fn default_timeout()->u64 {30000}
 #[serde(tag="kind",rename_all="snake_case",deny_unknown_fields)]
 enum Frame {
     Call {name:String,arguments:Map<String,Value>},
+    Parallel {calls:Vec<ParallelCall>},
     Return {value:Value},
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParallelCall {
+    name:String,
+    #[serde(default)]
+    arguments:Map<String,Value>,
 }
 
 /// execute
@@ -90,6 +102,30 @@ where F:FnMut(String,Map<String,Value>)->Fut,
                         calls+=1;
                         let value=dispatch(name,arguments).await?;
                         let bytes=serde_json::to_vec(&value).map_err(|_|ToolFailure("CODE_MODE_INVALID_FRAME"))?;
+                        total+=bytes.len();
+                        if bytes.len()>FRAME_BYTES-1 || total>TOTAL_BYTES {return Err(ToolFailure("CODE_MODE_LIMIT"));}
+                        send_bytes(&mut input,&bytes).await?;
+                    }
+                    Frame::Parallel {calls:mut batch}=>{
+                        if batch.is_empty() || batch.len()>MAX_PARALLEL_CALLS || calls+batch.len()>MAX_CALLS {
+                            return Err(ToolFailure("CODE_MODE_LIMIT"));
+                        }
+                        // Validate the whole read-only batch before starting any subcall.
+                        for call in &mut batch {
+                            if !PARALLEL_READ_TOOLS.contains(&call.name.as_str())
+                                || call.arguments.contains_key("worker") || call.arguments.contains_key("profile") {
+                                return Err(ToolFailure("CODE_MODE_TOOL_DENIED"));
+                            }
+                            if call.name!="runtime_info" && call.name!="terminal_list" {
+                                call.arguments.insert("worker".to_owned(),Value::String(args.worker.clone()));
+                            }
+                        }
+                        calls+=batch.len();
+                        let futures=batch.into_iter().map(|call|dispatch(call.name,call.arguments)).collect::<Vec<_>>();
+                        // Each future uses the original authenticated/audited dispatcher.
+                        // Await all admitted reads, preserving input order; never retry.
+                        let values=futures_util::future::join_all(futures).await.into_iter().collect::<Result<Vec<_>,_>>()?;
+                        let bytes=serde_json::to_vec(&values).map_err(|_|ToolFailure("CODE_MODE_INVALID_FRAME"))?;
                         total+=bytes.len();
                         if bytes.len()>FRAME_BYTES-1 || total>TOTAL_BYTES {return Err(ToolFailure("CODE_MODE_LIMIT"));}
                         send_bytes(&mut input,&bytes).await?;
@@ -159,7 +195,11 @@ fn child_main()->Result<(),Box<dyn std::error::Error>> {
                 let call=||->Result<String,Box<dyn std::error::Error>>{
                     if arguments.len()>FRAME_BYTES {return Err("frame limit".into());}
                     let args:Value=serde_json::from_str(&arguments)?;
-                    let frame=serde_json::to_string(&json!({"kind":"call","name":name,"arguments":args}))?;
+                    let frame=if name=="__parallel" {
+                        serde_json::to_string(&json!({"kind":"parallel","calls":args}))?
+                    } else {
+                        serde_json::to_string(&json!({"kind":"call","name":name,"arguments":args}))?
+                    };
                     if frame.len()>=FRAME_BYTES {return Err("frame limit".into());}
                     let mut stdout=std::io::stdout().lock();
                     writeln!(stdout,"{frame}")?;
@@ -180,6 +220,7 @@ fn child_main()->Result<(),Box<dyn std::error::Error>> {
                     const names = ["runtime_info","terminal_list","workspace_exec","artifact_collect","file_read","file_write","file_patch","process_start","process_status","process_stop","process_logs","repo_snapshot","git_diff","code_search","check_run"];
                     const api = Object.create(null);
                     for (const name of names) api[name] = (args = {}) => parse(call(name, stringify(args)));
+                    api.parallel = (calls) => parse(call("__parallel", stringify(calls)));
                     return Object.freeze(api);
                 })();
                 delete globalThis.__call;

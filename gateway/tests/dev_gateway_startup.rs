@@ -589,6 +589,19 @@ async fn actual_dev_executable_serves_existing_ui_and_protected_backend() {
     assert_eq!(result["structuredContent"]["value"]["tools"],16);
     assert_eq!(result["structuredContent"]["tool_calls"],2);
     println!("PASS: actual executable Code Mode discovery and structured output");
+    let parallel=rpc(&client,&origin,&access,"tools/call",json!({"name":"code_mode","arguments":{
+        "worker":"00000000-0000-0000-0000-000000000000",
+        "code":"return tools.parallel([{name:'runtime_info'},{name:'terminal_list'}]);"
+    }})).await;
+    assert_eq!(parallel["structuredContent"]["tool_calls"],2);
+    assert_eq!(parallel["structuredContent"]["value"][0]["backend"],"rust");
+    assert!(parallel["structuredContent"]["value"][1]["terminals"].is_array());
+    let denied=rpc_raw(&client,&origin,&access,"tools/call",json!({"name":"code_mode","arguments":{
+        "worker":"00000000-0000-0000-0000-000000000000",
+        "code":"return tools.parallel([{name:'runtime_info'},{name:'workspace_exec',arguments:{command:'true'}}]);"
+    }})).await;
+    assert_eq!(denied["isError"],true);
+    assert!(denied.to_string().contains("CODE_MODE_TOOL_DENIED"));
     let worker="00000000-0000-0000-0000-000000000000";
     for (code,timeout,expected) in [
         ("while(true){}",150,"CODE_MODE_TIMEOUT"),
@@ -630,9 +643,8 @@ async fn actual_dev_executable_serves_existing_ui_and_protected_backend() {
             let concurrent=rpc_raw(&client,&origin,&access,"tools/call",json!({"name":"code_mode","arguments":{
                 "worker":worker,"code":"return 1;"
             }})).await;
-            assert_eq!(concurrent["isError"],true);
-            assert!(concurrent.to_string().contains("CODE_MODE_BUSY"),"{concurrent}");
-            println!("PASS: one-runner concurrent admission limit");
+            assert_eq!(concurrent["structuredContent"]["value"],1,"{concurrent}");
+            println!("PASS: concurrent Code Mode runner admission");
             sqlx::query("UPDATE mcp_oauth_access_tokens SET revoked_at='2026-12-04' WHERE id='code-mode-revoke-fixture'").execute(&mut db).await.expect("revoke disposable token");
         };
         let (result,())=tokio::join!(call,revoke);

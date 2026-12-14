@@ -19,7 +19,7 @@ use crate::services::mcp_audit_service::{self,RequestAudit,RESPONSE_AUDIT_LIMIT}
 
 const MCP_REQUEST_LIMIT: usize = 1024*1024;
 const MCP_JSON_RESPONSE_LIMIT: usize = 8*1024*1024;
-const MCP_IN_FLIGHT_LIMIT: usize = 8;
+const MCP_IN_FLIGHT_LIMIT: usize = 16;
 const MCP_BODY_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MCP_RESPONSE_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MCP_STREAM_TIMEOUT: Duration = Duration::from_secs(310);

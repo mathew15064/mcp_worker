@@ -752,7 +752,7 @@ async fn mcp_admission_refuses_overload_and_releases_slots_after_completion_or_c
     let (router, _) = fixture(true).await;
     let auth = format!("Bearer {TOKEN}");
     let mut tasks = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..16 {
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let request = parked_body_request(ready_tx, release_rx);
@@ -779,7 +779,7 @@ async fn mcp_admission_refuses_overload_and_releases_slots_after_completion_or_c
     let (status,_,_) = invoke(&router,"POST","/mcp",Some(&auth),INITIALIZE).await;
     assert_eq!(status,StatusCode::OK,"completed response releases permit");
 
-    // Refill the eighth slot, then cancel it while the body is pending.
+    // Refill the sixteenth slot, then cancel it while the body is pending.
     let (ready_tx,ready_rx) = tokio::sync::oneshot::channel();
     let (_release_tx,release_rx) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(router.clone().oneshot(parked_body_request(ready_tx,release_rx)));
@@ -802,7 +802,7 @@ async fn mcp_admission_retains_permits_until_response_bodies_are_drained_or_drop
     let (router, _) = fixture(true).await;
     let auth = format!("Bearer {TOKEN}");
     let mut responses = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..16 {
         let (ready_tx,ready_rx) = tokio::sync::oneshot::channel();
         let (release_tx,release_rx) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(router.clone().oneshot(parked_body_request(ready_tx,release_rx)));
