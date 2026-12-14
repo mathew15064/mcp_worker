@@ -152,6 +152,34 @@ def package_version(component):
     return tomllib.loads((ROOT / COMPONENTS[component] / "Cargo.toml").read_text())["package"]["version"]
 
 
+def rust_dependency_inventory(lock_text, root_name):
+    lock = tomllib.loads(lock_text)
+    roots = [package for package in lock["package"]
+             if package["name"] == root_name and "source" not in package]
+    require(len(roots) == 1, "ambiguous or missing local Cargo package")
+    # Ignore only the local package version; retain all dependency edges,
+    # external versions, checksums, sources and other lock metadata.
+    roots[0].pop("version")
+    return lock
+
+
+def rust_dependency_digest(component):
+    root_name = tomllib.loads((ROOT / COMPONENTS[component] / "Cargo.toml").read_text())["package"]["name"]
+    inventory = rust_dependency_inventory(lockfile(component).read_text(), root_name)
+    return hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest()
+
+
+def update_gateway_dependency_review(record, new_lock, inventory_digest):
+    previous_inventory = record.get("dependency_inventory_sha256")
+    inventory_changed = (previous_inventory != inventory_digest if previous_inventory is not None
+                         else new_lock != record["dependency_lock_sha256"])
+    if inventory_changed:
+        record["dependency_review_required"] = True
+        record.pop("dependency_review", None)
+    # Never clear an existing pending review during a build.
+    record["dependency_inventory_sha256"] = inventory_digest
+
+
 def version_tuple(version):
     require(re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", version),
             "noncanonical version " + version)
@@ -313,7 +341,9 @@ def auto(records, changed):
                 build_ui(stage / "ui")
                 record.update(source_commit=None, version=None, status="candidate_pending_qualification")
             new_lock = sha(lockfile(component))
-            if new_lock != record["dependency_lock_sha256"] and component not in owner:
+            if component == "gateway":
+                update_gateway_dependency_review(record, new_lock, rust_dependency_digest(component))
+            elif new_lock != record["dependency_lock_sha256"] and component not in owner:
                 record["dependency_review_required"] = True
             record.pop("origin_artifact_commit", None)
             record.pop("origin_manifest_sha256", None)

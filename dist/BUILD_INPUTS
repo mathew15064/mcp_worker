@@ -7,7 +7,25 @@
     "input_sha256": "583773ae03ed15f4c4722a038e4ac22dbac193d8354b2c37009eab59e46fd342",
     "dependency_lock_sha256": "e4fca3e5b685fa6c2af77da9aebdc7fde11a8aee622b20a1bd6da9e0784182af",
     "status": "candidate_pending_qualification",
-    "dependency_review_required": true
+    "dependency_review_required": false,
+    "dependency_inventory_sha256": "5552c96ca94842c4361f06c767c08d5a2f8d38afa13902f88ef600002e24fc1f",
+    "dependency_review": {
+      "baseline_artifact_commit": "91278d9672a765f95a565308cff09bc5067bcb45",
+      "checked_at": "2026-12-14T12:28:36Z",
+      "method": "OSV querybatch, exact crates.io package versions; parsed Cargo.lock comparison and retained notice checksums",
+      "registry_packages_checked": 449,
+      "external_inventory_changed": false,
+      "advisories": [
+        {
+          "id": "RUSTSEC-2026-0543",
+          "package": "chrono",
+          "version": "0.4.45",
+          "disposition": "Informational unmaintained advisory; unchanged from production and previously documented. No patched release; migration remains a separate maintenance task."
+        }
+      ],
+      "notice_manifest_sha256": "86bccc51e6b67af610437c320cf6d055525e1374594cf2e8d739e1f637435be6",
+      "scope": "Gateway dependency review only; no new runtime image scan, full SBOM, native approval or cutover qualification."
+    }
   },
   "worker": {
     "output": "worker/owner-managed-3.0.6-worker_mcp-linux-amd64",
