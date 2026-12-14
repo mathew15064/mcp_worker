@@ -115,20 +115,76 @@ def db_connect(c, immutable=False):
     return sqlite3.connect(p.as_uri() + "?mode=ro" + ("&immutable=1" if immutable else ""),
                            uri=True, timeout=3)
 
-def workload(c, proof, state):
-    p = read_json(proof)
+def validate_workloads(p, state, enrolled, deployment_worker, now):
     need(p["commit"] == state["commit"] and p["manifest"] == state["manifest"] and
-         0 <= time.time() - p["checked_at"] <= 180, "stale or mismatched workload proof")
-    with contextlib.closing(db_connect(c)) as db:
-        enrolled = dict(db.execute("SELECT id,status FROM workers WHERE enabled=1"))
+         0 <= now - p["checked_at"] <= 180, "stale or mismatched workload proof")
+    maintenance = p.get("allow_worker_interruption", False)
+    need(type(maintenance) is bool, "invalid maintenance approval")
     workers = p["workers"]
     need(len(workers) == len(enrolled) and {w["id"] for w in workers} == set(enrolled),
          "workload proof does not cover enabled fleet")
     for w in workers:
-        need(w["status"] == enrolled[w["id"]] and w["status"] in ("online", "offline") and
-             (w["idle"] is True if w["status"] == "online" else w["idle"] is None),
-             "active/unknown workload or changed fleet presence")
-    need(enrolled.get(c["worker_id"]) == "online", "deployment Worker offline")
+        need(w["status"] == enrolled[w["id"]] and w["status"] in ("online", "offline"),
+             "changed fleet presence")
+        idle = w["idle"]
+        if w["status"] == "offline":
+            need(idle is None, "offline workload must be unknown")
+        else:
+            # Owner-approved interruption is not evidence of idleness.
+            # The deployment host itself must still be idle.
+            need(idle is True or (maintenance and w["id"] != deployment_worker and
+                                  (idle is False or idle is None)),
+                 "active/unknown workload requires explicit maintenance approval")
+    need(enrolled.get(deployment_worker) == "online", "deployment Worker offline")
+
+
+def local_worker_idle():
+    # Manual deploy is run from the independent host console, never as a
+    # workload inside the Worker whose idleness we are observing.
+    raw = command("systemctl", "show", "worker_mcp.service", "-p", "ActiveState",
+                  "-p", "MainPID", "-p", "ControlGroup", capture=True)
+    service = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
+    group = Path("/sys/fs/cgroup/system.slice/worker_mcp.service")
+    need(service.get("ActiveState") == "active" and
+         service.get("ControlGroup") == "/system.slice/worker_mcp.service" and
+         (Path("/sys/fs/cgroup") / "cgroup.controllers").is_file(),
+         "deployment Worker service/cgroup unavailable")
+    pid = int(service["MainPID"])
+    need(pid > 1 and group.is_dir() and group.resolve() == group and
+         (group / "cgroup.procs").is_file(), "invalid deployment Worker cgroup")
+    pids = {int(p) for f in group.rglob("cgroup.procs") for p in f.read_text().split()}
+    need(pids == {pid}, "deployment Worker is busy or observation is incomplete")
+
+
+def record_maintenance(c, tx, commit, pin):
+    # Approval permits remote interruption, not a claim that remotes are idle.
+    local_worker_idle()
+    with contextlib.closing(db_connect(c)) as db:
+        enrolled = dict(db.execute("SELECT id,status FROM workers WHERE enabled=1"))
+    proof = dict(commit=commit, manifest=pin, checked_at=time.time(),
+                 allow_worker_interruption=True, local_observation="systemd-cgroup-v2",
+                 workers=[dict(id=i, status=status,
+                               idle=True if i == c["worker_id"] and status == "online" else None)
+                          for i, status in sorted(enrolled.items())])
+    validate_workloads(proof, dict(commit=commit, manifest=pin), enrolled, c["worker_id"], time.time())
+    with (tx / "workloads.json").open("x") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        json.dump(proof, stream)
+
+
+def workload(c, proof, state):
+    path = trusted(proof)
+    need(path.stat().st_mode & 0o777 == 0o600, "invalid workload proof mode")
+    p = read_json(path)
+    if p.get("local_observation") == "systemd-cgroup-v2":
+        local_worker_idle()
+    with contextlib.closing(db_connect(c)) as db:
+        enrolled = dict(db.execute("SELECT id,status FROM workers WHERE enabled=1"))
+    validate_workloads(p, state, enrolled, c["worker_id"], time.time())
+    if p.get("allow_worker_interruption") is True:
+        counts = {value: sum(w["status"] == "online" and w["idle"] is value
+                             for w in p["workers"]) for value in (True, False, None)}
+        print(f"Owner-approved maintenance: idle={counts[True]}, active={counts[False]}, unknown={counts[None]}", flush=True)
 
 def resources(c):
     p = Path(c["data"]) / "mcp_worker.sqlite"
@@ -332,6 +388,9 @@ def main():
         for name in sorted(names):
             h.update(name.encode()+b"\0"+(source / name).read_bytes()+b"\0")
         print(h.hexdigest())
+        return
+    if action == "record-maintenance":
+        record_maintenance(C, tx, *args)
         return
     if action == "prepare":
         prepare(tx, *args)

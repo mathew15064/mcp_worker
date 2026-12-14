@@ -105,9 +105,38 @@ a Direct Git manifest pin is not that approval.
 For a changed Gateway/UI, the authenticated operator records the actual
 fleet workload check in root-owned 0600 /root/mcp-direct-deploy/workloads.json
 (commit, manifest, checked_at Unix seconds, and workers array of id, status,
-idle; offline idle is null). The driver rechecks freshness, fleet presence,
-local workload, DNS, backup and runtime profile before cutover. It reuses
-the accepted maintenance helpers and systemd ExecStopPost rollback.
+idle; offline idle is null). By default all online Workers must be observed
+idle. For a specifically owner-approved Gateway maintenance window, the
+operator may additionally record `allow_worker_interruption: true` in that
+same commit/manifest-bound proof. Preserve the observations: idle is true
+only if observed, false for an active workload, and null if unverified.
+Remote Workers may be interrupted under this approval; the deployment Worker
+must still be online and observed idle. The approval is not a Worker task
+authorization or a reason to retry a refused operation. It expires with
+the proof after 180 seconds. No persistent bypass or fabricated observations.
+The driver rechecks freshness, fleet presence, local workload, DNS, backup
+and runtime profile before cutover. It reuses the accepted maintenance helpers
+and systemd ExecStopPost rollback. This policy change does not qualify the
+Direct Deploy driver or native Worker/Updater releases.
+
+For manual maintenance, the DEV candidate supports
+`deploy.sh --manual --allow-worker-interruption APPROVED_SHA MANIFEST_SHA`
+from the independent Interdata root console after qualification. The flag
+records explicit approval for this operation only. The script reads enabled
+Worker presence, records remote workload as unknown, and verifies the
+local systemd Worker cgroup contains only its main PID. It rechecks that
+local observation at prepare and activation. Without the interruption flag,
+manual mode requires the ordinary workload proof. Manual mode stages the
+verified artifact, takes and verifies an encrypted backup, and creates a
+stopped candidate; it does not schedule or restart Gateway. It retains the
+prepared transaction and refuses overlapping preparation. After qualification
+the operator uses the existing transaction switch, ack and rollback actions
+from the independent console; no new cutover implementation, no automatic
+rollback in manual mode. Keep the recovery console available and explicitly
+run rollback after any failed switch. A canceled or rolled-back transaction
+cannot be activated. The existing freshness and authenticated MCP acceptance
+requirements still apply.
+
 After https-ready, the external authenticated MCP client verifies runtime_info
 and executes a smoke on the exact Interdata Worker, checks candidate identity,
 then submits the independent proof using:

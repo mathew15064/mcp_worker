@@ -61,7 +61,9 @@ case "${1:-}" in
             done
             die 'Rollback not verified; use recovery console'
         fi
-        [[ ! -e $tx/armed && ! -e $tx/accepted && ! -e $tx/mcp-confirmed ]]
+        [[ ( -e $tx/scheduled || -e $tx/manual-prepared ) &&
+           ! -e $tx/armed && ! -e $tx/accepted && ! -e $tx/mcp-confirmed &&
+           ! -e $tx/rolled-back && ! -e $tx/failed-before-arm ]] || die 'Transaction is not eligible for activation'
         check preflight
         date +%s > "$tx/armed"
         docker update --restart=no "$old" >/dev/null
@@ -100,8 +102,15 @@ case "${1:-}" in
         ;;
 esac
 
-# Normal invocation: git pull --ff-only, then deploy.sh APPROVED_SHA MANIFEST_SHA.
-[[ $# = 2 && $1 =~ ^[a-f0-9]{40}$ && $2 =~ ^[a-f0-9]{64}$ ]] || die 'Usage: deploy.sh APPROVED_SHA MANIFEST_SHA'
+# Manual mode prepares the same verified candidate but leaves activation
+# and recovery to the operator's independent console.
+manual=false
+maintenance=false
+if [[ ${1:-} = --manual ]]; then
+    manual=true; shift
+    if [[ ${1:-} = --allow-worker-interruption ]]; then maintenance=true; shift; fi
+fi
+[[ $# = 2 && $1 =~ ^[a-f0-9]{40}$ && $2 =~ ^[a-f0-9]{64}$ ]] || die 'Usage: deploy.sh [--manual [--allow-worker-interruption]] APPROVED_SHA MANIFEST_SHA'
 commit=$1; manifest=$2; repo=$(cd "$here/.." && pwd -P)
 cd "$repo"
 [[ $(git rev-parse HEAD) = "$commit" && -z $(git status --porcelain) ]] || die 'Checkout not clean or not approved SHA'
@@ -113,7 +122,7 @@ candidate_database=$(git rev-parse --verify "$commit:gateway/src/database") || d
 pin dist/SHA256SUMS "$manifest"
 exec 9>"$root/deploy.lock"; flock -n 9
 for previous in "$root"/txn-*; do
-    [[ -d $previous && -e $previous/scheduled ]] || continue
+    [[ -d $previous && ( -e $previous/scheduled || -e $previous/manual-prepared ) ]] || continue
     [[ -e $previous/accepted || -e $previous/rolled-back || -e $previous/failed-before-arm ]] || die 'Pending transaction; reconcile first'
 done
 tx=$(mktemp -d "$root/txn-XXXXXXXX")
@@ -122,13 +131,21 @@ git archive "$commit" dist | tar -x -C "$tx"
 find "$tx/dist" -type f -exec chmod a-w {} +
 printf '%s\n' "$commit" > "$tx/commit"
 check fingerprint "$repo" > "$tx/runtime-fingerprint"
-if [[ -f $root/workloads.json ]]; then
+if $maintenance; then
+    check record-maintenance "$commit" "$manifest"
+elif [[ -f $root/workloads.json ]]; then
     [[ ! -L $root/workloads.json && $(stat -c '%u %a' "$root/workloads.json") = '0 600' ]]
     cp "$root/workloads.json" "$tx/workloads.json"
 fi
 cp "$here"/{deploy.sh,deploy-checks.py,direct-build.py} "$tx/"
 check prepare "$commit" "$manifest"
 [[ ! -e $tx/no-op ]] || exit 0
+if $manual; then
+    touch "$tx/manual-prepared"
+    printf 'Prepared: %s\nNo Gateway restart or automatic scheduling performed.\n' "$tx"
+    printf 'After qualification, use the independent recovery console for activation and rollback.\n'
+    exit 0
+fi
 touch "$tx/scheduled"
 unit="mcp-direct-${tx##*/}"
 systemd-run --on-active=2s --timer-property=AccuracySec=1s --unit="$unit" --property=Type=oneshot --property=TimeoutStartSec=300s --property=TimeoutStopSec=120s --property="ExecStopPost=/bin/bash $tx/deploy.sh rollback $tx" /bin/bash "$tx/deploy.sh" switch "$tx"
