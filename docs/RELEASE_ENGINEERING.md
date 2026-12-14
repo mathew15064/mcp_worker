@@ -148,8 +148,13 @@ This DEV candidate mode prepares and immediately invokes the existing switch
 without a scheduling timer, using the same fresh backup, workload proof,
 artifact pin, and preflight. The interruption flag retains its existing meaning.
 Keep an independent recovery console and authenticated MCP client available.
-The command prints the transaction directory and HTTPS readiness, then waits
-for the existing independent ack. On failed switch, it calls the existing
+The command uses a unique transaction ID for candidate, checkpoint and rollback
+names, checking collisions before backup and again before stopping Gateway.
+An unchanged Gateway/UI exits before creating a maintenance proof or backup.
+With explicit interruption approval, the same foreground run records a fresh
+local workload observation after backup and retains the initial proof.
+The command prints the transaction directory, HTTPS readiness and expected MCP
+identity as JSON, then waits for the existing independent ack. On failed switch, it calls the existing
 rollback and returns a nonzero exit status even if rollback succeeds. A hard
 kill, host failure, or lost recovery console can still require manual rollback.
 An earlier pending transaction must be reconciled first. Use the full approved
@@ -168,7 +173,12 @@ then submits the independent proof using:
 The root-owned proof contains transaction directory basename, commit, manifest,
 worker_id, candidate_id, source_fingerprint, runtime_id, runtime_started_at
 and checked_at (Unix seconds), tool_count=16 and authenticated_mcp=true only
-after successful actual checks. Absent or invalid proof causes rollback.
+after successful actual checks. The driver retains the verified fields in
+`mcp-proof.json` before publishing `mcp-confirmed`; the expected identity printed
+at HTTPS readiness is not an authentication proof. An independently configured
+client may submit the proof through the existing ack action without a second
+owner approval. No standalone authenticated client or credential is provisioned
+by this driver. Absent or invalid proof causes rollback.
 No automatic database restore or deletion of existing recovery material.
 Check the systemd result and accepted/rolled-back marker; reconcile failures
 before retry.

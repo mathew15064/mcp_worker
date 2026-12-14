@@ -31,6 +31,11 @@ manual_switch() (
         fi
         exit "$status"
     ' EXIT
+    if $maintenance; then
+        # Re-observe the fleet after backup in this same owner-approved run.
+        mv -- "$tx/workloads.json" "$tx/workloads-before-backup.json"
+        check record-maintenance "$commit" "$manifest"
+    fi
     /bin/bash "$tx/deploy.sh" switch "$tx"
     [[ -f $tx/accepted ]] || die 'Activation not accepted'
 )
@@ -108,6 +113,7 @@ case "${1:-}" in
                     check smoke
                     date +%s > "$tx/https-ready"
                     printf 'HTTPS READY: %s; awaiting authenticated MCP acknowledgement\n' "$tx"
+                    check ack-context
                 fi
                 if [[ -f $tx/mcp-confirmed && $(inspect '{{.State.Health.Status}}' "$new") = healthy ]]; then
                     cmp "$tx/commit" "$tx/mcp-confirmed"
@@ -160,14 +166,12 @@ git archive "$commit" dist | tar -x -C "$tx"
 find "$tx/dist" -type f -exec chmod a-w {} +
 printf '%s\n' "$commit" > "$tx/commit"
 check fingerprint "$repo" > "$tx/runtime-fingerprint"
-if $maintenance; then
-    check record-maintenance "$commit" "$manifest"
-elif [[ -f $root/workloads.json ]]; then
+if ! $maintenance && [[ -f $root/workloads.json ]]; then
     [[ ! -L $root/workloads.json && $(stat -c '%u %a' "$root/workloads.json") = '0 600' ]]
     cp "$root/workloads.json" "$tx/workloads.json"
 fi
 cp "$here"/{deploy.sh,deploy-checks.py,direct-build.py} "$tx/"
-check prepare "$commit" "$manifest"
+check prepare "$commit" "$manifest" "$maintenance"
 [[ ! -e $tx/no-op ]] || exit 0
 if $manual; then
     touch "$tx/manual-prepared"

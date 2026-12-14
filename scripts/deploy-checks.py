@@ -340,7 +340,22 @@ def verify_dist(tx, pin):
     need(os.access(tx / "dist/mcp-worker", os.X_OK), "nonexecutable Gateway")
 
 
-def prepare(tx, commit, pin):
+def verify_transaction_names(c, tx, new=None):
+    # Fail before backup/downtime on a collision; never remove old containers.
+    name = c['container']
+    candidate_name = f'{name}-candidate-{tx.name}'
+    reserved = {f'{name}-previous-{tx.name}', f'mcp-direct-checkpoint-{tx.name}'}
+    if new is None:
+        reserved.add(candidate_name)
+    else:
+        need(new['Name'] == '/' + candidate_name, 'candidate name changed')
+    names = set(docker('ps', '-a', '--format', '{{.Names}}', capture=True).splitlines())
+    collisions = names & reserved
+    need(not collisions, 'transaction name collision: ' + ', '.join(sorted(collisions)))
+
+
+def prepare(tx, commit, pin, maintenance='false'):
+    need(maintenance in ('true', 'false'), 'invalid maintenance mode')
     verify_dist(tx, pin)
     old = inspect(C["container"])
     healthy(C, old)
@@ -354,6 +369,9 @@ def prepare(tx, commit, pin):
         (tx / "no-op").touch()
         print("NO CHANGE: no restart")
         return
+    verify_transaction_names(C, tx)
+    if maintenance == 'true':
+        record_maintenance(C, tx, commit, pin)
     workload(C, tx / "workloads.json", state)
     resources(C)
     for name, digest in [(C["maintenance"] + "/backup-db.js", "227291aee07f2f1c8868e7514461d128354eddbaa5a6cc645edabfe84b70772d"),
@@ -404,6 +422,7 @@ def main():
         healthy(C, old)
         verify_rollback(old, s)
         same_profile(C, old, new, tx)
+        verify_transaction_names(C, tx, new)
         workload(C, tx / "workloads.json", s)
         resources(C)
         backup_guard(tx)
@@ -415,6 +434,12 @@ def main():
         smoke(C, s["new"], tx / "dist/ui")
     elif action == "after":
         same_db(read_json(tx / "db-before"), db_stats(C))
+    elif action == "ack-context":
+        # Expected identity, not an observation or authentication proof.
+        print(json.dumps(dict(transaction=tx.name, commit=s['commit'], manifest=s['manifest'],
+                              worker_id=C['worker_id'], candidate_id=s['new'],
+                              source_fingerprint=s['fingerprint'],
+                              https_ready=int((tx / 'https-ready').read_text()))), flush=True)
     elif action == "ack":
         proof = read_json(args[0])
         now = time.time()
@@ -429,17 +454,28 @@ def main():
              and int((tx / "https-ready").read_text()) <= proof["checked_at"] <= now
              and int((tx / "new-started").read_text()) <= proof["runtime_started_at"] <= proof["checked_at"]
              and 0 <= now - proof["checked_at"] <= 180, "invalid authenticated MCP proof")
-        # Atomic publication of the independently obtained proof; never overwrite.
+        # Retain the actual independently obtained proof before publishing acceptance.
+        # Copy only the verified fields; never store arbitrary client-supplied extras.
         import tempfile
-        with tempfile.NamedTemporaryFile(mode="w", dir=tx, delete=False) as stream:
-            pending = Path(stream.name)
-            try:
-                stream.write(s["commit"] + "\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-                os.link(pending, tx / "mcp-confirmed")
-            finally:
-                pending.unlink()
+        evidence = {key: proof[key] for key in (
+            'transaction', 'commit', 'manifest', 'worker_id', 'candidate_id',
+            'source_fingerprint', 'runtime_id', 'runtime_started_at', 'checked_at',
+            'tool_count', 'authenticated_mcp')}
+        for name, payload in [('mcp-proof.json', json.dumps(evidence, sort_keys=True) + '\n'),
+                              ('mcp-confirmed', s['commit'] + '\n')]:
+            target = tx / name
+            if name == 'mcp-proof.json' and target.exists():
+                need(read_json(target) == evidence, 'different acknowledgement already recorded')
+                continue
+            with tempfile.NamedTemporaryFile(mode='w', dir=tx, delete=False) as stream:
+                pending = Path(stream.name)
+                try:
+                    stream.write(payload)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                    os.link(pending, target)
+                finally:
+                    pending.unlink()
     elif action == "rollback-check":
         verify_rollback(inspect(s["old"]), s)
     elif action == "rollback-smoke":
