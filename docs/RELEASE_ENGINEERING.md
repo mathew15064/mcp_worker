@@ -137,6 +137,26 @@ run rollback after any failed switch. A canceled or rolled-back transaction
 cannot be activated. The existing freshness and authenticated MCP acceptance
 requirements still apply.
 
+For one-command foreground maintenance **after qualification and explicit
+deployment approval**, use the independent interactive Interdata root console:
+
+```sh
+./scripts/deploy.sh --manual-run --allow-worker-interruption APPROVED_SHA MANIFEST_SHA
+```
+
+This DEV candidate mode prepares and immediately invokes the existing switch
+without a scheduling timer, using the same fresh backup, workload proof,
+artifact pin, and preflight. The interruption flag retains its existing meaning.
+Keep an independent recovery console and authenticated MCP client available.
+The command prints the transaction directory and HTTPS readiness, then waits
+for the existing independent ack. On failed switch, it calls the existing
+rollback and returns a nonzero exit status even if rollback succeeds. A hard
+kill, host failure, or lost recovery console can still require manual rollback.
+An earlier pending transaction must be reconciled first. Use the full approved
+commit containing the script change and the unchanged artifact manifest; no
+Gateway rebuild is needed for this script-only change. This mode does not
+qualify the driver or clear the previous fixture restriction.
+
 After https-ready, the external authenticated MCP client verifies runtime_info
 and executes a smoke on the exact Interdata Worker, checks candidate identity,
 then submits the independent proof using:

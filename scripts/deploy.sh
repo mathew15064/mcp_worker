@@ -16,6 +16,25 @@ pin() { test "$(sha256sum "$1" | cut -d' ' -f1)" = "$2"; }
 ready() { docker exec "$1" /app/mcp-worker readycheck >/dev/null 2>&1 &&
     curl --noproxy '*' -fsS --max-time 4 https://mcp.locallhost.shop/readyz >/dev/null; }
 
+# Run the existing transaction in the foreground of the recovery console.
+# Keep the switch's real exit status even when rollback succeeds.
+manual_switch() (
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap '
+        status=$?
+        trap - EXIT
+        if (( status != 0 )); then
+            /bin/bash "$tx/deploy.sh" rollback "$tx" ||
+                echo "Rollback failed; use independent recovery console: $tx" >&2
+        fi
+        exit "$status"
+    ' EXIT
+    /bin/bash "$tx/deploy.sh" switch "$tx"
+    [[ -f $tx/accepted ]] || die 'Activation not accepted'
+)
+
 # A root-owned host directory is provisioned once, outside Git.
 # No alternate fixture/production profiles or automatic privilege changes.
 [[ $EUID = 0 && -d $root && $(realpath "$root") = "$root" &&
@@ -85,7 +104,11 @@ case "${1:-}" in
         while (( $(date +%s) < deadline )); do
             [[ $(inspect '{{.State.Running}}' "$new") = true ]]
             if ready "$new"; then
-                if [[ ! -e $tx/https-ready ]]; then check smoke; date +%s > "$tx/https-ready"; fi
+                if [[ ! -e $tx/https-ready ]]; then
+                    check smoke
+                    date +%s > "$tx/https-ready"
+                    printf 'HTTPS READY: %s; awaiting authenticated MCP acknowledgement\n' "$tx"
+                fi
                 if [[ -f $tx/mcp-confirmed && $(inspect '{{.State.Health.Status}}' "$new") = healthy ]]; then
                     cmp "$tx/commit" "$tx/mcp-confirmed"
                     check smoke
@@ -102,15 +125,21 @@ case "${1:-}" in
         ;;
 esac
 
-# Manual mode prepares the same verified candidate but leaves activation
-# and recovery to the operator's independent console.
+# Manual preparation remains available; manual-run immediately switches
+# the newly prepared transaction in the independent root console.
 manual=false
+manual_run=false
 maintenance=false
-if [[ ${1:-} = --manual ]]; then
-    manual=true; shift
+if [[ ${1:-} = --manual || ${1:-} = --manual-run ]]; then
+    manual=true
+    if [[ $1 = --manual-run ]]; then
+        manual_run=true
+        [[ -t 0 && -t 1 ]] || die 'Manual run requires an independent interactive root console'
+    fi
+    shift
     if [[ ${1:-} = --allow-worker-interruption ]]; then maintenance=true; shift; fi
 fi
-[[ $# = 2 && $1 =~ ^[a-f0-9]{40}$ && $2 =~ ^[a-f0-9]{64}$ ]] || die 'Usage: deploy.sh [--manual [--allow-worker-interruption]] APPROVED_SHA MANIFEST_SHA'
+[[ $# = 2 && $1 =~ ^[a-f0-9]{40}$ && $2 =~ ^[a-f0-9]{64}$ ]] || die 'Usage: deploy.sh [--manual|--manual-run] [--allow-worker-interruption] APPROVED_SHA MANIFEST_SHA'
 commit=$1; manifest=$2; repo=$(cd "$here/.." && pwd -P)
 cd "$repo"
 [[ $(git rev-parse HEAD) = "$commit" && -z $(git status --porcelain) ]] || die 'Checkout not clean or not approved SHA'
@@ -142,6 +171,11 @@ check prepare "$commit" "$manifest"
 [[ ! -e $tx/no-op ]] || exit 0
 if $manual; then
     touch "$tx/manual-prepared"
+    if $manual_run; then
+        printf 'Transaction: %s\nAwait independent authenticated MCP acknowledgement after HTTPS readiness.\n' "$tx"
+        manual_switch
+        exit 0
+    fi
     printf 'Prepared: %s\nNo Gateway restart or automatic scheduling performed.\n' "$tx"
     printf 'After qualification, use the independent recovery console for activation and rollback.\n'
     exit 0
