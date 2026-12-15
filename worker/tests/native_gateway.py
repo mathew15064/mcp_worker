@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Acceptance with the checksum-verified Gateway 4.1.2 executable, disposable state only."""
+"""Acceptance with the caller-selected DEV Gateway executable, disposable state only."""
 import base64
 import concurrent.futures
 import hashlib
@@ -951,7 +951,7 @@ def run(binary, gateway_binary, memory=None, qualification=False, go_binary=None
                         await_path(receipt, time.monotonic() + 8)
                         first = json.loads(receipt.read_text())
                         assert first["pid"] == worker.pid and first["worker_id"] == worker_id
-                        print("Gateway 4.1.2: actual enrollment + signed WSS + receipt", flush=True)
+                        print("Native Gateway: actual enrollment + signed WSS + receipt", flush=True)
                         result = client.workspace(token, worker_id, "printf native-gateway")
                         assert result.get("structuredContent", {}).get("stdout") == "native-gateway", f"MCP workspace result: {result}"
                         print("actual OAuth PKCE -> MCP -> Rust WSS result", flush=True)

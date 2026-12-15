@@ -177,6 +177,12 @@ impl Connection {
         true
     }
 
+    /// Only the native caller uses this after an acknowledged heartbeat
+    /// and a local maintenance state change. No extra outstanding ACK.
+    pub(crate) fn request_heartbeat(&mut self) {
+        self.last_heartbeat_ms=None;
+    }
+
     // True permits the caller to record a receipt for this generation only.
     pub fn heartbeat_ack(&mut self, generation: u64, server_time: &str) -> bool {
         if self.generation != generation

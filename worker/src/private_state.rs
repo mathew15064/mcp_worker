@@ -233,6 +233,49 @@ impl NativeLifecycle {
         Ok(())
     }
 
+    /// A separate local approval is mandatory; no path or pin comes from the wire.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn approved_pair_proof(
+        &mut self, message: &str, pin: &str, image_sha: &str,
+    ) -> io::Result<String> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Approval {
+            transaction: String, target: String, peer: String,
+            previous_sha256: String, peer_sha256: String,
+            version: String, artifact_sha256: String,
+        }
+        let denied = || invalid("WORKER_PAIR_APPROVAL_DENIED");
+        let sha = |value: &str| value.len()==64 && value.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        let uuid = |value: &str| crate::auth::valid_worker_id(value)
+            && !value.bytes().any(|b|b.is_ascii_uppercase())
+            && value!="00000000-0000-0000-0000-000000000000";
+        if self.phase()!=Phase::Confirmed || message.len()>4096 || !sha(pin) {
+            return Err(denied());
+        }
+        self.revalidate()?;
+        let bytes=self.root.read_private("pair-approval.json",4096)?;
+        if crate::release::hash(&bytes)!=pin { return Err(denied()); }
+        let approved:Approval=serde_json::from_slice(&bytes).map_err(|_|denied())?;
+        let fields:Vec<_>=message.split('\n').collect();
+        if fields.len()!=9 || fields[0]!="mcp-pair-trial-v1"
+            || fields[1]!=approved.transaction || fields[2]!=approved.target
+            || fields[3]!=approved.peer || fields[6]!=pin || !fields[8].is_empty()
+            || ![fields[1],fields[2],fields[3],fields[4],fields[5],fields[7]].iter().all(|v|uuid(v))
+            || fields[4]==fields[5] || approved.target==approved.peer
+            || approved.peer!=self.snapshot().worker_id()
+            || approved.peer_sha256!=image_sha
+            || !sha(&approved.previous_sha256) || !sha(&approved.artifact_sha256)
+            || approved.previous_sha256==approved.artifact_sha256
+            || approved.version.len()>64 || approved.version.split('.').count()!=3
+            || approved.version.split('.').any(|part|part.is_empty()
+                || (part.len()>1 && part.starts_with('0')) || !part.bytes().all(|b|b.is_ascii_digit())) {
+            return Err(denied());
+        }
+        self.revalidate()?;
+        Ok(self.enrollment.identity.sign_pair_challenge(message))
+    }
+
     pub(crate) fn signed_headers(
         &self,
         timestamp_ms: u64,
@@ -253,6 +296,10 @@ impl NativeLifecycle {
 
     pub(crate) fn heartbeat_due(&mut self, generation: u64, now_ms: u64) -> bool {
         self.connection.heartbeat_due(generation, now_ms)
+    }
+
+    pub(crate) fn request_heartbeat(&mut self) {
+        self.connection.request_heartbeat();
     }
 
     pub(crate) fn connected(&mut self, generation: u64, worker_id: &str) -> io::Result<()> {

@@ -80,6 +80,12 @@ pub enum WorkerMessage {
         platform: String,
         uptime_seconds: u64,
         update_check_protocol: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        process_id: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        executable_sha256: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pair_maintenance: Option<serde_json::Value>,
         capabilities: Vec<String>,
     },
     Result {

@@ -508,6 +508,9 @@ fn run_owner_session(
                             platform: "windows/amd64".into(),
                             uptime_seconds: start.elapsed().as_secs(),
                             update_check_protocol: 0,
+                            process_id: None,
+                            executable_sha256: None,
+                pair_maintenance: None,
                             capabilities: if config.allow_shell {
                                 vec!["workspace.exec".into()]
                             } else {
@@ -804,6 +807,9 @@ pub fn probe_fixture(directory: &File, lock_file: File) -> io::Result<()> {
                 platform: "windows/amd64".into(),
                 uptime_seconds: 0,
                 update_check_protocol: 0,
+                process_id: None,
+                executable_sha256: None,
+                pair_maintenance: None,
                 capabilities: Vec::new(),
             };
             let bytes =

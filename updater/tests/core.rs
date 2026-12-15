@@ -4,9 +4,9 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::process::Command;
 
-use mcp_worker_updater::config::{UpdateOrigin, installed_trust};
+use mcp_worker_updater::config::{UpdateOrigin, installed_trust,installed_updater_trust};
 use mcp_worker_updater::journal::{Journal, Phase};
-use mcp_worker_updater::release::{ReleasePin, TrustedRelease, compare_versions, sha256};
+use mcp_worker_updater::release::{ReleasePin, ReleaseComponent, UPDATER_ARTIFACT, TrustedRelease, compare_versions, sha256};
 use mcp_worker_updater::staging::stage;
 use tempfile::TempDir;
 
@@ -119,6 +119,44 @@ fn signed_release_and_streaming_stage() {
 }
 
 #[test]
+fn independent_updater_inventory_and_trust_domain() {
+    let f=Fixture::new();
+    let pem=fs::read_to_string(f.directory.path().join("public.pem")).unwrap();
+    let fingerprint=sha256(&fs::read(f.directory.path().join("public.der")).unwrap());
+    let trust=installed_updater_trust(pin("0.1.4"),&pem,&fingerprint).unwrap();
+    let mut target=pin("0.1.5");
+    let metadata=format!("component=updater\nversion={}\ncommit={}\n",target.version,target.commit);
+    let manifest=format!("{}  {UPDATER_ARTIFACT}\n{}  UPDATER_RELEASE\n",sha256(ARTIFACT),sha256(metadata.as_bytes()));
+    target.manifest_sha256=sha256(manifest.as_bytes());
+    let signature=sign(f.directory.path(),manifest.as_bytes());
+    let verify=|trust:&TrustedRelease,target:&ReleasePin|trust.verify_updater(target,manifest.as_bytes(),&signature,metadata.as_bytes());
+    let artifact=verify(&trust,&target).unwrap();
+    assert_eq!(artifact.component(),ReleaseComponent::Updater);
+    assert_eq!(artifact.sha256(),sha256(ARTIFACT));
+    let worker_trust=installed_trust(pin("0.1.4"),&pem,&fingerprint).unwrap();
+    assert!(verify(&worker_trust,&target).is_err());
+    assert!(trust.verify(&f.target,&f.manifest,&f.signature,&f.metadata,TARGET).is_err());
+    assert!(trust.verify_updater(&f.target,&f.manifest,&f.signature,&f.metadata).is_err());
+    for version in ["0.1.4","0.1.3"] {
+        let stale=installed_updater_trust(pin("0.1.5"),&pem,&fingerprint).unwrap();
+        let mut old=target.clone();old.version=version.into();
+        assert!(verify(&stale,&old).is_err());
+    }
+    let accepted=installed_updater_trust(target.clone(),&pem,&fingerprint).unwrap();
+    assert!(verify(&accepted,&target).is_err());
+    let other=Fixture::new();
+    let other_pem=fs::read_to_string(other.directory.path().join("public.pem")).unwrap();
+    let other_fingerprint=sha256(&fs::read(other.directory.path().join("public.der")).unwrap());
+    let wrong=installed_updater_trust(pin("0.1.4"),&other_pem,&other_fingerprint).unwrap();
+    assert!(verify(&wrong,&target).is_err());
+    let mut bad=signature.clone();bad[0]^=1;
+    assert!(trust.verify_updater(&target,manifest.as_bytes(),&bad,metadata.as_bytes()).is_err());
+    let mut extra=manifest.clone();extra.push_str(&format!("{}  worker-maintenance-linux-amd64\n",sha256(ARTIFACT)));
+    let mut extra_pin=target.clone();extra_pin.manifest_sha256=sha256(extra.as_bytes());
+    assert!(trust.verify_updater(&extra_pin,extra.as_bytes(),&sign(f.directory.path(),extra.as_bytes()),metadata.as_bytes()).is_err());
+}
+
+#[test]
 fn rejects_tamper_wrong_key_and_downgrade() {
     let fixture = Fixture::new();
     let mut tampered = fixture.signature.clone();
@@ -166,7 +204,7 @@ fn rejects_resigned_noncanonical_inventory() {
 fn journal_transitions_and_no_clobber() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("journal.json");
-    let mut journal = Journal { transaction_id: "c".repeat(32), target: pin("2.4.6"), phase: Phase::Staged, recovery_sha256: None };
+    let mut journal = Journal { transaction_id: "c".repeat(32), target: pin("2.4.6"), phase: Phase::Staged, recovery_sha256: None, acceptance_sha256:None };
     journal.create(&path).unwrap();
     assert!(journal.create(&path).is_err());
     assert_eq!(Journal::load(&path).unwrap(), journal);
@@ -194,18 +232,23 @@ fn journal_transitions_and_no_clobber() {
 fn journal_rejects_unproven_persisted_acceptance() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("journal.json");
-    let journal = Journal { transaction_id: "c".repeat(32), target: pin("2.4.6"), phase: Phase::Accepted, recovery_sha256: Some("d".repeat(64)) };
+    let journal = Journal { transaction_id: "c".repeat(32), target: pin("2.4.6"), phase: Phase::Accepted, recovery_sha256: Some("d".repeat(64)), acceptance_sha256:None };
     let bytes = serde_json::to_vec(&journal).unwrap();
     fs::write(&path, &bytes).unwrap();
     assert!(Journal::load(&path).is_err());
     assert_eq!(fs::read(&path).unwrap(), bytes);
+    let mut forged=journal;
+    fs::write(directory.path().join("signed-acceptance.json"),b"{}").unwrap();
+    forged.acceptance_sha256=Some(mcp_worker_updater::release::sha256(b"{}"));
+    fs::write(&path,serde_json::to_vec(&forged).unwrap()).unwrap();
+    assert!(Journal::load(&path).is_err());
 }
 
 #[test]
 fn journal_rollback_and_bounds() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("journal.json");
-    let mut journal = Journal { transaction_id: "d".repeat(32), target: pin("2.4.6"), phase: Phase::Staged, recovery_sha256: None };
+    let mut journal = Journal { transaction_id: "d".repeat(32), target: pin("2.4.6"), phase: Phase::Staged, recovery_sha256: None, acceptance_sha256:None };
     journal.create(&path).unwrap();
     journal.advance(&path, Phase::Applying).unwrap();
     journal.advance(&path, Phase::RolledBack).unwrap();
@@ -227,12 +270,135 @@ mod recovery_tests {
     use std::os::unix::fs::PermissionsExt;
     use std::process::{Child, Stdio};
     use mcp_worker_updater::lifecycle::Lifecycle;
-    use mcp_worker_updater::recovery::Transaction;
+    use mcp_worker_updater::recovery::{Transaction,TrustState};
+
+    #[test]
+    #[ignore = "requires the existing unprivileged DEV controller service and disposable native enrollment"]
+    fn native_owned_dev_agent_lifecycle() {
+        use mcp_worker_updater::lifecycle::linux::{DevComponent, OwnedDevAgent};
+        let root = std::path::PathBuf::from(std::env::var_os("MCP_TEST_DEV_AGENT_ROOT").expect("explicit disposable root"));
+        let component = match std::env::var("MCP_TEST_DEV_AGENT_COMPONENT").unwrap().as_str() {
+            "worker" => DevComponent::Worker,
+            "updater" => DevComponent::Updater { helper_sha256: std::env::var("MCP_TEST_DEV_HELPER_SHA256").unwrap() },
+            _ => panic!("unsupported DEV component"),
+        };
+        let image = root.join("worker");
+        let mut lifecycle = OwnedDevAgent::new(&root, component).unwrap();
+        let binding = lifecycle.binding();
+        let state = fs::read(root.join("state.json")).unwrap();
+        let config = fs::read(root.join("config.json")).unwrap();
+        let mut old_pid = None;
+        for _ in 0..2 {
+            lifecycle.start(&image).unwrap();
+            let pid = lifecycle.pid().unwrap();
+            assert_ne!(old_pid, Some(pid));
+            let deadline = std::time::Instant::now()+std::time::Duration::from_secs(8);
+            while !root.join("connection-receipt.json").exists() {
+                assert!(std::time::Instant::now()<deadline,"native reconnect receipt missing");
+                lifecycle.require_running(&image).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            lifecycle.require_idle(&image).unwrap();
+            assert!(lifecycle.require_stopped(&image).is_err());
+            assert_eq!(lifecycle.binding(),binding);
+            lifecycle.stop(&image).unwrap();
+            lifecycle.require_stopped(&image).unwrap();
+            assert!(!Path::new(&format!("/proc/{pid}")).exists());
+            assert_eq!(fs::read(root.join("state.json")).unwrap(),state);
+            assert_eq!(fs::read(root.join("config.json")).unwrap(),config);
+            println!("OWNED_DEV_LIFECYCLE_OK pid={pid}");
+            old_pid=Some(pid);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires independent native DEV agent services and disposable Gateway"]
+    fn native_owner_dev_pair_trial() {
+        use mcp_worker_updater::{fixture_transport::FixtureSocket,protocol::ApprovedFixture,
+            lifecycle::linux::{DevComponent,OwnedDevAgent,DevPeer}};
+        let root=std::path::PathBuf::from(std::env::var_os("MCP_TEST_NATIVE_PAIR_ROOT").unwrap()).canonicalize().unwrap();
+        assert_eq!(fs::read_to_string(root.join("fixture-only")).unwrap(),"native-owner-pair-dev\n");
+        let target=root.join("target");
+        let peer=root.join("peer");
+        let component=match std::env::var("MCP_TEST_DEV_AGENT_COMPONENT").unwrap().as_str() {
+            "worker"=>DevComponent::Worker,
+            "updater"=>DevComponent::Updater{helper_sha256:std::env::var("MCP_TEST_DEV_HELPER_SHA256").unwrap()},
+            _=>panic!("unsupported DEV component"),
+        };
+        let image=target.join("worker");
+        let approval_path=root.join("approval.json");
+        let bytes=fs::read(&approval_path).unwrap();
+        let approval:serde_json::Value=serde_json::from_slice(&bytes).unwrap();
+        let approval_pin=sha256(&bytes);
+        let release=ReleasePin{version:approval["version"].as_str().unwrap().to_owned(),
+            commit:"1".repeat(40),manifest_sha256:approval_pin.clone()};
+        let approved=ApprovedFixture::from_owner_approval(&approval_path,&approval_pin,&release).unwrap();
+        let fail=std::env::var("MCP_TEST_NATIVE_PAIR_REJECT").unwrap()=="1";
+        let wait_file=|name:&str| {
+            let path=root.join(name);
+            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+            while !path.exists() {
+                assert!(std::time::Instant::now()<deadline,"missing {name}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            path
+        };
+        let mut lifecycle=OwnedDevAgent::new(&target,component).unwrap();
+        lifecycle.start(&image).unwrap();
+        lifecycle.wait_connected(&image).unwrap();
+        let old_pid=lifecycle.pid().unwrap();
+        wait_file("gateway-ready");
+        let peer_pid=fs::read_to_string(root.join("peer-pid")).unwrap().parse().unwrap();
+        let mut observer=DevPeer::new(&peer,peer_pid).unwrap();
+        let transaction=Transaction::open(&target).unwrap();
+        let peer_transaction=Transaction::open(&peer).unwrap();
+        transaction.prepare_owner_dev(&peer_transaction,&approved,&target.join("candidate-input"),
+            &mut lifecycle,&mut observer).unwrap();
+        let mut roots=rustls::RootCertStore::empty();
+        roots.add(rustls::pki_types::CertificateDer::from(fs::read(root.join("ca-cert.der")).unwrap())).unwrap();
+        // Both proof keys now come from their actual native enrollments.
+        let origin=UpdateOrigin::new(fs::read_to_string(root.join("trial-origin")).unwrap().trim()).unwrap();
+        let socket=FixtureSocket::connect_owner_dev(&origin,roots,&approved,&transaction).unwrap();
+        if fail {
+            // Revoke the synthetic owner approval after the valid grant. The
+            // real Gateway must not produce a reconnect receipt.
+            fs::set_permissions(&approval_path,fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let result=socket.apply_owner_dev_trial(&transaction,&peer_transaction,&approved,&mut lifecycle,&mut observer);
+        if fail {
+            assert!(result.is_err(),"revoked trial must fail");
+            assert_eq!(transaction.owner_dev_status(&approved).unwrap().phase,Phase::RolledBack);
+            fs::set_permissions(&approval_path,fs::Permissions::from_mode(0o444)).unwrap();
+            println!("NATIVE_AUTO_ROLLBACK_OK {:?}",result.unwrap_err());
+        } else {
+            result.unwrap();
+            assert_eq!(transaction.owner_dev_status(&approved).unwrap().phase,Phase::Verifying);
+            assert_eq!(sha256(&fs::read(&image).unwrap()),approved.artifact_sha256());
+            assert_ne!(lifecycle.pid().unwrap(),old_pid);
+            wait_file("gateway-result");
+            println!("NATIVE_TRIAL_OK candidate_pid={:?}",lifecycle.pid());
+            // DEV observation is not release acceptance. Restore for cleanup.
+            transaction.recover_owner_dev(&approved,&mut lifecycle).unwrap();
+        }
+        assert_eq!(transaction.owner_dev_status(&approved).unwrap().phase,Phase::RolledBack);
+        assert_eq!(sha256(&fs::read(&image).unwrap()),approved.previous_sha256());
+        assert_ne!(lifecycle.pid().unwrap(),old_pid);
+        observer.require_running(&peer.join("worker")).unwrap();
+        wait_file("gateway-restored");
+        println!("NATIVE_PAIR_OK old_pid={old_pid} restored_pid={:?} peer_pid={peer_pid} reject={fail}",lifecycle.pid());
+        lifecycle.stop(&image).unwrap();
+        fs::write(root.join("target-done"),b"done").unwrap();
+    }
 
     // Compile tiny local fixtures, never run a production artifact.
     fn executable(directory: &Path, name: &str, version: &str, fails: bool) -> Vec<u8> {
+        component_executable(directory,name,version,fails,false)
+    }
+
+    fn component_executable(directory:&Path,name:&str,version:&str,fails:bool,updater:bool)->Vec<u8> {
+        let (command,identity,runtime)=if updater {("release-version","mcp-worker-updater","rustc1.100.1")} else {("version","worker_mcp","go1.26.10")};
         let program = format!(
-            "#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\nint main(int argc,char**argv){{if(argc==2 && strcmp(argv[1],\"version\")==0){{puts(\"worker_mcp {version} commit={} runtime=go1.26.10 linux/amd64\");return 0;}} {} }}\n",
+            "#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\nint main(int argc,char**argv){{if(argc==2 && strcmp(argv[1],\"{command}\")==0){{puts(\"{identity} {version} commit={} runtime={runtime} linux/amd64\");return 0;}} {} }}\n",
             "a".repeat(40), if fails { "return 1;" } else { "for(;;) pause();" }
         );
         let source = directory.join(format!("{name}.c"));
@@ -334,6 +500,14 @@ mod recovery_tests {
         lifecycle.start(&live).unwrap();
         let transaction = Transaction::open(&root).unwrap();
         assert!(Transaction::open(&root).is_err());
+        // An incomplete owner-managed transaction must also fence signed preparation.
+        let orphan=root.join("owner-dev-journal.json");
+        fs::write(&orphan,b"{}").unwrap();
+        let refused_stage=stage(&artifact,&candidate[..],&root).unwrap();
+        assert!(transaction.prepare(&artifact,refused_stage,&sha256(&previous),&"e".repeat(32),"linux/amd64",&mut lifecycle).is_err());
+        assert!(!root.join("recovery.json").exists());
+        assert_eq!(fs::read(&live).unwrap(),previous);
+        fs::remove_file(orphan).unwrap();
         assert!(transaction.prepare(&artifact, staged, &sha256(&previous), &"e".repeat(32), "linux/amd64", &mut lifecycle).is_ok());
         lifecycle.refuse_idle = true;
         assert!(transaction.apply(&mut lifecycle).is_err());
@@ -427,6 +601,69 @@ mod recovery_tests {
         assert_eq!(fs::read(&live).unwrap(), previous);
         assert_eq!(fs::read(root.join("release-version")).unwrap(), b"2.4.5");
         lifecycle.require_running(&live).unwrap();
+    }
+
+    #[test]
+    fn preparation_recovery_preserves_all_known_evidence() {
+        // Reproduce each durable prefix of prepare(), on both trust domains.
+        for updater in [false,true] {
+            for copies in 0..=2 {
+                let directory=tempfile::tempdir().unwrap();
+                let root=fs::canonicalize(directory.path()).unwrap();
+                fs::set_permissions(&root,fs::Permissions::from_mode(0o700)).unwrap();
+                let previous=component_executable(&root,"worker","2.4.5",false,updater);
+                let candidate=component_executable(&root,"candidate-input","2.4.6",false,updater);
+                let mut fixture=Fixture::with_artifact(&candidate);
+                installation(&root,&fixture);
+                if updater {
+                    for suffix in ["version","commit","manifest-sha256","key-sha256","public-key.pem"] {
+                        fs::rename(root.join(format!("release-{suffix}")),root.join(format!("updater-release-{suffix}"))).unwrap();
+                    }
+                    fs::write(root.join("worker-maintenance"),b"synthetic helper").unwrap();
+                    fs::write(root.join("ca.pem"),b"synthetic CA").unwrap();
+                    let pem=fs::read_to_string(root.join("updater-release-public-key.pem")).unwrap();
+                    let fingerprint=fs::read_to_string(root.join("updater-release-key-sha256")).unwrap();
+                    fixture.trust=installed_updater_trust(pin("2.4.5"),&pem,&fingerprint).unwrap();
+                    fixture.metadata=format!("component=updater\nversion={}\ncommit={}\n",fixture.target.version,fixture.target.commit).into_bytes();
+                    fixture.manifest=format!("{}  {UPDATER_ARTIFACT}\n{}  UPDATER_RELEASE\n",sha256(&candidate),sha256(&fixture.metadata)).into_bytes();
+                    fixture.target.manifest_sha256=sha256(&fixture.manifest);
+                    fixture.signature=sign(fixture.directory.path(),&fixture.manifest);
+                }
+                let artifact=if updater {
+                    fixture.trust.verify_updater(&fixture.target,&fixture.manifest,&fixture.signature,&fixture.metadata).unwrap()
+                } else { fixture.trust.verify(&fixture.target,&fixture.manifest,&fixture.signature,&fixture.metadata,TARGET).unwrap() };
+                let live=root.join("worker");
+                let mut lifecycle=ChildFixture{child:None,refuse_idle:false};
+                lifecycle.start(&live).unwrap();
+                let transaction=Transaction::open(&root).unwrap();
+                let id="e".repeat(32);
+                transaction.prepare(&artifact,stage(&artifact,&candidate[..],&root).unwrap(),&sha256(&previous),&id,"linux/amd64",&mut lifecycle).unwrap();
+                let record=fs::read(root.join("recovery.json")).unwrap();
+                let digest=sha256(&record);
+                // Test-only fault injection recreates the persisted prefix.
+                fs::remove_file(root.join("journal.json")).unwrap();
+                if copies<2 {fs::remove_file(root.join("candidate")).unwrap();}
+                if copies<1 {fs::remove_file(root.join("previous")).unwrap();}
+                assert!(transaction.recover_preparation(&id,&digest,&mut lifecycle).is_err());
+                lifecycle.stop(&live).unwrap();
+                assert!(transaction.recover_preparation(&id,&"0".repeat(64),&mut lifecycle).is_err());
+                assert!(!root.join("journal.json").exists());
+                if copies<2 {
+                    fs::write(root.join("candidate-input"),b"tampered").unwrap();
+                    assert!(transaction.recover_preparation(&id,&digest,&mut lifecycle).is_err());
+                    assert!(!root.join("journal.json").exists());
+                    if copies==0 {assert!(!root.join("previous").exists());}
+                    fs::write(root.join("candidate-input"),&candidate).unwrap();
+                }
+                transaction.recover_preparation(&id,&digest,&mut lifecycle).unwrap();
+                assert_eq!(transaction.status().unwrap().phase,Phase::RolledBack);
+                assert_eq!(fs::read(root.join("recovery.json")).unwrap(),record);
+                assert_eq!(fs::read(root.join("previous")).unwrap(),previous);
+                assert_eq!(fs::read(root.join("candidate")).unwrap(),candidate);
+                assert_eq!(fs::read(&live).unwrap(),previous);
+                lifecycle.require_running(&live).unwrap();
+            }
+        }
     }
 
     #[test]
@@ -595,6 +832,273 @@ mod recovery_tests {
         assert_eq!(fs::read(&live).unwrap(), previous);
         assert_eq!(Journal::load(&journal_path).unwrap().phase, Phase::RolledBack);
         lifecycle.require_running(&live).unwrap();
+    }
+
+    #[test]
+    fn paired_fixture_trial_preserves_peer_and_rolls_back_failed_reconnect() {
+        // Independently exercise the signed transaction and interrupted
+        // trust commit for both component inventories. These are synthetic
+        // executable fixtures, not published release artifacts.
+        for (target_name, receipt_kind) in [
+            ("primary", "observed"),
+            ("maintenance", "observed"),
+            ("primary", "wrong_transaction"),
+            ("maintenance", "unexpected_acceptance"),
+            ("maintenance", "disconnect"),
+            ("primary", "signed_accepted"),
+            ("maintenance", "signed_accepted"),
+            ("primary", "signed_wrong_release"),
+            ("maintenance", "signed_interrupted"),
+            ("updater", "signed_accepted"),
+            ("updater", "signed_wrong_component"),
+            ("updater", "signed_interrupted"),
+        ] {
+            let parent = tempfile::tempdir().unwrap();
+            let target_root = parent.path().join(target_name);
+            let peer_root = parent.path().join(if target_name == "primary" { "maintenance" } else { "primary" });
+            for root in [&target_root, &peer_root] {
+                fs::create_dir(root).unwrap();
+                fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let updater=target_name=="updater";
+            let previous = component_executable(&target_root, "worker", "2.4.5", false,updater);
+            let candidate = component_executable(&target_root, "fixture-new", "2.4.6", false,updater);
+            let peer_bytes = executable(&peer_root, "worker", "2.4.5", false);
+            let mut fixture = Fixture::with_artifact(&candidate);
+            installation(&target_root, &fixture);
+            installation(&peer_root, &fixture);
+            let trust_name=|suffix:&str|format!("{}release-{suffix}",if updater {"updater-"}else{""});
+            if updater {
+                for suffix in ["version","commit","manifest-sha256","key-sha256","public-key.pem"] {
+                    fs::rename(target_root.join(format!("release-{suffix}")),target_root.join(trust_name(suffix))).unwrap();
+                }
+                fs::write(target_root.join("worker-maintenance"),b"synthetic independently pinned helper").unwrap();
+                fs::write(target_root.join("ca.pem"),b"synthetic local CA").unwrap();
+                // No implicit adoption of Worker trust or ambiguous roots.
+                fs::write(target_root.join("release-version"),b"2.4.5").unwrap();
+                assert!(Transaction::open(&target_root).is_err());
+                fs::remove_file(target_root.join("release-version")).unwrap();
+                let pem=fs::read_to_string(target_root.join(trust_name("public-key.pem"))).unwrap();
+                let fingerprint=fs::read_to_string(target_root.join(trust_name("key-sha256"))).unwrap();
+                fixture.trust=installed_updater_trust(pin("2.4.5"),&pem,&fingerprint).unwrap();
+                fixture.metadata=format!("component=updater\nversion={}\ncommit={}\n",fixture.target.version,fixture.target.commit).into_bytes();
+                fixture.manifest=format!("{}  {UPDATER_ARTIFACT}\n{}  UPDATER_RELEASE\n",sha256(&candidate),sha256(&fixture.metadata)).into_bytes();
+                fixture.target.manifest_sha256=sha256(&fixture.manifest);
+                fixture.signature=sign(fixture.directory.path(),&fixture.manifest);
+            }
+            let primary = "11111111-1111-4111-8111-111111111111";
+            let maintenance = "22222222-2222-4222-8222-222222222222";
+            let (target_id, peer_id) = if target_name == "primary" { (primary, maintenance) } else { (maintenance, primary) };
+            for (root, id) in [(&target_root, target_id), (&peer_root, peer_id)] {
+                fs::write(root.join("state.json"), serde_json::to_vec(&serde_json::json!({"worker_id":id})).unwrap()).unwrap();
+            }
+            let artifact = if updater {
+                fixture.trust.verify_updater(&fixture.target,&fixture.manifest,&fixture.signature,&fixture.metadata).unwrap()
+            } else {
+                fixture.trust.verify(&fixture.target, &fixture.manifest, &fixture.signature, &fixture.metadata, TARGET).unwrap()
+            };
+            let staged = stage(&artifact, &candidate[..], &target_root).unwrap();
+            let mut target = ChildFixture { child: None, refuse_idle: false };
+            let mut peer = ChildFixture { child: None, refuse_idle: false };
+            let target_live = target_root.join("worker");
+            let peer_live = peer_root.join("worker");
+            target.start(&target_live).unwrap();
+            peer.start(&peer_live).unwrap();
+            let target_pid = target.child.as_ref().unwrap().id();
+            let peer_pid = peer.child.as_ref().unwrap().id();
+            let transaction = Transaction::open(&target_root).unwrap();
+            let peer_tx = Transaction::open(&peer_root).unwrap();
+            // This existing fixture adapter has a constant binding. Wrap only
+            // the fixture lifecycle with its unique locally selected root.
+            struct BoundChild<'a> { inner: &'a mut ChildFixture, root: &'a Path }
+            impl Lifecycle for BoundChild<'_> {
+                fn binding(&self) -> String { format!("owned-child:{}", self.root.display()) }
+                fn require_idle(&mut self, path: &Path) -> io::Result<()> { self.inner.require_idle(path) }
+                fn stop(&mut self, path: &Path) -> io::Result<()> { self.inner.stop(path) }
+                fn start(&mut self, path: &Path) -> io::Result<()> { self.inner.start(path) }
+                fn require_running(&mut self, path: &Path) -> io::Result<()> { self.inner.require_running(path) }
+                fn require_stopped(&mut self, path: &Path) -> io::Result<()> { self.inner.require_stopped(path) }
+            }
+            let mut target = BoundChild { inner: &mut target, root: &target_root };
+            let mut peer = BoundChild { inner: &mut peer, root: &peer_root };
+            let id = "e".repeat(32);
+            let peer_pin = sha256(&peer_bytes);
+            transaction.prepare(&artifact, staged, &sha256(&previous), &id, "linux/amd64", &mut target).unwrap();
+            assert!(Transaction::open(&peer_root).is_err());
+            assert!(transaction.apply_paired_fixture(&peer_tx, &"0".repeat(64), &mut peer, &id, &artifact, &mut target, |_, _, _| panic!("bad peer must not activate")).is_err());
+            assert!(transaction.apply_paired_fixture(&peer_tx, &peer_pin, &mut peer, &"f".repeat(32), &artifact, &mut target, |_, _, _| panic!("wrong approval must not activate")).is_err());
+            target.inner.refuse_idle = true;
+            assert!(transaction.apply_paired_fixture(&peer_tx, &peer_pin, &mut peer, &id, &artifact, &mut target, |_, _, _| panic!("busy target must not activate")).is_err());
+            target.inner.refuse_idle = false;
+            assert_eq!(transaction.status().unwrap().phase, Phase::Staged);
+            assert_eq!(target.inner.child.as_ref().unwrap().id(), target_pid);
+            assert_eq!(peer.inner.child.as_ref().unwrap().id(), peer_pid);
+            assert_eq!(fs::read(&target_live).unwrap(), previous);
+            let approval = serde_json::to_vec(&serde_json::json!({
+                "transaction":"eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+                "target":target_id,"peer":peer_id,"previous_sha256":sha256(&previous),
+                "peer_sha256":peer_pin,"version":artifact.release().version,
+                "artifact_sha256":artifact.sha256()
+            })).unwrap();
+            fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            let approval_path = fs::canonicalize(parent.path()).unwrap().join("approval.json");
+            fs::write(&approval_path, &approval).unwrap();
+            fs::set_permissions(&approval_path, fs::Permissions::from_mode(0o444)).unwrap();
+            let approved = mcp_worker_updater::protocol::ApprovedFixture::from_owner_approval(
+                &approval_path, &sha256(&approval), artifact.release()).unwrap();
+            let key = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+            let (socket, server, _tls_fixture) = super::https_tests::paired_wss(&approved, &key, receipt_kind,artifact.fingerprint(),artifact.component());
+            let signed=receipt_kind.starts_with("signed_");
+            let reconnect_fails = !matches!(receipt_kind,"observed"|"signed_accepted"|"signed_interrupted");
+            let result = if signed {
+                socket.apply_signed_pair_and_accept(&transaction,&peer_tx,&peer_pin,&mut peer,&artifact,&mut target)
+            } else {
+                socket.apply_paired_trial(&transaction, &peer_tx, &peer_pin, &mut peer, &artifact, &mut target)
+            };
+            server.join().unwrap();
+            assert_eq!(peer.inner.child.as_ref().unwrap().id(), peer_pid);
+            peer.require_running(&peer_live).unwrap();
+            assert_eq!(fs::read(&peer_live).unwrap(), peer_bytes);
+            if signed && !reconnect_fails {
+                result.unwrap();
+                let journal=transaction.status().unwrap();
+                assert_eq!(journal.phase,Phase::Accepted);
+                assert_eq!(transaction.classify_trust_state(&id).unwrap(),TrustState::Target);
+                assert_eq!(fs::read(&target_live).unwrap(),candidate);
+                assert_eq!(fs::read(target_root.join(trust_name("version"))).unwrap(),b"2.4.6");
+                assert_eq!(fs::read(peer_root.join("release-version")).unwrap(),b"2.4.5");
+                let pem=fs::read_to_string(target_root.join(trust_name("public-key.pem"))).unwrap();
+                if updater {
+                    let new_trust=installed_updater_trust(artifact.release().clone(),&pem,artifact.fingerprint()).unwrap();
+                    assert!(new_trust.verify_updater(&fixture.target,&fixture.manifest,&fixture.signature,&fixture.metadata).is_err());
+                } else {
+                    let new_trust=installed_trust(artifact.release().clone(),&pem,artifact.fingerprint()).unwrap();
+                    assert!(new_trust.verify(&fixture.target,&fixture.manifest,&fixture.signature,&fixture.metadata,TARGET).is_err());
+                }
+                drop(transaction);
+                let reopened=Transaction::open(&target_root).unwrap();
+                assert_eq!(reopened.status().unwrap().phase,Phase::Accepted);
+                assert!(reopened.recover(&mut target).is_err());
+                // A genuinely newer signed successor still cannot overwrite
+                // the previous settled transaction's durable evidence.
+                let mut successor=artifact.release().clone();
+                successor.version="2.4.7".into();
+                let successor_bytes=component_executable(&target_root,"next-candidate","2.4.7",false,updater);
+                let successor_metadata=if updater {
+                    format!("component=updater\nversion={}\ncommit={}\n",successor.version,successor.commit)
+                } else {format!("version={}\ncommit={}\n",successor.version,successor.commit)};
+                let mut successor_manifest=String::new();
+                let names:&[&str]=if updater {&[UPDATER_ARTIFACT,"UPDATER_RELEASE"]} else {&FILES};
+                for name in names {
+                    let digest=if matches!(*name,"WORKER_RELEASE"|"UPDATER_RELEASE") {sha256(successor_metadata.as_bytes())} else {sha256(&successor_bytes)};
+                    successor_manifest.push_str(&format!("{digest}  {name}\n"));
+                }
+                successor.manifest_sha256=sha256(successor_manifest.as_bytes());
+                let signature=sign(fixture.directory.path(),successor_manifest.as_bytes());
+                let verified=if updater {
+                    installed_updater_trust(artifact.release().clone(),&pem,artifact.fingerprint()).unwrap()
+                        .verify_updater(&successor,successor_manifest.as_bytes(),&signature,successor_metadata.as_bytes()).unwrap()
+                } else {
+                    installed_trust(artifact.release().clone(),&pem,artifact.fingerprint()).unwrap()
+                        .verify(&successor,successor_manifest.as_bytes(),&signature,successor_metadata.as_bytes(),TARGET).unwrap()
+                };
+                let staged=stage(&verified,&successor_bytes[..],&target_root).unwrap();
+                let pid=target.inner.child.as_ref().unwrap().id();
+                let old_journal=fs::read(target_root.join("journal.json")).unwrap();
+                let old_marker=fs::read(target_root.join("signed-acceptance.json")).unwrap();
+                let error=reopened.prepare(&verified,staged,artifact.sha256(),&"f".repeat(32),"linux/amd64",&mut target).unwrap_err();
+                assert!(error.to_string().contains("existing recovery evidence"));
+                assert_eq!(target.inner.child.as_ref().unwrap().id(),pid);
+                assert_eq!(fs::read(target_root.join("journal.json")).unwrap(),old_journal);
+                assert_eq!(fs::read(target_root.join("signed-acceptance.json")).unwrap(),old_marker);
+                assert_eq!(fs::read(&target_live).unwrap(),candidate);
+                assert_eq!(reopened.status().unwrap().phase,Phase::Accepted);
+                if receipt_kind=="signed_interrupted" {
+                    // Simulate a power interruption BEFORE final journal
+                    // publication on this disposable fixture, not rollback of
+                    // an actually accepted release through a public API.
+                    let mut before_commit=journal;
+                    before_commit.phase=Phase::Verifying;
+                    before_commit.acceptance_sha256=None;
+                    fs::write(target_root.join("journal.json"),serde_json::to_vec(&before_commit).unwrap()).unwrap();
+                    fs::write(target_root.join(trust_name("manifest-sha256")),artifact.previous().manifest_sha256.as_bytes()).unwrap();
+                    assert_eq!(reopened.classify_trust_state(&id).unwrap(),TrustState::Partial);
+                    reopened.recover(&mut target).unwrap();
+                    assert_eq!(reopened.status().unwrap().phase,Phase::RolledBack);
+                    assert_eq!(fs::read(&target_live).unwrap(),previous);
+                    assert_eq!(fs::read(target_root.join(trust_name("version"))).unwrap(),b"2.4.5");
+                } else {
+                    // Corrupting evidence after restart must not authorize a
+                    // downgrade or masquerade as a valid accepted journal.
+                    let marker=target_root.join("signed-acceptance.json");
+                    let original=fs::read(&marker).unwrap();
+                    fs::write(&marker,b"{}").unwrap();
+                    assert!(reopened.status().is_err());
+                    assert!(reopened.recover(&mut target).is_err());
+                    fs::write(&marker,original).unwrap();
+                    assert_eq!(reopened.status().unwrap().phase,Phase::Accepted);
+                }
+                assert_ne!(target.inner.child.as_ref().unwrap().id(),target_pid);
+                target.require_running(&target_live).unwrap();
+                let settled=reopened.status().unwrap();
+                let pin=settled.recovery_sha256.as_deref().unwrap();
+                assert!(reopened.archive_settled(&id,pin,&mut target).is_err());
+                target.stop(&target_live).unwrap();
+                assert!(reopened.archive_settled(&id,&"0".repeat(64),&mut target).is_err());
+                let evidence=["journal.json","recovery.json","previous","candidate","signed-acceptance.json"]
+                    .into_iter().map(|name|(name,fs::read(target_root.join(name)).unwrap())).collect::<Vec<_>>();
+                reopened.archive_settled(&id,pin,&mut target).unwrap();
+                let history=target_root.join(format!("history-{id}"));
+                for (name,bytes) in &evidence {
+                    assert_eq!(fs::read(history.join(name)).unwrap(),*bytes);
+                    assert!(!target_root.join(name).exists());
+                }
+                // Reproduce a durable retirement marker with one original
+                // remaining after the complete history copy was published.
+                fs::rename(history.join("retired.json"),target_root.join("retiring.json")).unwrap();
+                fs::copy(history.join("journal.json"),target_root.join("journal.json")).unwrap();
+                let archived_candidate=fs::read(history.join("candidate")).unwrap();
+                fs::write(history.join("candidate"),b"tampered").unwrap();
+                assert!(reopened.archive_settled(&id,pin,&mut target).is_err());
+                assert!(target_root.join("journal.json").exists());
+                fs::write(history.join("candidate"),archived_candidate).unwrap();
+                reopened.archive_settled(&id,pin,&mut target).unwrap();
+                assert!(!target_root.join("retiring.json").exists());
+                assert!(history.join("retired.json").exists());
+                for (name,bytes) in &evidence {
+                    assert_eq!(fs::read(history.join(name)).unwrap(),*bytes);
+                }
+                if settled.phase==Phase::Accepted {
+                    target.start(&target_live).unwrap();
+                    let staged=stage(&verified,&successor_bytes[..],&target_root).unwrap();
+                    let error=reopened.prepare(&verified,staged,artifact.sha256(),&id,"linux/amd64",&mut target).unwrap_err();
+                    assert!(error.to_string().contains("transaction id already archived"));
+                    let staged=stage(&verified,&successor_bytes[..],&target_root).unwrap();
+                    reopened.prepare(&verified,staged,artifact.sha256(),&"f".repeat(32),"linux/amd64",&mut target).unwrap();
+                    reopened.recover(&mut target).unwrap();
+                    assert_eq!(reopened.status().unwrap().phase,Phase::RolledBack);
+                    for (name,bytes) in &evidence {
+                        assert_eq!(fs::read(history.join(name)).unwrap(),*bytes);
+                    }
+                }
+                continue;
+            }
+            if reconnect_fails {
+                assert!(result.is_err());
+                assert_eq!(transaction.status().unwrap().phase, Phase::RolledBack);
+                assert_eq!(fs::read(&target_live).unwrap(), previous);
+            } else {
+                result.unwrap();
+                assert_eq!(transaction.status().unwrap().phase, Phase::Verifying);
+                assert_eq!(fs::read(&target_live).unwrap(), candidate);
+                transaction.recover(&mut target).unwrap();
+                assert_eq!(transaction.status().unwrap().phase, Phase::RolledBack);
+            }
+            assert_ne!(target.inner.child.as_ref().unwrap().id(), target_pid);
+            target.require_running(&target_live).unwrap();
+            assert_eq!(fs::read(&target_live).unwrap(), previous);
+            assert_eq!(fs::read(target_root.join(trust_name("version"))).unwrap(), b"2.4.5");
+        }
     }
 
     #[test]
@@ -772,32 +1276,38 @@ mod https_tests {
         thread: JoinHandle<Vec<String>>,
     }
 
+    #[allow(deprecated)]
+    fn tls_fixture() -> (TempDir, RootCertStore, Arc<ServerConfig>) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        openssl(root, &["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+            "-subj", "/CN=Updater synthetic CA", "-addext", "basicConstraints=critical,CA:TRUE",
+            "-keyout", "ca.key", "-out", "ca.pem"]);
+        openssl(root, &["req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
+            "-keyout", "server.key", "-out", "server.csr"]);
+        fs::write(root.join("extensions"), b"basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n").unwrap();
+        openssl(root, &["x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+            "-CAcreateserial", "-days", "1", "-extfile", "extensions", "-out", "server.pem"]);
+        for (input, output) in [("ca.pem", "ca.der"), ("server.pem", "server.der")] {
+            openssl(root, &["x509", "-in", input, "-outform", "DER", "-out", output]);
+        }
+        openssl(root, &["pkcs8", "-topk8", "-nocrypt", "-in", "server.key", "-outform", "DER", "-out", "server.der.key"]);
+        let ca = CertificateDer::from(fs::read(root.join("ca.der")).unwrap());
+        let cert = CertificateDer::from(fs::read(root.join("server.der")).unwrap());
+        let key = PrivateKeyDer::try_from(fs::read(root.join("server.der.key")).unwrap()).unwrap();
+        let mut roots = RootCertStore::empty();
+        roots.add(ca).unwrap();
+        let config = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions().unwrap().with_no_client_auth()
+            .with_single_cert(vec![cert], key).unwrap();
+        let config = Arc::new(config);
+        (directory, roots, config)
+    }
+
     impl Server {
         #[allow(deprecated)]
         fn new(responses: Vec<(u16, Vec<u8>)>) -> Self {
-            let directory = tempfile::tempdir().unwrap();
-            let root = directory.path();
-            openssl(root, &["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                "-subj", "/CN=Updater synthetic CA", "-addext", "basicConstraints=critical,CA:TRUE",
-                "-keyout", "ca.key", "-out", "ca.pem"]);
-            openssl(root, &["req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
-                "-keyout", "server.key", "-out", "server.csr"]);
-            fs::write(root.join("extensions"), b"basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n").unwrap();
-            openssl(root, &["x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
-                "-CAcreateserial", "-days", "1", "-extfile", "extensions", "-out", "server.pem"]);
-            for (input, output) in [("ca.pem", "ca.der"), ("server.pem", "server.der")] {
-                openssl(root, &["x509", "-in", input, "-outform", "DER", "-out", output]);
-            }
-            openssl(root, &["pkcs8", "-topk8", "-nocrypt", "-in", "server.key", "-outform", "DER", "-out", "server.der.key"]);
-            let ca = CertificateDer::from(fs::read(root.join("ca.der")).unwrap());
-            let cert = CertificateDer::from(fs::read(root.join("server.der")).unwrap());
-            let key = PrivateKeyDer::try_from(fs::read(root.join("server.der.key")).unwrap()).unwrap();
-            let mut roots = RootCertStore::empty();
-            roots.add(ca).unwrap();
-            let config = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions().unwrap().with_no_client_auth()
-                .with_single_cert(vec![cert], key).unwrap();
-            let config = Arc::new(config);
+            let (directory, roots, config) = tls_fixture();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             listener.set_nonblocking(true).unwrap();
             let origin = format!("https://{}", listener.local_addr().unwrap());
@@ -839,6 +1349,71 @@ mod https_tests {
         fn client(&self) -> ReleaseDownloader {
             ReleaseDownloader::with_roots(UpdateOrigin::new(&self.origin).unwrap(), self.roots.clone()).unwrap()
         }
+    }
+
+    // Actual TLS/WSS protocol, with a synthetic control-plane receipt.
+    // This does not emulate a native target reconnect or authorize release.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(super) fn paired_wss(
+        approved: &mcp_worker_updater::protocol::ApprovedFixture,
+        key: &ring::signature::Ed25519KeyPair,
+        receipt_kind: &str,
+        key_sha256:&str,
+        component:ReleaseComponent,
+    ) -> (mcp_worker_updater::fixture_transport::FixtureSocket, JoinHandle<()>, TempDir) {
+        use ring::signature::{ED25519, KeyPair, UnparsedPublicKey};
+        use tungstenite::Message;
+        let (directory, roots, config) = tls_fixture();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("https://{}", listener.local_addr().unwrap());
+        let transaction = approved.transaction().to_owned();
+        let challenge = format!("mcp-pair-trial-v1\n{}\n{}\n{}\n44444444-4444-4444-8444-444444444444\n55555555-5555-4555-8555-555555555555\n{}\n66666666-6666-4666-8666-666666666666\n",
+            transaction, approved.target_id(), approved.peer_id(), approved.approval_sha256());
+        let public = key.public_key().as_ref().to_vec();
+        let expected_sha = approved.artifact_sha256().to_owned();
+        let receipt_kind = receipt_kind.to_owned();
+        let mut expected_acceptance=serde_json::json!({
+            "transaction":transaction,"target_id":approved.target_id(),"peer_id":approved.peer_id(),
+            "approval_sha256":approved.approval_sha256(),"artifact_sha256":approved.artifact_sha256(),
+            "release":approved.release(),"key_sha256":key_sha256,
+        });
+        if component==ReleaseComponent::Updater {expected_acceptance["component"]=serde_json::json!("updater");}
+        let thread = thread::spawn(move || {
+            let socket = accept(&listener);
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            socket.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+            let stream = StreamOwned::new(ServerConnection::new(config).unwrap(), socket);
+            let mut ws = tungstenite::accept_hdr(stream, |request: &tungstenite::handshake::server::Request, response: tungstenite::handshake::server::Response| {
+                assert_eq!(request.uri().path(), "/fixture/updater/connect");
+                Ok(response)
+            }).unwrap();
+            ws.send(Message::Text(serde_json::json!({"type":"challenge","message":challenge}).to_string().into())).unwrap();
+            let proof: serde_json::Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+            let signature = hex::decode(proof["signature"].as_str().unwrap()).unwrap();
+            UnparsedPublicKey::new(&ED25519, public).verify(challenge.as_bytes(), &signature).unwrap();
+            ws.send(Message::Text(serde_json::json!({"type":"maintenance_granted","transaction":transaction}).to_string().into())).unwrap();
+            let report: serde_json::Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(report, serde_json::json!({"transaction":transaction,"artifact_sha256":expected_sha}));
+            if receipt_kind == "disconnect" {
+                return;
+            }
+            let accepted = receipt_kind == "unexpected_acceptance";
+            let transaction = if receipt_kind == "wrong_transaction" { "ffffffff-ffff-ffff-ffff-ffffffffffff" } else { transaction.as_str() };
+            ws.send(Message::Text(serde_json::json!({"type":"reconnect_observed","transaction":transaction,"accepted":accepted}).to_string().into())).unwrap();
+            if receipt_kind.starts_with("signed_") {
+                let request:serde_json::Value=serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+                assert_eq!(request,serde_json::json!({"type":"accept_signed_release","evidence":expected_acceptance}));
+                let mut evidence=expected_acceptance;
+                if receipt_kind=="signed_wrong_release" { evidence["release"]["commit"]=serde_json::json!("f".repeat(40)); }
+                if receipt_kind=="signed_wrong_component" { evidence["component"]=serde_json::json!("worker"); }
+                ws.send(Message::Text(serde_json::json!({"type":"release_accepted","accepted":true,"evidence":evidence}).to_string().into())).unwrap();
+            }
+        });
+        let socket = mcp_worker_updater::fixture_transport::FixtureSocket::connect(
+            &UpdateOrigin::new(&origin).unwrap(), roots, approved, key,
+        ).unwrap();
+        (socket, thread, directory)
     }
 
     fn accept(listener: &TcpListener) -> TcpStream {

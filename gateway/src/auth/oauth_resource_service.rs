@@ -35,6 +35,8 @@ impl From<sqlx::Error> for AuthenticationError {
     }
 }
 
+#[derive(Clone,serde::Serialize,serde::Deserialize,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
 pub struct AuthenticatedPrincipal {
     pub principal_id: String,
     pub actor_id: String,

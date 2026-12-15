@@ -17,6 +17,7 @@ const MAX_PENDING_PER_WORKER: usize = 16;
 const MAX_CONTROL_GLOBAL: usize = 16;
 const MAX_CONTROL_PER_WORKER: usize = 4;
 pub(crate) const UPDATE_CHECK_OPERATION: &str = "worker.update_check";
+const PAIR_PROOF_OPERATION: &str = "worker.pair_proof";
 const UPDATE_CHECK_TIMEOUT_MS: u64 = 5000;
 const SELF_UNINSTALL_OPERATION: &str = "worker.self_uninstall";
 const SELF_UNINSTALL_TIMEOUT_MS: u64 = 15_000;
@@ -108,9 +109,34 @@ pub struct JobRequest<'a> {
 #[derive(Default)]
 pub struct WorkerConnectionBroker {
     connections: HashMap<String, Connection>,
+    maintenance_fences:HashMap<String,Uuid>,
 }
 
 impl WorkerConnectionBroker {
+    /// Freeze admission by identity, not by one connection generation.
+    pub(crate) fn fence_maintenance(&mut self,id:&str,transaction:Uuid)->Result<(),BrokerError> {
+        if self.maintenance_fences.contains_key(id)
+            || self.connections.get(id).is_some_and(|c|!c.pending.is_empty()) {
+            return Err(BrokerError::JobCapacity);
+        }
+        self.maintenance_fences.insert(id.into(),transaction);
+        Ok(())
+    }
+
+    pub(crate) fn maintenance_fenced(&self,id:&str)->bool {
+        self.maintenance_fences.contains_key(id) || self.connections.get(id)
+            .and_then(|c|c.runtime_report.as_ref())
+            .and_then(|r|r.pair_maintenance.as_ref()).is_some_and(|r|r.phase=="blocked")
+    }
+
+    pub(crate) fn release_maintenance(&mut self,id:&str,transaction:Uuid)->Result<(),BrokerError> {
+        if self.maintenance_fences.get(id)!=Some(&transaction) {
+            return Err(BrokerError::InvalidMessage);
+        }
+        self.maintenance_fences.remove(id);
+        Ok(())
+    }
+
 
     /// register
     ///
@@ -179,6 +205,12 @@ impl WorkerConnectionBroker {
             &connection.authorized_capabilities, &connection.available_capabilities, advertised,
         );
         connection.runtime_report = worker_protocol::runtime_report(runtime, reported_at);
+        if let Some(report) = connection.runtime_report.as_mut()
+            && report.process_id.is_some()
+        {
+            // Never accept a socket generation supplied by the remote peer.
+            report.connection_id = Some(handle.generation.to_string());
+        }
         connection.last_heartbeat = now;
 
         Ok(())
@@ -278,6 +310,7 @@ impl WorkerConnectionBroker {
         now: Instant,
     ) -> Result<PreparedJob, BrokerError> {
 
+        if self.maintenance_fenced(handle.worker_id()) {return Err(BrokerError::JobCapacity);}
         self.expire_jobs(now);
         let pending_global: usize = self.connections.values().map(|connection| count_jobs(connection,false)).sum();
         let connection = self.connections.get_mut(handle.worker_id())
@@ -314,6 +347,29 @@ impl WorkerConnectionBroker {
         let prepared = insert_pending_job(connection,request.operation,request.payload,timeout_ms,now)?;
 
         Ok(prepared)
+    }
+
+    /// Fixed, read-only signature request for a previously scoped live peer.
+    /// No arbitrary operation or command is accepted here.
+    pub(crate) fn prepare_pair_proof(
+        &mut self, handle: &ConnectionHandle, worker: &WorkerRecord,
+        owner_status: Option<&str>, message: &str, now: Instant,
+    ) -> Result<PreparedJob,BrokerError> {
+        self.verify_current_identity(handle,worker,owner_status,now)?;
+        if self.maintenance_fenced(handle.worker_id()) {return Err(BrokerError::JobCapacity);}
+        if message.len()>4096 || !message.starts_with("mcp-pair-trial-v1\n") {
+            return Err(BrokerError::InvalidMessage);
+        }
+        self.expire_jobs(now);
+        let pending_global:usize=self.connections.values().map(|c|count_jobs(c,true)).sum();
+        let connection=self.connections.get_mut(handle.worker_id()).ok_or(BrokerError::StaleConnection)?;
+        if pending_global>=MAX_CONTROL_GLOBAL || count_jobs(connection,true)>=MAX_CONTROL_PER_WORKER
+            || connection.pending.values().any(|job|job.operation==PAIR_PROOF_OPERATION) {
+            return Err(BrokerError::JobCapacity);
+        }
+        let mut payload=Map::new();
+        payload.insert("message".into(),Value::String(message.into()));
+        insert_pending_job(connection,PAIR_PROOF_OPERATION,payload,5000,now)
     }
 
     /// prepare_update_check
@@ -375,6 +431,7 @@ impl WorkerConnectionBroker {
     ) -> Result<PreparedJob,BrokerError> {
 
         self.verify_self_uninstall(handle,worker,owner_status,scope,now)?;
+        if self.maintenance_fenced(handle.worker_id()) {return Err(BrokerError::JobCapacity);}
         self.expire_jobs(now);
         let pending_global:usize = self.connections.values().map(|connection| count_jobs(connection,true)).sum();
         let connection = self.connections.get_mut(handle.worker_id()).ok_or(BrokerError::StaleConnection)?;
@@ -537,6 +594,7 @@ impl WorkerConnectionBroker {
             return None;
         }
 
+        if self.maintenance_fenced(handle.worker_id()) {return Some(&[]);}
         Some(connection.available_capabilities.as_slice())
     }
 
@@ -600,7 +658,7 @@ fn expire_connection_jobs(connection: &mut Connection, now: Instant) -> usize {
 
 fn is_control_operation(operation:&str) -> bool {
 
-    matches!(operation,UPDATE_CHECK_OPERATION|SELF_UNINSTALL_OPERATION)
+    matches!(operation,UPDATE_CHECK_OPERATION|SELF_UNINSTALL_OPERATION|PAIR_PROOF_OPERATION)
 }
 
 fn count_jobs(connection: &Connection,control: bool) -> usize {

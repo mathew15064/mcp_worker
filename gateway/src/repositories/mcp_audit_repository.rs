@@ -95,7 +95,7 @@ async fn record_with_limit(connection: &mut SqliteConnection, audit: &McpAudit<'
     Ok(())
 }
 
-async fn insert_audit(connection: &mut SqliteConnection, audit: &McpAudit<'_>) -> Result<(), sqlx::Error> {
+pub(crate) async fn insert_audit(connection: &mut SqliteConnection, audit: &McpAudit<'_>) -> Result<(), sqlx::Error> {
 
     sqlx::query("INSERT INTO mcp_request_audit
         (id,request_id,client_id,principal_id,actor_id,mcp_method,tool_name,result,http_status,duration_ms,

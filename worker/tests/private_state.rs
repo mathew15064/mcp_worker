@@ -993,6 +993,40 @@ fn native_lifecycle_uses_go_owner_lock_and_closes_on_state_change() {
 }
 
 #[test]
+fn dual_connection_homes_hold_independent_native_owner_locks() {
+    let primary_home = fixture();
+    let maintenance_home = fixture();
+    let mut maintenance_state = synthetic_state_with_seed([8_u8; 32]);
+    let maintenance_id = "22222222-2222-4222-8222-222222222222";
+    maintenance_state["worker_id"] = json!(maintenance_id);
+    for (home, state) in [
+        (&primary_home, synthetic_state()),
+        (&maintenance_home, maintenance_state),
+    ] {
+        write_json(home, "config.json", &config());
+        write_json(home, "state.json", &state);
+    }
+    let mut primary = NativeLifecycle::acquire(primary_home.path()).expect("primary lock");
+    let mut maintenance = NativeLifecycle::acquire(maintenance_home.path()).expect("maintenance lock");
+    assert_eq!(primary.snapshot().worker_id(), ID);
+    assert_eq!(maintenance.snapshot().worker_id(), maintenance_id);
+    assert!(NativeLifecycle::acquire(primary_home.path()).is_err());
+    assert!(NativeLifecycle::acquire(maintenance_home.path()).is_err());
+
+    drop(primary);
+    maintenance.revalidate().expect("maintenance remains valid");
+    primary = NativeLifecycle::acquire(primary_home.path()).expect("restart primary");
+    drop(maintenance);
+    primary.revalidate().expect("primary remains valid");
+    drop(primary);
+    for home in [&primary_home, &maintenance_home] {
+        for name in ["config.json", "state.json", ".worker-log-owner.lock"] {
+            fs::remove_file(home.path().join(name)).expect("remove disposable file");
+        }
+    }
+}
+
+#[test]
 fn native_lifecycle_refuses_unsafe_lock_and_detects_replacement() {
     let home = fixture();
     write_json(&home, "config.json", &config());

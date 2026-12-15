@@ -418,7 +418,7 @@ async fn integrated_catalog_preserves_implemented_baseline_schemas_and_owner_lis
 
     let code_mode = &actual[15];
     assert_eq!(code_mode["name"],"code_mode");
-    assert_eq!(code_mode["inputSchema"],serde_json::json!({"type":"object","properties":{"worker":{"type":"string","format":"uuid"},"code":{"type":"string","minLength":1,"maxLength":32768},"timeout_ms":{"type":"integer","minimum":100,"maximum":120000,"default":30000}},"required":["worker","code"],"additionalProperties":false}));
+    assert_eq!(code_mode["inputSchema"],serde_json::json!({"type":"object","properties":{"worker":{"type":"string","format":"uuid"},"code":{"type":"string","minLength":1,"maxLength":32768},"timeout_ms":{"type":"integer","minimum":100,"maximum":120000,"default":30000},"cross_update":{"type":"string","format":"uuid","description":"One preprovisioned DEV transaction UUID; no code or timeout"}},"required":["worker"],"oneOf":[{"required":["code"],"not":{"required":["cross_update"]}},{"required":["cross_update"],"not":{"anyOf":[{"required":["code"]},{"required":["timeout_ms"]}]}}],"additionalProperties":false}));
     assert_eq!(code_mode["annotations"],serde_json::json!({"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true}));
     assert!(code_mode["description"].as_str().expect("description").contains("same operation-specific authorization and may have side effects"));
 

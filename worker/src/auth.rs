@@ -72,6 +72,13 @@ impl Identity {
         })
     }
 
+    /// Only called by the native owner-approved pair proof path.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn sign_pair_challenge(&self, message: &str) -> String {
+        self.key.sign(message.as_bytes()).as_ref().iter()
+            .map(|byte| format!("{byte:02x}")).collect()
+    }
+
     /// Construct only the signed header values; no socket or HTTP operation.
     pub fn connection_headers(
         &self,

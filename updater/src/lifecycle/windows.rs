@@ -733,6 +733,7 @@ pub fn owner_managed(args: &[std::ffi::OsString]) -> io::Result<()> {
             target: candidate.clone(),
             phase: Phase::Staged,
             recovery_sha256: Some(plan_sha.into()),
+            acceptance_sha256: None,
         };
         journal.create(&journal_path)?;
         journal.advance(&journal_path, Phase::Applying)?;

@@ -15,6 +15,21 @@ const RELEASE_FILES: [&str; 9] = [
     "WORKER_RELEASE",
 ];
 
+pub const UPDATER_ARTIFACT: &str = "mcp-worker-updater-linux-amd64";
+const UPDATER_FILES: [&str;2] = [UPDATER_ARTIFACT,"UPDATER_RELEASE"];
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all="snake_case")]
+pub enum ReleaseComponent {
+    #[default]
+    Worker,
+    Updater,
+}
+
+impl ReleaseComponent {
+    pub fn is_worker(&self)->bool { *self==Self::Worker }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleasePin {
@@ -24,6 +39,7 @@ pub struct ReleasePin {
 }
 
 pub struct TrustedRelease {
+    component:ReleaseComponent,
     installed: ReleasePin,
     public_key_pkcs1: Vec<u8>,
     fingerprint: String,
@@ -38,6 +54,10 @@ pub struct VerifiedArtifact {
 }
 
 impl VerifiedArtifact {
+    pub fn component(&self)->ReleaseComponent {
+        if self.filename==UPDATER_ARTIFACT {ReleaseComponent::Updater} else {ReleaseComponent::Worker}
+    }
+
     pub fn filename(&self) -> &'static str {
         self.filename
     }
@@ -111,6 +131,10 @@ impl ReleasePin {
 /// Ring verifies the inner PKCS#1 RSA key and enforces the supported modulus size.
 impl TrustedRelease {
     pub fn new(installed: ReleasePin, spki: &[u8], fingerprint: &str) -> io::Result<Self> {
+        Self::new_for_component(installed,spki,fingerprint,ReleaseComponent::Worker)
+    }
+
+    pub(crate) fn new_for_component(installed:ReleasePin,spki:&[u8],fingerprint:&str,component:ReleaseComponent)->io::Result<Self> {
         installed.validate()?;
         if spki.len() > 8192 || !valid_hex(fingerprint, 64) || sha256(spki) != fingerprint {
             return Err(invalid("untrusted release key"));
@@ -129,7 +153,7 @@ impl TrustedRelease {
         if !sequence.is_empty() || bits.first() != Some(&0) || bits.len() < 2 {
             return Err(invalid("invalid SPKI bit string"));
         }
-        Ok(Self { installed, public_key_pkcs1: bits[1..].to_vec(), fingerprint: fingerprint.to_owned() })
+        Ok(Self { component, installed, public_key_pkcs1: bits[1..].to_vec(), fingerprint: fingerprint.to_owned() })
     }
 
     pub fn verify(
@@ -140,6 +164,21 @@ impl TrustedRelease {
         metadata: &[u8],
         filename: &'static str,
     ) -> io::Result<VerifiedArtifact> {
+        if !self.component.is_worker() {return Err(invalid("Worker trust domain required"));}
+        self.verify_inventory(target,manifest,signed_manifest,metadata,filename,&RELEASE_FILES,false)
+    }
+
+    /// Independent DEV Updater inventory. Public Worker verification cannot
+    /// accept this inventory, even under the same RSA key.
+    pub fn verify_updater(&self,target:&ReleasePin,manifest:&[u8],signed_manifest:&[u8],metadata:&[u8])->io::Result<VerifiedArtifact> {
+        if self.component!=ReleaseComponent::Updater {return Err(invalid("Updater trust domain required"));}
+        self.verify_inventory(target,manifest,signed_manifest,metadata,UPDATER_ARTIFACT,&UPDATER_FILES,true)
+    }
+
+    fn verify_inventory(
+        &self,target:&ReleasePin,manifest:&[u8],signed_manifest:&[u8],metadata:&[u8],
+        filename:&'static str, inventory:&[&str], updater:bool,
+    )->io::Result<VerifiedArtifact> {
         target.validate()?;
         if compare_versions(&target.version, &self.installed.version)? != Ordering::Greater {
             return Err(invalid("release must be strictly newer"));
@@ -151,12 +190,14 @@ impl TrustedRelease {
         signature::UnparsedPublicKey::new(&signature::RSA_PKCS1_2048_8192_SHA256, &self.public_key_pkcs1)
             .verify(manifest, signed_manifest)
             .map_err(|_| invalid("invalid release signature"))?;
-        let hashes = parse_manifest(manifest)?;
-        let expected_metadata = format!("version={}\ncommit={}\n", target.version, target.commit);
-        if metadata != expected_metadata.as_bytes() || sha256(metadata) != hashes[8] {
+        let hashes = parse_manifest(manifest,inventory)?;
+        let expected_metadata = if updater {
+            format!("component=updater\nversion={}\ncommit={}\n",target.version,target.commit)
+        } else { format!("version={}\ncommit={}\n",target.version,target.commit) };
+        if metadata != expected_metadata.as_bytes() || sha256(metadata) != hashes[inventory.len()-1] {
             return Err(invalid("invalid signed release metadata"));
         }
-        let index = RELEASE_FILES[..8].iter().position(|name| *name == filename)
+        let index = inventory[..inventory.len()-1].iter().position(|name| *name == filename)
             .ok_or_else(|| invalid("unsupported artifact"))?;
         Ok(VerifiedArtifact {
             filename,
@@ -168,15 +209,15 @@ impl TrustedRelease {
     }
 }
 
-fn parse_manifest(manifest: &[u8]) -> io::Result<Vec<&str>> {
+fn parse_manifest<'a>(manifest: &'a [u8],inventory:&[&str]) -> io::Result<Vec<&'a str>> {
     let text = std::str::from_utf8(manifest).map_err(|_| invalid("invalid manifest encoding"))?;
     let text = text.strip_suffix('\n').ok_or_else(|| invalid("missing manifest newline"))?;
     let lines: Vec<_> = text.split('\n').collect();
-    if lines.len() != RELEASE_FILES.len() {
+    if lines.len() != inventory.len() {
         return Err(invalid("invalid manifest inventory"));
     }
     let mut hashes = Vec::new();
-    for (line, expected) in lines.iter().zip(RELEASE_FILES) {
+    for (line, expected) in lines.iter().zip(inventory.iter().copied()) {
         let (hash, name) = line.split_once("  ").ok_or_else(|| invalid("invalid manifest line"))?;
         if name != expected || !valid_hex(hash, 64) {
             return Err(invalid("noncanonical manifest entry"));

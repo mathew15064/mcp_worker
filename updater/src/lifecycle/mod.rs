@@ -15,8 +15,8 @@ pub mod linux;
 #[cfg(windows)]
 pub mod windows;
 
-/// No network authentication proof is manufactured here. Activation remains
-/// unaccepted until the separate Gateway acknowledgement integration exists.
+/// No network authentication proof is manufactured here. Signed acceptance
+/// requires the separate authenticated Gateway acknowledgement.
 pub trait Lifecycle {
     fn binding(&self) -> String;
     fn require_idle(&mut self, executable: &Path) -> io::Result<()>;
@@ -61,10 +61,19 @@ pub(crate) fn run(command: &mut Command, timeout: Duration) -> io::Result<String
     String::from_utf8(bytes).map_err(io::Error::other)
 }
 
-pub(crate) fn verify_version(executable: &Path, release: &ReleasePin, platform: &str) -> io::Result<()> {
-
-    let output = run(Command::new(executable).arg("version").env_clear(), Duration::from_secs(5))?;
-    validate_version_output(&output, release, platform)
+pub(crate) fn verify_component_version(executable:&Path,release:&ReleasePin,platform:&str,component:crate::release::ReleaseComponent)->io::Result<()> {
+    if component.is_worker() {
+        let output=run(Command::new(executable).arg("version").env_clear(),Duration::from_secs(5))?;
+        return validate_version_output(&output,release,platform);
+    }
+    release.validate()?;
+    if platform!="linux/amd64" {return Err(io::Error::other("unsupported signed Updater platform"));}
+    let output=run(Command::new(executable).arg("release-version").env_clear(),Duration::from_secs(5))?;
+    let prefix=format!("mcp-worker-updater {} commit={} runtime=rustc",release.version,release.commit);
+    let compiler=output.strip_prefix(&prefix).and_then(|s|s.strip_suffix(" linux/amd64\n"))
+        .filter(|s|s.len()<=32 && crate::release::compare_versions(s,s).is_ok());
+    if compiler.is_none() {return Err(io::Error::other("Updater executable identity differs"));}
+    Ok(())
 }
 
 fn validate_version_output(output: &str, release: &ReleasePin, platform: &str) -> io::Result<()> {

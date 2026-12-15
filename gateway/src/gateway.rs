@@ -42,6 +42,20 @@ struct DevConfig {
     application_key:Option<String>,
     #[serde(default)]
     passkeys_enabled:bool,
+    #[serde(default)]
+    pair_trial:Option<DevPairTrial>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DevPairTrial {
+    port:u16,
+    approval_sha256:String,
+    owner_user_id:Option<String>,
+    #[serde(default)]
+    mcp_client_id:Option<String>,
+    #[serde(default)]
+    signed_acceptance_sha256:Option<String>,
 }
 
 struct BrowserDocuments {
@@ -232,6 +246,7 @@ async fn serve_production() -> Result<(),&'static str> {
         session_secret:config.session_secret,
         application_key:Some(config.application_key),
         passkeys_enabled:config.passkeys_enabled,
+        pair_trial:None,
     };
     run_gateway(database,gateway_config,listener,GatewaySettings {
         tls:None,origin:config.origin,public_dir,dev_directory:None,
@@ -271,6 +286,30 @@ async fn run_gateway(database:DatabaseRuntime,mut config:DevConfig,listener:TcpL
     }
 
     let worker = WorkerEndpoint::new_with_application_key(database,config.application_key.clone()).await.ok_or("Worker startup refused")?;
+    // Optional, explicitly provisioned one-shot maintenance listener. It
+    // is never mounted on the canonical router or enabled in production.
+    let pair_listener = if let Some(pair)=config.pair_trial.take() {
+        let directory=dev_directory.ok_or("pair trial requires DEV directory")?;
+        let tls=tls.as_ref().ok_or("pair trial requires DEV TLS")?.clone();
+        if pair.port==0 || pair.approval_sha256.len()!=64
+            || !pair.approval_sha256.bytes().all(|byte|byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || pair.owner_user_id.as_ref().is_some_and(|owner|owner.is_empty() || owner.len()>128) {
+            return Err("invalid local pair trial configuration");
+        }
+        let listener=TcpListener::bind(("127.0.0.1",pair.port)).await.map_err(|_|"pair trial bind failed")?;
+        let approval=directory.join("pair-approval.json");
+        let admission=if let Some(client)=pair.mcp_client_id.as_ref() {
+            Some(worker.provision_mcp_pair(pair.owner_user_id.clone(),client.clone(),approval.clone(),
+                pair.approval_sha256.clone(),pair.signed_acceptance_sha256.clone()).await.map_err(|_|"MCP pair provisioning refused")?)
+        } else {None};
+        let signed_approval=if let Some(pin)=pair.signed_acceptance_sha256.as_ref() {
+            if admission.is_none() || pin.len()!=64 || !pin.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                return Err("invalid signed acceptance provisioning");
+            }
+            Some((directory.join("pair-acceptance.json"),pin.clone()))
+        } else {None};
+        Some((listener,tls,approval,pair,admission,signed_approval))
+    } else { None };
     let mut context = FixtureConsentEndpoint::with_worker(&worker,MemorySessionStore::new(max_sessions),signer,origin.clone(),300);
     context.application_key = config.application_key.clone().map(Zeroizing::new);
     let shared = Arc::new(context);
@@ -301,6 +340,19 @@ async fn run_gateway(database:DatabaseRuntime,mut config:DevConfig,listener:TcpL
                 .with_graceful_shutdown(async { let _ = shutdown_rx.await; }).await
         }
     });
+    let pair_task=pair_listener.map(|(listener,tls,approval,pair,admission,signed_approval)| {
+        let worker=worker.clone();
+        tokio::spawn(async move {
+            let scope=pair.owner_user_id.as_deref().map_or(
+                crate::repositories::worker_repository::WorkerScope::Admin,
+                crate::repositories::worker_repository::WorkerScope::Owner);
+            println!("DEV_PAIR_LISTENING https://127.0.0.1:{}",pair.port);
+            match worker.serve_pair_trial_with_admission(listener,tls,scope,&approval,&pair.approval_sha256,admission,signed_approval).await {
+                Ok(())=>println!("DEV_PAIR_RECONNECT_OBSERVED"),
+                Err(_)=>eprintln!("DEV_PAIR_REFUSED_OR_EXPIRED"),
+            }
+        })
+    });
     if dev_directory.is_some() {
         println!("Development gateway listening on {origin}; readiness remains fail-closed until conversion acceptance");
     } else {
@@ -308,6 +360,7 @@ async fn run_gateway(database:DatabaseRuntime,mut config:DevConfig,listener:TcpL
     }
     tokio::select! {
         result = &mut server => {
+            if let Some(task)=pair_task.as_ref() { task.abort(); }
             let _ = worker.shutdown().await;
             result.map_err(|_| "listener task failed")?.map_err(|_| "listener failed")?;
             return Err("listener stopped unexpectedly");
@@ -315,6 +368,7 @@ async fn run_gateway(database:DatabaseRuntime,mut config:DevConfig,listener:TcpL
         _ = terminate.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
     }
+    if let Some(task)=pair_task { task.abort(); let _=task.await; }
     documents.stopping.store(true,Ordering::Release);
     let _ = shutdown_tx.send(());
     tokio::time::timeout(Duration::from_secs(10),worker.shutdown()).await

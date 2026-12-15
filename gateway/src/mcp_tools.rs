@@ -66,7 +66,18 @@ impl ServerHandler for McpTools {
         }
 
         let arguments = request.arguments.unwrap_or_default();
-        let result = if request.name.as_ref()=="code_mode" {
+        let result = if request.name.as_ref()=="code_mode" && arguments.contains_key("cross_update") && matches!(self.worker.database().label(),"dev-owned"|"test-sqlite") {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct PairArguments { worker:String, cross_update:uuid::Uuid }
+            match serde_json::from_value::<PairArguments>(serde_json::Value::Object(arguments)) {
+                Ok(args) if !args.cross_update.is_nil() && uuid::Uuid::parse_str(&args.worker)
+                    .is_ok_and(|id|!id.is_nil() && id.to_string()==args.worker) => {
+                    self.worker.trigger_mcp_pair(self.auth.clone(),&args.worker,args.cross_update).await
+                }
+                _=>Err(ToolFailure("INVALID_ARGUMENTS")),
+            }
+        } else if request.name.as_ref()=="code_mode" {
             let authorized = async {
                 let database = self.worker.database().connection().ok_or(ToolFailure("DATABASE_UNAVAILABLE"))?;
                 let mut connection = database.lock().await;
@@ -246,7 +257,7 @@ fn tool_error(error: ToolFailure) -> CallToolResult {
 /// through the official SDK and the explicit isolated Worker endpoint.
 pub(crate) async fn handle_request(request: Request,worker: Arc<WorkerEndpoint>,auth: Arc<McpToolAuth>,host: String,legacy_task: bool,subcall_rate:Arc<tokio::sync::Mutex<crate::auth::rate_limiter::SubcallRateLimiter>>) -> Response {
 
-    let Some(catalog) = implemented_catalog() else {
+    let Some(catalog) = catalog_for_runtime(matches!(worker.database().label(),"dev-owned"|"test-sqlite")) else {
         let response = axum::http::Response::builder().status(503).body(Body::from("Tool catalog unavailable"));
         return response.unwrap_or_else(|_| Response::new(Body::empty()));
     };
@@ -270,6 +281,10 @@ pub(crate) async fn handle_request(request: Request,worker: Arc<WorkerEndpoint>,
 /// @description Return only actual fixture tool handlers from the captured
 /// baseline; shared with the read-only browser catalog.
 pub(crate) fn implemented_catalog() -> Option<Vec<Tool>> {
+    catalog_for_runtime(false)
+}
+
+fn catalog_for_runtime(dev_pair:bool) -> Option<Vec<Tool>> {
 
     let baseline:BaselineCatalog = serde_json::from_str(include_str!("../tests/fixtures/baseline-contracts.json")).ok()?;
     let mut catalog:Vec<Tool> = baseline.tools.into_iter()
@@ -302,13 +317,21 @@ pub(crate) fn implemented_catalog() -> Option<Vec<Tool>> {
             tool.annotations.as_mut()?.destructive_hint = Some(true);
         }
     }
-    catalog.push(serde_json::from_value(serde_json::json!({
+    let mut code_mode=serde_json::json!({
         "name":"code_mode",
-        "description":"Prefer this tool for related multi-tool workflows to reduce round trips and output size. Return only necessary results and evidence. Execute bounded JavaScript orchestration of existing MCP tools on one explicit Worker. Subcalls use the same operation-specific authorization and may have side effects. Use synchronous tools.<name>(arguments), omit worker/profile inside calls, and return JSON. Maximum 20 calls. Stops on tool error; completed writes are not rolled back. Never retry uncertain outcomes.",
-        "inputSchema":{"type":"object","properties":{"worker":{"type":"string","format":"uuid"},"code":{"type":"string","minLength":1,"maxLength":32768},"timeout_ms":{"type":"integer","minimum":100,"maximum":120000,"default":30000}},"required":["worker","code"],"additionalProperties":false},
+        "description":"Prefer this tool for related multi-tool workflows to reduce round trips and output size. Return only necessary results and evidence. Execute bounded JavaScript orchestration of existing MCP tools on one explicit Worker. Subcalls use the same operation-specific authorization and may have side effects. Use synchronous tools.<name>(arguments), omit worker/profile inside calls, and return JSON. Maximum 20 calls. Stops on tool error; completed writes are not rolled back. Never retry uncertain outcomes. Alternatively, in an explicitly provisioned DEV maintenance session, supply worker and cross_update (transaction UUID), with no code or timeout. This requests only the preapproved local trial; it does not accept a release.",
+        "inputSchema":{"type":"object","properties":{"worker":{"type":"string","format":"uuid"},"code":{"type":"string","minLength":1,"maxLength":32768},"timeout_ms":{"type":"integer","minimum":100,"maximum":120000,"default":30000},"cross_update":{"type":"string","format":"uuid","description":"One preprovisioned DEV transaction UUID; no code or timeout"}},"required":["worker"],"oneOf":[{"required":["code"],"not":{"required":["cross_update"]}},{"required":["cross_update"],"not":{"anyOf":[{"required":["code"]},{"required":["timeout_ms"]}]}}],"additionalProperties":false},
         "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true},
         "execution":{"taskSupport":"forbidden"}
-    })).ok()?);
+    });
+    if !dev_pair {
+        code_mode["description"]=serde_json::json!("Prefer this tool for related multi-tool workflows to reduce round trips and output size. Return only necessary results and evidence. Execute bounded JavaScript orchestration of existing MCP tools on one explicit Worker. Subcalls use the same operation-specific authorization and may have side effects. Use synchronous tools.<name>(arguments), omit worker/profile inside calls, and return JSON. Maximum 20 calls. Stops on tool error; completed writes are not rolled back. Never retry uncertain outcomes.");
+        let schema=code_mode["inputSchema"].as_object_mut()?;
+        schema.remove("oneOf");
+        schema.insert("required".into(),serde_json::json!(["worker","code"]));
+        schema.get_mut("properties")?.as_object_mut()?.remove("cross_update");
+    }
+    catalog.push(serde_json::from_value(code_mode).ok()?);
     if catalog.len()!=IMPLEMENTED_TOOLS.len() {
         return None;
     }

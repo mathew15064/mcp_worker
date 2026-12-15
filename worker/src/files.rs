@@ -107,6 +107,10 @@ impl Root {
         Ok(Self { directory })
     }
 
+    pub(crate) fn sync_private_directory(&self)->io::Result<()> {
+        self.directory.sync_all()
+    }
+
     pub fn directory(&self, relative: &Path) -> io::Result<File> {
         checked_relative(relative)?;
         child_open(

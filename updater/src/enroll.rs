@@ -298,9 +298,27 @@ fn request_client() -> io::Result<reqwest::blocking::Client> {
 /// Token on stdin only. The owner provisions an empty private home and
 /// explicit workspace; this command never reads or migrates an old state.
 pub fn execute(args: &[OsString]) -> io::Result<()> {
+    enroll(args, false)
+}
+
+/// DEV-only maintenance identity. Never grant shell or reuse an existing home.
+#[cfg(target_os = "linux")]
+pub fn execute_maintenance(args: &[OsString]) -> io::Result<()> {
+    enroll(args, true)
+}
+
+fn enrollment_capability(maintenance: bool) -> &'static str {
+    if maintenance {
+        "artifact.collect"
+    } else {
+        "workspace.exec"
+    }
+}
+
+fn enroll(args: &[OsString], maintenance: bool) -> io::Result<()> {
     if args.len() != 4 {
         return Err(io::Error::other(
-            "usage: dev-enroll HOME HTTPS_ORIGIN NAME WORKSPACE (one-time token on stdin)",
+            "usage: dev-enroll or dev-maintenance-enroll HOME HTTPS_ORIGIN NAME WORKSPACE (one-time token on stdin)",
         ));
     }
     let (home, pins) = private_home(Path::new(&args[0]))?;
@@ -315,6 +333,9 @@ pub fn execute(args: &[OsString]) -> io::Result<()> {
         .filter(|s| s.is_ascii() && !s.ends_with('/'))
         .ok_or_else(denied)?;
     crate::config::UpdateOrigin::new(origin)?;
+    if maintenance && url::Url::parse(origin).map_err(|_| denied())?.host_str() != Some("127.0.0.1") {
+        return Err(denied());
+    }
     let name = args[2]
         .to_str()
         .filter(|s| valid_name(s))
@@ -379,7 +400,7 @@ pub fn execute(args: &[OsString]) -> io::Result<()> {
         token: token_text,
         name,
         public_key: &public,
-        capabilities: ["workspace.exec"],
+        capabilities: [enrollment_capability(maintenance)],
         create_profile: true,
         profile_name: name,
     })
@@ -422,7 +443,7 @@ pub fn execute(args: &[OsString]) -> io::Result<()> {
         tmux_session: "",
         tmux_created_by_worker: false,
         allowed_roots: [root],
-        allow_shell: true,
+        allow_shell: !maintenance,
         allow_insecure_http: false,
         max_job_ms: 300000,
         updated_at: &now,
@@ -479,5 +500,7 @@ mod tests {
         .unwrap();
         assert_eq!(data["capabilities"], serde_json::json!(["workspace.exec"]));
         assert_eq!(data["create_profile"], true);
+        assert_eq!(enrollment_capability(false), "workspace.exec");
+        assert_eq!(enrollment_capability(true), "artifact.collect");
     }
 }

@@ -10,6 +10,23 @@ Hosted provisioning and unsigned Dev distribution are retired.
 The active server gate is gateway/src/worker_distribution_gate.rs.
 There is no supported ENV override or old signed-distribution storage mount.
 
+## Independent signed Updater contract — DEV qualification
+
+The approved independent-component DEV trial has a separate RSA-signed
+Updater inventory, trust root and strictly increasing Updater version
+floor. It does not change the public Worker inventory, bundled Experimental
+contract or distribution gate. The exact two entries are
+`mcp-worker-updater-linux-amd64` and `UPDATER_RELEASE`, in that order.
+The latter contains exactly three LF-terminated lines:
+`component=updater`, `version=<canonical x.y.z>`,
+`commit=<40-hex>`. See updater/README.md for the exact local input and
+trust-record bindings, separately authorized acceptance and qualification
+scope. The owner-provisioned maintenance helper remains independently
+pinned and is not replaced by an Updater-only transaction. Signed
+acceptance is component-bound and does not advance the other agent's
+version floor. No production key, publication or deployment is authorized
+by synthetic DEV acceptance.
+
 ## Experimental Linux amd64 signed contract — deferred
 
 The owner subsequently selected unsigned owner-managed immutable Git

@@ -4,7 +4,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use url::Url;
 
-use crate::release::{ReleasePin, TrustedRelease};
+use crate::release::{ReleasePin, ReleaseComponent, TrustedRelease};
 
 /// Enrolled origin only. Artifact names are fixed by the signed release contract.
 pub struct UpdateOrigin(Url);
@@ -42,6 +42,15 @@ pub fn installed_trust(
     fingerprint: &str,
 ) -> io::Result<TrustedRelease> {
 
+    installed_component_trust(installed,public_key_pem,fingerprint,ReleaseComponent::Worker)
+}
+
+/// Parse the independent locally installed Updater trust root.
+pub fn installed_updater_trust(installed:ReleasePin,public_key_pem:&str,fingerprint:&str)->io::Result<TrustedRelease> {
+    installed_component_trust(installed,public_key_pem,fingerprint,ReleaseComponent::Updater)
+}
+
+pub(crate) fn installed_component_trust(installed:ReleasePin,public_key_pem:&str,fingerprint:&str,component:ReleaseComponent)->io::Result<TrustedRelease> {
     let invalid = || io::Error::new(ErrorKind::InvalidData, "invalid installed public key");
     if public_key_pem.len() > 16384 {
         return Err(invalid());
@@ -66,5 +75,5 @@ pub fn installed_trust(
         return Err(invalid());
     }
     let der = STANDARD.decode(encoded).map_err(|_| invalid())?;
-    TrustedRelease::new(installed, &der, fingerprint)
+    TrustedRelease::new_for_component(installed, &der, fingerprint,component)
 }

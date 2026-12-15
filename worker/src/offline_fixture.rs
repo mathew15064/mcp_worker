@@ -94,6 +94,9 @@ impl OfflineConfirmation {
             platform: "linux/amd64".into(),
             uptime_seconds: now_ms / 1000,
             update_check_protocol: 0,
+            process_id: None,
+            executable_sha256: None,
+                pair_maintenance: None,
             capabilities: Vec::new(),
         };
         encode_worker(&heartbeat)

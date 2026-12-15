@@ -179,6 +179,22 @@ fn main() {
             }
             return;
         }
+        if args.len() == 3 && args[1] == "dev-maintenance-daemon" {
+            if let Err(error) = worker_rust::native_daemon::run_dev_maintenance_daemon(
+                std::path::Path::new(&args[2]),
+            ) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        if args.len() == 3 && args[1] == "dev-pair-daemon" {
+            if let Err(error)=worker_rust::native_daemon::run_dev_pair_daemon(std::path::Path::new(&args[2])) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         if args.len() == 3 && args[1] == "dev-daemon" {
             if let Err(error) =
                 worker_rust::native_daemon::run_dev_daemon(std::path::Path::new(&args[2]))

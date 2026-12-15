@@ -29,6 +29,8 @@ pub struct Journal {
     pub phase: Phase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance_sha256: Option<String>,
 }
 
 impl Journal {
@@ -39,10 +41,10 @@ impl Journal {
         if self.recovery_sha256.as_ref().is_some_and(|hash| !valid_hex(hash, 64)) {
             return Err(io::Error::new(ErrorKind::InvalidData, "invalid recovery digest"));
         }
-        // Until authenticated acceptance and a durable trust commit exist,
-        // a persisted Accepted label is not valid evidence of either.
-        if self.phase == Phase::Accepted {
-            return Err(io::Error::new(ErrorKind::InvalidData, "authenticated acceptance not implemented"));
+        if (self.phase == Phase::Accepted) != self.acceptance_sha256.is_some()
+            || self.acceptance_sha256.as_ref().is_some_and(|hash| !valid_hex(hash,64))
+            || (self.phase == Phase::Accepted && self.recovery_sha256.is_none()) {
+            return Err(io::Error::new(ErrorKind::InvalidData,"missing or invalid acceptance evidence"));
         }
         self.target.validate()
     }
@@ -62,6 +64,26 @@ impl Journal {
         }
         let journal: Self = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
         journal.validate()?;
+        if let Some(pin)=journal.acceptance_sha256.as_deref() {
+            #[cfg(not(target_os="linux"))]
+            return Err(io::Error::new(ErrorKind::Unsupported,"signed acceptance not qualified on this platform"));
+            // The transaction loader additionally verifies the receipt tuple,
+            // prior bytes, immutable identity and committed trust.
+            let marker=path.with_file_name("signed-acceptance.json");
+            if !fs::symlink_metadata(&marker)?.file_type().is_file() {
+                return Err(io::Error::new(ErrorKind::InvalidData,"unsafe acceptance evidence"));
+            }
+            let mut bytes=Vec::new();
+            #[cfg(windows)]
+            crate::lifecycle::windows::open_regular(&marker)?.take(16385).read_to_end(&mut bytes)?;
+            #[cfg(not(windows))]
+            File::open(&marker)?.take(16385).read_to_end(&mut bytes)?;
+            if bytes.len()>16384 || crate::release::sha256(&bytes)!=pin {
+                return Err(io::Error::new(ErrorKind::InvalidData,"acceptance evidence digest differs"));
+            }
+            #[cfg(target_os="linux")]
+            crate::recovery::validate_acceptance_marker(&bytes,&journal)?;
+        }
         Ok(journal)
     }
 
@@ -95,6 +117,22 @@ impl Journal {
         next.prepare(path)?.persist(path).map_err(|error| error.error)?;
         sync_parent(path)?;
         *self = next;
+        Ok(())
+    }
+
+    /// Only the signed transaction core may publish this final phase, after
+    /// a durable acceptance marker and exact target trust have been checked.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn commit_accepted(&mut self,path:&Path,pin:&str)->io::Result<()> {
+        if self.phase!=Phase::Verifying || Self::load(path)?!=*self || !valid_hex(pin,64) {
+            return Err(io::Error::new(ErrorKind::InvalidData,"acceptance journal differs"));
+        }
+        let mut next=self.clone();
+        next.phase=Phase::Accepted;
+        next.acceptance_sha256=Some(pin.to_owned());
+        next.prepare(path)?.persist(path).map_err(|error|error.error)?;
+        sync_parent(path)?;
+        *self=next;
         Ok(())
     }
 

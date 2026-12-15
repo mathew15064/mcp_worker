@@ -181,7 +181,8 @@ async fn signed_identity(
     use base64::{Engine, engine::general_purpose::STANDARD};
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
-    let key = Ed25519KeyPair::from_seed_unchecked(&[42_u8; 32]).expect("synthetic key");
+    let seed = ring::digest::digest(&ring::digest::SHA256, fixture.id.as_bytes());
+    let key = Ed25519KeyPair::from_seed_unchecked(seed.as_ref()).expect("synthetic key");
     let mut spki = vec![0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x03,0x21,0x00];
     spki.extend_from_slice(key.public_key().as_ref());
     let pem = format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",STANDARD.encode(spki));
@@ -291,6 +292,52 @@ fn fixture_job() -> JobRequest<'static> {
         payload: serde_json::Map::new(),
         timeout_ms: 100,
     }
+}
+
+#[tokio::test]
+async fn maintenance_identity_has_independent_presence_and_read_only_grant() {
+
+    let mut fixture = fixture();
+    let mut connection = database(&fixture).await;
+    let mut service = WorkerAuthService::default();
+    let mut broker = WorkerConnectionBroker::default();
+    let now = Instant::now();
+    let worker = signed_identity(&mut service, &mut connection, &fixture, "synthetic-main-nonce", now).await;
+    let worker = broker.register(worker, now).expect("register worker").current;
+
+    fixture.id = "22222222-2222-4222-8222-222222222222".into();
+    sqlx::query("INSERT INTO workers (id,name,public_key,capabilities_json,owner_user_id,created_at,updated_at) VALUES (?,'Maintenance fixture','placeholder','[\"artifact.collect\"]','owner-a','2026-12-04','2026-12-04')")
+        .bind(&fixture.id).execute(&mut connection).await.expect("seed maintenance");
+    let maintenance = signed_identity(&mut service, &mut connection, &fixture, "synthetic-maint-nonce", now).await;
+    let maintenance = broker.register(maintenance, now).expect("register maintenance").current;
+    assert_ne!(worker.worker_id(), maintenance.worker_id());
+    assert!(broker.is_online(worker.worker_id(), now));
+    assert!(broker.is_online(maintenance.worker_id(), now));
+
+    let message = worker_protocol::decode_message(br#"{"type":"heartbeat","capabilities":["artifact.collect","workspace.exec","file.write"]}"#).unwrap();
+    let InboundMessage::Heartbeat { runtime, capabilities } = message else { panic!("expected heartbeat"); };
+    let wall_time = chrono::DateTime::from_timestamp_millis(fixture.now_ms()).unwrap();
+    broker.heartbeat(&maintenance, &capabilities, &runtime, now, wall_time).unwrap();
+    assert_eq!(broker.available_capabilities(&maintenance, now).unwrap(), ["artifact.collect"]);
+
+    let scope = WorkerScope::Owner("owner-a");
+    assert!(matches!(
+        execution::prepare_authorized_job(&mut connection, &mut broker, &maintenance, &scope, fixture_job(), now).await,
+        Err(ExecutionError::Broker(BrokerError::CapabilityDenied))
+    ));
+    let request = JobRequest {
+        operation: "artifact.collect",
+        payload: serde_json::Map::new(),
+        timeout_ms: 100,
+    };
+    let pending = execution::prepare_authorized_job(&mut connection, &mut broker, &maintenance, &scope, request, now)
+        .await.expect("prepare approved artifact job");
+    assert!(broker.disconnect(&worker));
+    assert!(!broker.is_online(worker.worker_id(), now));
+    assert!(broker.is_online(maintenance.worker_id(), now));
+    assert!(broker.complete_job(&maintenance, &pending.job_id, JobOutcome::Success(serde_json::json!("maintenance")), now));
+    assert!(matches!(pending.outcome.await.unwrap(), JobOutcome::Success(value) if value == "maintenance"));
+    assert!(broker.disconnect(&maintenance));
 }
 
 #[tokio::test]
@@ -424,11 +471,15 @@ async fn websocket_fixture() -> (Arc<WorkerEndpoint>, String, Fixture, tokio::ta
 }
 
 fn signed_upgrade(endpoint: &str, fixture: &Fixture, nonce: &str) -> Request<()> {
+    signed_upgrade_with_seed(endpoint, fixture, nonce, &[42_u8;32])
+}
+
+fn signed_upgrade_with_seed(endpoint: &str, fixture: &Fixture, nonce: &str, seed: &[u8;32]) -> Request<()> {
 
     use base64::{Engine, engine::general_purpose::STANDARD};
     use ring::signature::Ed25519KeyPair;
 
-    let key = Ed25519KeyPair::from_seed_unchecked(&[42_u8;32]).expect("fixture key");
+    let key = Ed25519KeyPair::from_seed_unchecked(seed).expect("fixture key");
     let timestamp = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).timestamp_millis().to_string();
     let mut connect = ConnectRequest { worker_id:&fixture.id,timestamp:&timestamp,nonce,signature:"" };
     let message = worker_auth_service::canonical_connect_message(&connect);
@@ -448,7 +499,9 @@ fn signed_upgrade(endpoint: &str, fixture: &Fixture, nonce: &str) -> Request<()>
     request
 }
 
-async fn receive_json(socket: &mut FixtureSocket) -> serde_json::Value {
+async fn receive_json<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    socket: &mut WebSocketStream<S>,
+) -> serde_json::Value {
 
     let message = tokio::time::timeout(Duration::from_secs(3),socket.next()).await
         .expect("bounded receive").expect("message").expect("valid message");
@@ -484,6 +537,378 @@ async fn presence(context: &WorkerEndpoint) -> String {
 
     let mut connection = context.database().connection().expect("fixture database").lock().await;
     sqlx::query_scalar("SELECT status FROM workers").fetch_one(&mut *connection).await.expect("read presence")
+}
+
+#[tokio::test]
+async fn actual_pair_reconnect_observation_is_scoped_and_generation_bound() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use serde_json::json;
+
+    async fn report(socket: &mut FixtureSocket, version: &str, pid: u32, sha: &str) {
+        socket.send(Message::Text(json!({"type":"heartbeat", "version":version,
+            "process_id":pid,"executable_sha256":sha}).to_string().into())).await.unwrap();
+        assert_eq!(receive_json(socket).await["type"],"heartbeat_ack");
+    }
+
+    let (context,endpoint,main,server) = websocket_fixture().await;
+    enable_fixture_stream(&context).await;
+    let mut second = fixture();
+    second.id = "22222222-2222-4222-8222-222222222222".into();
+    let seed = [43_u8;32];
+    let key = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+    let mut spki = vec![0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x03,0x21,0x00];
+    spki.extend_from_slice(key.public_key().as_ref());
+    second.public_key = format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",STANDARD.encode(spki));
+    {
+        let mut db = context.database().connection().unwrap().lock().await;
+        sqlx::query("INSERT INTO workers (id,name,public_key,capabilities_json,owner_user_id,created_at,updated_at) VALUES (?,'Maintenance',?,'[\"artifact.collect\"]','owner-a','2026-12-04','2026-12-04')")
+            .bind(&second.id).bind(&second.public_key).execute(&mut *db).await.unwrap();
+    }
+    let (mut a,_) = connect_async(signed_upgrade(&endpoint,&main,"pair-main-initial")).await.unwrap();
+    let (mut b,_) = connect_async(signed_upgrade_with_seed(&endpoint,&second,"pair-maint-initial",&seed)).await.unwrap();
+    assert_eq!(receive_json(&mut a).await["worker_id"],main.id);
+    assert_eq!(receive_json(&mut b).await["worker_id"],second.id);
+    report(&mut a,"3.0.5",101,&"a".repeat(64)).await;
+    report(&mut b,"3.0.5",201,&"b".repeat(64)).await;
+    let owner = WorkerScope::Owner("owner-a");
+    let wrong = WorkerScope::Owner("owner-b");
+    let pin = "c".repeat(64);
+    let transaction = uuid::Uuid::new_v4();
+    let approval = json!({"transaction":transaction,"target":main.id,"peer":second.id,
+        "previous_sha256":"a".repeat(64),"peer_sha256":"b".repeat(64),
+        "version":"3.0.6","artifact_sha256":pin});
+    let bytes = serde_json::to_vec(&approval).unwrap();
+    let hash = |data: &[u8]| -> String { ring::digest::digest(&ring::digest::SHA256,data)
+        .as_ref().iter().map(|byte|format!("{byte:02x}")).collect() };
+    let approval_pin = hash(&bytes);
+    use std::os::unix::fs::PermissionsExt;
+    let owner_dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(owner_dir.path(),std::fs::Permissions::from_mode(0o700)).unwrap();
+    let owner_root = owner_dir.path().canonicalize().unwrap();
+    let write_approval = |name: &str, data: &[u8]| {
+        let path = owner_root.join(name);
+        std::fs::write(&path,data).unwrap();
+        std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o444)).unwrap();
+        path
+    };
+    let approval_path = write_approval("approved.json",&bytes);
+    let writable = owner_root.join("writable.json");
+    std::fs::write(&writable,&bytes).unwrap();
+    std::fs::set_permissions(&writable,std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(context.begin_pair_reconnect(&owner,&writable,&approval_pin).await.is_err());
+    let alias = owner_root.join("alias.json");
+    std::os::unix::fs::symlink(&approval_path,&alias).unwrap();
+    assert!(context.begin_pair_reconnect(&owner,&alias,&approval_pin).await.is_err());
+    assert!(context.begin_pair_reconnect(&wrong,&approval_path,&approval_pin).await.is_err());
+    assert!(context.begin_pair_reconnect(&owner,&approval_path,"bad").await.is_err());
+    let mut changed = approval.clone();
+    changed["peer"] = json!(main.id);
+    let changed = serde_json::to_vec(&changed).unwrap();
+    let changed_path = write_approval("changed.json",&changed);
+    assert!(context.begin_pair_reconnect(&owner,&changed_path,&approval_pin).await.is_err());
+    assert!(context.begin_pair_reconnect(&owner,&changed_path,&hash(&changed)).await.is_err());
+    let challenge = context.begin_pair_reconnect(&owner,&approval_path,&approval_pin).await.unwrap();
+    let wrong_key = Ed25519KeyPair::from_seed_unchecked(&[42_u8;32]).unwrap();
+    let wrong_proof = wrong_key.sign(challenge.message().as_bytes());
+    assert!(context.authorize_pair_trial(&owner,challenge,wrong_proof.as_ref()).await.is_err());
+    let challenge = context.begin_pair_reconnect(&owner,&approval_path,&approval_pin).await.unwrap();
+    let proof = key.sign(challenge.message().as_bytes());
+    std::fs::set_permissions(&approval_path,std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(context.authorize_pair_trial(&owner,challenge,proof.as_ref()).await.is_err());
+    std::fs::set_permissions(&approval_path,std::fs::Permissions::from_mode(0o444)).unwrap();
+    let challenge = context.begin_pair_reconnect(&owner,&approval_path,&approval_pin).await.unwrap();
+    let proof = key.sign(challenge.message().as_bytes());
+    let trial = context.authorize_pair_trial(&owner,challenge,proof.as_ref()).await.unwrap();
+    assert!(context.observe_pair_reconnect(&owner,&trial,transaction).await.is_err());
+    let (mut a2,_) = connect_async(signed_upgrade(&endpoint,&main,"pair-main-reconnect")).await.unwrap();
+    assert_eq!(receive_json(&mut a2).await["worker_id"],main.id);
+    expect_close(&mut a,4001,"replaced").await;
+    assert!(context.observe_pair_reconnect(&owner,&trial,transaction).await.is_err());
+    report(&mut a2,"3.0.6",102,&"d".repeat(64)).await;
+    assert!(context.observe_pair_reconnect(&owner,&trial,transaction).await.is_err());
+    report(&mut a2,"3.0.6",101,&pin).await;
+    assert!(context.observe_pair_reconnect(&owner,&trial,transaction).await.is_err());
+    report(&mut a2,"3.0.6",102,&pin).await;
+    assert!(context.observe_pair_reconnect(&owner,&trial,uuid::Uuid::new_v4()).await.is_err());
+    context.observe_pair_reconnect(&owner,&trial,transaction).await.unwrap();
+    assert!(context.observe_pair_reconnect(&wrong,&trial,transaction).await.is_err());
+
+    // The same observation works with the two endpoints reversed. It still
+    // cannot authorize the read-only maintenance identity to mutate a service.
+    let pin2 = "e".repeat(64);
+    let reverse_id = uuid::Uuid::new_v4();
+    let bytes = serde_json::to_vec(&json!({"transaction":reverse_id,"target":second.id,"peer":main.id,
+        "previous_sha256":"b".repeat(64),"peer_sha256":pin,"version":"3.0.6","artifact_sha256":pin2})).unwrap();
+    let reverse_path = write_approval("reverse.json",&bytes);
+    let challenge = context.begin_pair_reconnect(&owner,&reverse_path,&hash(&bytes)).await.unwrap();
+    let proof = wrong_key.sign(challenge.message().as_bytes());
+    let reverse = context.authorize_pair_trial(&owner,challenge,proof.as_ref()).await.unwrap();
+    let (mut b2,_) = connect_async(signed_upgrade_with_seed(&endpoint,&second,"pair-maint-reconnect",&seed)).await.unwrap();
+    assert_eq!(receive_json(&mut b2).await["worker_id"],second.id);
+    expect_close(&mut b,4001,"replaced").await;
+    report(&mut b2,"3.0.6",202,&pin2).await;
+    context.observe_pair_reconnect(&owner,&reverse,reverse_id).await.unwrap();
+    std::fs::set_permissions(&reverse_path,std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(context.observe_pair_reconnect(&owner,&reverse,reverse_id).await.is_err());
+    std::fs::set_permissions(&reverse_path,std::fs::Permissions::from_mode(0o444)).unwrap();
+
+    // The local-only trial listener uses the same TLS stack as the Gateway.
+    // No production config or enrolled key is loaded.
+    use tokio_rustls::rustls::{self, pki_types::{CertificateDer,PrivatePkcs8KeyDer,ServerName}};
+    let openssl = |args: &[&str]| {
+        assert!(std::process::Command::new("openssl").current_dir(&owner_root).args(args)
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().unwrap().success());
+    };
+    openssl(&["req","-x509","-newkey","rsa:2048","-nodes","-keyout","ca-key.pem","-out","ca-cert.pem","-days","1",
+        "-subj","/CN=Pair DEV CA","-addext","basicConstraints=critical,CA:TRUE","-addext","keyUsage=critical,keyCertSign,cRLSign"]);
+    openssl(&["req","-new","-newkey","rsa:2048","-nodes","-keyout","tls-key.pem","-out","tls.csr","-subj","/CN=127.0.0.1"]);
+    std::fs::write(owner_root.join("tls.ext"),"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n").unwrap();
+    openssl(&["x509","-req","-in","tls.csr","-CA","ca-cert.pem","-CAkey","ca-key.pem","-CAcreateserial","-out","tls-cert.pem","-days","1","-extfile","tls.ext"]);
+    openssl(&["x509","-in","tls-cert.pem","-outform","DER","-out","tls-cert.der"]);
+    openssl(&["x509","-in","ca-cert.pem","-outform","DER","-out","ca-cert.der"]);
+    openssl(&["pkcs8","-topk8","-nocrypt","-in","tls-key.pem","-outform","DER","-out","tls-key.der"]);
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = rustls::ServerConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions().unwrap()
+        .with_no_client_auth().with_single_cert(
+            vec![CertificateDer::from(std::fs::read(owner_root.join("tls-cert.der")).unwrap())],
+            PrivatePkcs8KeyDer::from(std::fs::read(owner_root.join("tls-key.der")).unwrap()).into()).unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from(std::fs::read(owner_root.join("ca-cert.der")).unwrap())).unwrap();
+    let client = Arc::new(rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap()
+        .with_root_certificates(roots).with_no_client_auth());
+
+    // Exercise actual challenge, signature, grant, and reconnect receipt
+    // over the one-use TLS endpoint in both directions.
+    let router=mcp_fixture_router(&context).await;
+    let mut a3: Option<FixtureSocket> = None;
+    let mut b3 = None;
+    for (target,peer,old_hash,peer_hash,new_hash,signer,nonce,pid) in [
+        (&main,&second,pin.clone(),pin2.clone(),"f".repeat(64),&key,"pair-wire-main-reconnect",103),
+        (&second,&main,pin2.clone(),"f".repeat(64),"1".repeat(64),&wrong_key,"pair-wire-maint-reconnect",203),
+    ] {
+        let transaction = uuid::Uuid::new_v4();
+        let bytes = serde_json::to_vec(&json!({"transaction":transaction,"target":target.id,"peer":peer.id,
+            "previous_sha256":old_hash,"peer_sha256":peer_hash,"version":"3.0.7","artifact_sha256":new_hash})).unwrap();
+        let approval_pin = hash(&bytes);
+        let path = write_approval(&format!("{transaction}.json"),&bytes);
+        let evidence=json!({"transaction":transaction,"target_id":target.id,"peer_id":peer.id,
+            "approval_sha256":approval_pin,"artifact_sha256":new_hash,
+            "release":{"version":"3.0.7","commit":"a".repeat(40),"manifest_sha256":"b".repeat(64)},
+            "key_sha256":"c".repeat(64)});
+        let signed_bytes=serde_json::to_vec(&evidence).unwrap();
+        let signed_path=write_approval(&format!("{transaction}-acceptance.json"),&signed_bytes);
+        let signed_pin=hash(&signed_bytes);
+        if target.id==main.id {
+            // A live job and then a live stream must each prevent the fence
+            // from arming. Existing work is allowed to drain, not cancelled.
+            let active=context.enqueue_authorized_job(&main.id,&owner,fixture_job()).await.unwrap();
+            let job=receive_json(&mut a2).await;
+            let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            assert!(context.serve_mcp_pair_trial(listener,tls.clone(),WorkerScope::Owner("owner-a"),&path,&approval_pin,
+                "fixture-client",Some((signed_path.clone(),signed_pin.clone()))).await.is_err());
+            a2.send(Message::Text(json!({"type":"result","job_id":job["job_id"],"ok":true,"result":{}}).to_string().into())).await.unwrap();
+            assert!(active.outcome.await.is_ok());
+            let mut stream=context.open_authorized_stream(&main.id,&owner,stream_request()).await.unwrap();
+            assert_eq!(receive_json(&mut a2).await["type"],"stream_open");
+            a2.send(Message::Text(json!({"type":"stream_state","stream_id":stream.handle.id(),"state":"CONNECTED"}).to_string().into())).await.unwrap();
+            assert!(matches!(stream_event(&mut stream).await,StreamEvent::Connected));
+            let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            assert!(context.serve_mcp_pair_trial(listener,tls.clone(),WorkerScope::Owner("owner-a"),&path,&approval_pin,
+                "fixture-client",Some((signed_path.clone(),signed_pin.clone()))).await.is_err());
+            context.send_stream_command(&stream.handle,&owner,StreamCommand::Close).await.unwrap();
+            assert_eq!(receive_json(&mut a2).await["type"],"stream_close");
+            a2.send(Message::Text(json!({"type":"stream_closed","stream_id":stream.handle.id(),"reason":"detached"}).to_string().into())).await.unwrap();
+            assert!(matches!(stream_event(&mut stream).await,StreamEvent::Closed(_)));
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let pair_context = context.clone();
+        let tls = tls.clone();
+        let server = tokio::spawn(async move {
+            pair_context.serve_mcp_pair_trial(listener,tls,WorkerScope::Owner("owner-a"),&path,&approval_pin,
+                "fixture-client",Some((signed_path,signed_pin))).await
+        });
+        let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+        let stream = tokio_rustls::TlsConnector::from(client.clone())
+            .connect(ServerName::try_from("127.0.0.1").unwrap(),tcp).await.unwrap();
+        let (mut wire,_) = tokio_tungstenite::client_async(format!("wss://{address}/fixture/updater/connect"),stream).await.unwrap();
+        // A signed target must explicitly report its local fence before
+        // admission. The broker fence is already installed at provisioning.
+        let old_socket=if target.id==main.id {&mut a2} else {&mut b2};
+        let old_pid=if target.id==main.id {102} else {202};
+        let blocked=json!({"transaction_id":transaction.simple().to_string(),"phase":"blocked"});
+        old_socket.send(Message::Text(json!({"type":"heartbeat","version":"3.0.6",
+            "process_id":old_pid,"executable_sha256":old_hash,
+            "capabilities":[],"pair_maintenance":blocked}).to_string().into())).await.unwrap();
+        assert_eq!(receive_json(old_socket).await["type"],"heartbeat_ack");
+        assert!(context.enqueue_authorized_job(&target.id,&owner,fixture_job()).await.is_err());
+        assert!(context.open_authorized_stream(&target.id,&owner,stream_request()).await.is_err());
+        let admitted=synthetic_tool_call(router.clone(),"code_mode",json!({"worker":target.id,"cross_update":transaction})).await;
+        assert_eq!(admitted["result"]["structuredContent"]["state"],"admitted");
+        let challenge = receive_json(&mut wire).await;
+        let message = challenge["message"].as_str().unwrap();
+        assert_eq!(challenge["type"],"challenge");
+        let fields: Vec<_> = message.split('\n').collect();
+        assert_eq!(fields[0],"mcp-pair-trial-v1");
+        assert_eq!(fields[1],transaction.to_string());
+        assert_eq!(fields[2],target.id);
+        assert_eq!(fields[3],peer.id);
+        assert_eq!(fields[6],hash(&bytes));
+        let executor=if target.id==main.id {&wrong_key} else {&key};
+        let signature=hex::encode(executor.sign(message.as_bytes()).as_ref());
+        wire.send(Message::Text(json!({"signature":signature}).to_string().into())).await.unwrap();
+        let peer_socket=if target.id==main.id {&mut b2} else {a3.as_mut().unwrap()};
+        let job=receive_json(peer_socket).await;
+        assert_eq!(job["type"],"job");
+        assert_eq!(job["operation"],"worker.pair_proof");
+        assert_eq!(job["payload"],json!({"message":message}));
+        let signature=hex::encode(signer.sign(message.as_bytes()).as_ref());
+        peer_socket.send(Message::Text(json!({"type":"result","job_id":job["job_id"],
+            "ok":true,"result":{"signature":signature}}).to_string().into())).await.unwrap();
+        assert_eq!(receive_json(&mut wire).await,json!({"type":"maintenance_granted","transaction":transaction}));
+        let request = if target.id == main.id { signed_upgrade(&endpoint,target,nonce) }
+            else { signed_upgrade_with_seed(&endpoint,target,nonce,&seed) };
+        let (mut next,_) = connect_async(request).await.unwrap();
+        assert_eq!(receive_json(&mut next).await["worker_id"],target.id);
+        next.send(Message::Text(json!({"type":"heartbeat","version":"3.0.7","commit":"a".repeat(40),
+            "platform":"linux/amd64","process_id":pid,"executable_sha256":new_hash,
+            "pair_maintenance":blocked,"capabilities":[]}).to_string().into())).await.unwrap();
+        assert_eq!(receive_json(&mut next).await["type"],"heartbeat_ack");
+        assert!(context.enqueue_authorized_job(&target.id,&owner,fixture_job()).await.is_err());
+        // A forged premature terminal report cannot release the configured
+        // fence before signed acceptance is authorized.
+        let terminal=json!({"transaction_id":transaction.simple().to_string(),"phase":"accepted",
+            "journal_sha256":"d".repeat(64),"recovery_sha256":"e".repeat(64),"acceptance_sha256":"f".repeat(64)});
+        next.send(Message::Text(json!({"type":"heartbeat","version":"3.0.7","commit":"a".repeat(40),
+            "platform":"linux/amd64","process_id":pid,"executable_sha256":new_hash,
+            "pair_maintenance":terminal,"capabilities":["workspace.exec","artifact.collect"]}).to_string().into())).await.unwrap();
+        assert_eq!(receive_json(&mut next).await["type"],"heartbeat_ack");
+        assert!(context.enqueue_authorized_job(&target.id,&owner,fixture_job()).await.is_err());
+        next.send(Message::Text(json!({"type":"heartbeat","version":"3.0.7","commit":"a".repeat(40),
+            "platform":"linux/amd64","process_id":pid,"executable_sha256":new_hash,
+            "pair_maintenance":blocked,"capabilities":[]}).to_string().into())).await.unwrap();
+        assert_eq!(receive_json(&mut next).await["type"],"heartbeat_ack");
+        wire.send(Message::Text(json!({"transaction":transaction,"artifact_sha256":new_hash}).to_string().into())).await.unwrap();
+        assert_eq!(receive_json(&mut wire).await,json!({"type":"reconnect_observed","transaction":transaction,"accepted":false}));
+        let valid=target.id==main.id;
+        let mut requested=evidence.clone();
+        if !valid {requested["release"]["manifest_sha256"]=json!("0".repeat(64));}
+        wire.send(Message::Text(json!({"type":"accept_signed_release","evidence":requested}).to_string().into())).await.unwrap();
+        if valid {
+            assert_eq!(receive_json(&mut wire).await,json!({"type":"release_accepted","accepted":true,"evidence":evidence}));
+            // Authorization alone is still not a durable outcome.
+            assert!(context.enqueue_authorized_job(&target.id,&owner,fixture_job()).await.is_err());
+            next.send(Message::Text(json!({"type":"heartbeat","version":"3.0.7","commit":"a".repeat(40),
+                "platform":"linux/amd64","process_id":pid,"executable_sha256":new_hash,
+                "pair_maintenance":terminal,"capabilities":["workspace.exec"]}).to_string().into())).await.unwrap();
+            assert_eq!(receive_json(&mut next).await["type"],"heartbeat_ack");
+            let probe=context.enqueue_authorized_job(&target.id,&owner,fixture_job()).await.unwrap();
+            let dispatched=receive_json(&mut next).await;
+            next.send(Message::Text(json!({"type":"result","job_id":dispatched["job_id"],"ok":true,"result":{}}).to_string().into())).await.unwrap();
+            assert!(probe.outcome.await.is_ok());
+        }
+        let outcome=tokio::time::timeout(Duration::from_secs(3),server).await.unwrap().unwrap();
+        assert_eq!(outcome.is_ok(),valid);
+        if target.id == main.id { a3=Some(next); } else { b3=Some(next); }
+    }
+    assert!(a3.is_some() && b3.is_some());
+    assert!(context.enqueue_authorized_job(&second.id,&owner,fixture_job()).await.is_err());
+    {
+        let mut db = context.database().connection().unwrap().lock().await;
+        sqlx::query("UPDATE workers SET enabled=0 WHERE id=?").bind(&main.id).execute(&mut *db).await.unwrap();
+    }
+    assert!(context.observe_pair_reconnect(&owner,&reverse,reverse_id).await.is_err());
+    server.abort();
+    let _ = server.await;
+}
+
+// Explicit native DEV integration: only disposable local identities/CA and
+// the same in-memory fixture database used by the regular regression suite.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires two independently provisioned disposable DEV services"]
+async fn actual_native_owner_pair_trial() {
+    use std::{fs,path::PathBuf};
+    use tokio_rustls::rustls::{self,pki_types::{CertificateDer,PrivatePkcs8KeyDer}};
+    let root=PathBuf::from(std::env::var_os("MCP_TEST_NATIVE_PAIR_ROOT").unwrap()).canonicalize().unwrap();
+    assert_eq!(fs::read_to_string(root.join("fixture-only")).unwrap(),"native-owner-pair-dev\n");
+    let approval_path=root.join("approval.json");
+    let approval_bytes=fs::read(&approval_path).unwrap();
+    let approval:serde_json::Value=serde_json::from_slice(&approval_bytes).unwrap();
+    let field=|name:&str|approval[name].as_str().unwrap().to_owned();
+    let pin=hex::encode(ring::digest::digest(&ring::digest::SHA256,&approval_bytes).as_ref());
+    let target=field("target"); let peer=field("peer");
+    let old=field("previous_sha256"); let next=field("artifact_sha256"); let peer_hash=field("peer_sha256");
+    let fail=std::env::var("MCP_TEST_NATIVE_PAIR_REJECT").unwrap()=="1";
+    let mut fixture=fixture();
+    fixture.id=target.clone();
+    fixture.public_key=fs::read_to_string(root.join("target/worker.pub")).unwrap();
+    let mut db=database(&fixture).await;
+    sqlx::query("UPDATE workers SET capabilities_json='[\"artifact.collect\"]' WHERE id=?")
+        .bind(&target).execute(&mut db).await.unwrap();
+    sqlx::query("INSERT INTO workers (id,name,public_key,capabilities_json,owner_user_id,created_at,updated_at) VALUES (?,'Peer',?,'[\"artifact.collect\"]','owner-a','2026-12-04','2026-12-04')")
+        .bind(&peer).bind(fs::read_to_string(root.join("peer/worker.pub")).unwrap()).execute(&mut db).await.unwrap();
+    let context=WorkerEndpoint::new(DatabaseRuntime::for_tests(db)).await.unwrap();
+    let tls=rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(
+            vec![CertificateDer::from(fs::read(root.join("tls-cert.der")).unwrap())],
+            PrivatePkcs8KeyDer::from(fs::read(root.join("tls-key.der")).unwrap()).into()).unwrap();
+    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address=listener.local_addr().unwrap();
+    let trial_listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trial_address=trial_listener.local_addr().unwrap();
+    let router=context.router();
+    let worker_tls=tls.clone();
+    let server=tokio::spawn(async move {
+        let listener=app::gateway::DevTlsListener::new(listener,tokio_rustls::TlsAcceptor::from(Arc::new(worker_tls)));
+        axum::serve(listener,router).await.unwrap();
+    });
+    fs::write(root.join("gateway-origin"),format!("https://{address}")).unwrap();
+    fs::write(root.join("trial-origin"),format!("https://{trial_address}")).unwrap();
+    let observe=|id:String,hash:String| {
+        let context=context.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(25),async {
+                loop {
+                    if let Some(report)=context.runtime_report(&id).await
+                        && report.executable_sha256.as_deref()==Some(hash.as_str())
+                        && report.process_id.is_some() && report.connection_id.is_some() {
+                        break report;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }).await.expect("native heartbeat with exact image")
+        }
+    };
+    let before=observe(target.clone(),old.clone()).await;
+    let peer_before=observe(peer.clone(),peer_hash.clone()).await;
+    fs::write(root.join("peer-pid"),peer_before.process_id.unwrap().to_string()).unwrap();
+    fs::write(root.join("gateway-ready"),b"ready").unwrap();
+    let result=context.serve_pair_trial(trial_listener,tls,WorkerScope::Owner("owner-a"),&approval_path,&pin).await;
+    if fail { assert!(result.is_err(),"revoked approval must deny receipt"); }
+    else {
+        result.unwrap();
+        let current=observe(target.clone(),next.clone()).await;
+        assert_ne!(before.process_id,current.process_id);
+        assert_ne!(before.connection_id,current.connection_id);
+        println!("NATIVE_GATEWAY_CANDIDATE_OK {:?} -> {:?}",before.process_id,current.process_id);
+    }
+    fs::write(root.join("gateway-result"),b"observed").unwrap();
+    let restored=observe(target.clone(),old).await;
+    assert_ne!(restored.process_id,before.process_id);
+    assert_ne!(restored.connection_id,before.connection_id);
+    let peer_after=observe(peer,peer_hash).await;
+    assert_eq!(peer_before.process_id,peer_after.process_id);
+    assert_eq!(peer_before.connection_id,peer_after.connection_id);
+    println!("NATIVE_GATEWAY_RESTORED_OK pid={:?} peer={:?} rejected={fail}",restored.process_id,peer_after.process_id);
+    fs::write(root.join("gateway-restored"),b"observed").unwrap();
+    // Keep the fixture alive until the local controller has checked the receipt.
+    tokio::time::timeout(Duration::from_secs(8),async {
+        while !root.join("target-done").exists() { tokio::time::sleep(Duration::from_millis(20)).await; }
+    }).await.unwrap();
+    server.abort();
+    let _=server.await;
 }
 
 #[tokio::test]
@@ -1023,6 +1448,24 @@ fn assert_tool_error(response: &serde_json::Value, expected: &str) {
 }
 
 #[tokio::test]
+async fn mcp_cross_update_requires_local_admission_and_excludes_script() {
+    let (context,_endpoint,fixture,server)=websocket_fixture().await;
+    let router=mcp_fixture_router(&context).await;
+    let txn=uuid::Uuid::new_v4();
+    let denied=synthetic_tool_call(router.clone(),"code_mode",serde_json::json!({"worker":fixture.id,"cross_update":txn})).await;
+    assert_tool_error(&denied,"CROSS_UPDATE_DENIED");
+    let mixed=synthetic_tool_call(router,"code_mode",serde_json::json!({"worker":fixture.id,"cross_update":txn,"code":"return 1;"})).await;
+    assert_tool_error(&mixed,"INVALID_ARGUMENTS");
+    let mut db=context.database().connection().unwrap().lock().await;
+    let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM mcp_request_audit WHERE tool_name='cross_update' AND mcp_method='code_mode/subcall' AND result='ERROR'")
+        .fetch_one(&mut *db).await.unwrap();
+    assert_eq!(count,1);
+    drop(db);
+    server.abort();
+    let _=server.await;
+}
+
+#[tokio::test]
 async fn mcp_workspace_worker_diagnostics_preserve_error_and_audit_contract() {
 
     use serde_json::json;
@@ -1465,7 +1908,8 @@ async fn combined_browser_fleet_reports_current_signed_connection_and_never_cros
     assert_eq!(receive_json(&mut socket).await["type"],"connected");
     socket.send(Message::Text(json!({"type":"heartbeat","version":"2.0.0",
         "commit":"702d72bf369e47dfff446fc90a141e0ef2c763da","platform":"linux/amd64",
-        "uptime_seconds":7,"update_check_protocol":1,"capabilities":["workspace.exec"]}).to_string().into()))
+        "uptime_seconds":7,"update_check_protocol":1,"process_id":1234,
+        "executable_sha256":"a".repeat(64),"connection_id":"untrusted","capabilities":["workspace.exec"]}).to_string().into()))
         .await.expect("report runtime");
     assert_eq!(receive_json(&mut socket).await["type"],"heartbeat_ack");
     let (status,online) = combined_ui_state(&router,&cookie,"/account/workers").await;
@@ -1473,7 +1917,40 @@ async fn combined_browser_fleet_reports_current_signed_connection_and_never_cros
     assert_eq!(online["data"]["workers"][0]["connected"],true);
     assert_eq!(online["data"]["workers"][0]["runtime_report"]["version"],"2.0.0");
     assert_eq!(online["data"]["workers"][0]["runtime_report"]["uptime_seconds"],7);
+    let first_report = &online["data"]["workers"][0]["runtime_report"];
+    assert_eq!(first_report["process_id"],1234);
+    assert_eq!(first_report["executable_sha256"],"a".repeat(64));
+    let first_generation = first_report["connection_id"].as_str().expect("server generation");
+    assert!(uuid::Uuid::parse_str(first_generation).is_ok());
+    assert_ne!(first_generation,"untrusted");
     assert!(!online.to_string().contains("other-fixture"));
+
+    let (mut replacement,_) = connect_async(signed_upgrade(&endpoint,&fixture,"synthetic-ui-reconnect")).await.expect("signed reconnect");
+    assert_eq!(receive_json(&mut replacement).await["type"],"connected");
+    expect_close(&mut socket,4001,"replaced").await;
+    let (_, awaiting_heartbeat) = combined_ui_state(&router,&cookie,"/account/workers").await;
+    assert_eq!(awaiting_heartbeat["data"]["workers"][0]["runtime_report"],serde_json::Value::Null);
+    replacement.send(Message::Text(json!({"type":"heartbeat","version":"2.0.1",
+        "process_id":1235,"executable_sha256":"b".repeat(64),"capabilities":["workspace.exec"]}).to_string().into()))
+        .await.expect("replacement report");
+    assert_eq!(receive_json(&mut replacement).await["type"],"heartbeat_ack");
+    let (_, reconnected) = combined_ui_state(&router,&cookie,"/account/workers").await;
+    let report = &reconnected["data"]["workers"][0]["runtime_report"];
+    assert_eq!(report["version"],"2.0.1");
+    assert_eq!(report["process_id"],1235);
+    assert_eq!(report["executable_sha256"],"b".repeat(64));
+    assert_ne!(report["connection_id"],first_generation);
+    replacement.send(Message::Text(json!({"type":"heartbeat","version":"2.0.1",
+        "process_id":1235,"executable_sha256":"bad","capabilities":["workspace.exec"]}).to_string().into()))
+        .await.expect("invalid optional report");
+    assert_eq!(receive_json(&mut replacement).await["type"],"heartbeat_ack");
+    let (_, malformed) = combined_ui_state(&router,&cookie,"/account/workers").await;
+    let report = &malformed["data"]["workers"][0]["runtime_report"];
+    assert_eq!(report["version"],"2.0.1");
+    assert!(report.get("connection_id").is_none());
+    assert!(report.get("process_id").is_none());
+    assert!(report.get("executable_sha256").is_none());
+    let mut socket = replacement;
     let (status,tools) = combined_ui_state(&router,&cookie,"/account/tools").await;
     assert_eq!(status,200);
     assert_eq!(tools["data"]["hasWorker"],true);

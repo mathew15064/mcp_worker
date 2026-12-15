@@ -88,6 +88,37 @@ pub struct HeartbeatRuntime {
     uptime_seconds: Value,
     #[serde(default)]
     update_check_protocol: Value,
+    #[serde(default)]
+    process_id: Value,
+    #[serde(default)]
+    executable_sha256: Value,
+    #[serde(default)]
+    pair_maintenance: Value,
+}
+
+#[derive(Clone,Serialize,Deserialize,Debug,PartialEq,Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PairMaintenance {
+    pub transaction_id:String,
+    pub phase:String,
+    pub journal_sha256:Option<String>,
+    pub recovery_sha256:Option<String>,
+    pub acceptance_sha256:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub approval_sha256:Option<String>,
+}
+impl PairMaintenance {
+    fn valid(&self)->bool {
+        let hex=|v:&str,n|v.len()==n && v.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b));
+        let digest=|v:&Option<String>|v.as_deref().is_some_and(|v|hex(v,64));
+        hex(&self.transaction_id,32) && match self.phase.as_str() {
+            "blocked"=>self.journal_sha256.is_none()&&self.recovery_sha256.is_none()&&self.acceptance_sha256.is_none()&&self.approval_sha256.is_none(),
+            "accepted"=>digest(&self.journal_sha256)&&digest(&self.recovery_sha256)&&digest(&self.acceptance_sha256)&&self.approval_sha256.is_none(),
+            "rolled_back"=>digest(&self.journal_sha256)&&digest(&self.recovery_sha256)&&self.acceptance_sha256.is_none()&&self.approval_sha256.is_none(),
+            "preparation_aborted"=>self.journal_sha256.is_none()&&digest(&self.recovery_sha256)&&self.acceptance_sha256.is_none()&&digest(&self.approval_sha256),
+            _=>false,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Debug, PartialEq, Eq)]
@@ -98,6 +129,14 @@ pub struct RuntimeReport {
     pub uptime_seconds: Option<u64>,
     pub update_check_supported: bool,
     pub reported_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub executable_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pair_maintenance: Option<PairMaintenance>,
 }
 
 #[derive(Debug)]
@@ -158,8 +197,20 @@ pub fn runtime_report(runtime: &HeartbeatRuntime, now: DateTime<Utc>) -> Option<
     let update_check_supported = version.is_some() && commit.is_some()
         && runtime.update_check_protocol.as_f64() == Some(1.0);
 
+    let process_id = runtime.process_id.as_u64().and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid != 0);
+    let executable_sha256 = runtime.executable_sha256.as_str().filter(|hash| {
+        hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }).map(str::to_owned);
+    // An incomplete tuple is not reconnect evidence. Legacy reports remain valid.
+    let (process_id, executable_sha256) = match (process_id, executable_sha256) {
+        (Some(pid), Some(hash)) => (Some(pid), Some(hash)),
+        _ => (None, None),
+    };
+    let pair_maintenance=serde_json::from_value::<PairMaintenance>(runtime.pair_maintenance.clone()).ok().filter(PairMaintenance::valid);
     let report = RuntimeReport {
+        pair_maintenance,
         version, commit, platform, uptime_seconds, update_check_supported,
+        process_id, executable_sha256, connection_id: None,
         reported_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
     };
 

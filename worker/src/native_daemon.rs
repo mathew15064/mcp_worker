@@ -49,6 +49,48 @@ const CAPABILITIES: [&str; 12] = [
     "process.stop",
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Worker,
+    Maintenance,
+}
+
+impl Role {
+    fn validate(self, config: &crate::config::Config) -> io::Result<()> {
+        if self == Self::Maintenance
+            && (config.allow_shell
+                || config.allow_insecure_http
+                || !config.tmux_session.is_empty()
+                || config.tmux_created_by_worker
+                || !config.allowed_roots.as_ref().is_some_and(|roots| roots.len() == 1))
+        {
+            return Err(error("WORKER_MAINTENANCE_CONFIG_INVALID"));
+        }
+        Ok(())
+    }
+
+    fn capabilities(self, allow_shell: bool) -> Vec<String> {
+        if self == Self::Maintenance {
+            return vec!["artifact.collect".into()];
+        }
+        CAPABILITIES
+            .iter()
+            .filter(|name| {
+                allow_shell
+                    || matches!(
+                        **name,
+                        "artifact.collect"
+                            | "file.write"
+                            | "process.status"
+                            | "process.logs"
+                            | "process.stop"
+                    )
+            })
+            .map(|name| (*name).to_owned())
+            .collect()
+    }
+}
+
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 fn error(code: &'static str) -> io::Error {
@@ -57,7 +99,14 @@ fn error(code: &'static str) -> io::Error {
 
 /// Existing fixture entrypoint remains restricted to loopback.
 pub fn run_dev_daemon(home: &Path) -> io::Result<()> {
-    run_daemon(home, None, false, None)
+    run_daemon(home, None, false, None, Role::Worker, false)
+}
+
+/// Paired owner runtime: retain loopback restriction, and require durable
+/// ownership evidence before any connection can publish a receipt.
+pub fn run_dev_pair_daemon(home:&Path)->io::Result<()> {
+    crate::native_recovery::validate_dev_scope()?;
+    run_daemon(home,None,false,None,Role::Worker,true)
 }
 
 /// Exercise an explicitly approved HTTPS origin under the isolated DEV slice.
@@ -65,7 +114,7 @@ pub fn run_dev_daemon(home: &Path) -> io::Result<()> {
 pub fn run_dev_release(home: &Path, approved_origin: &str) -> io::Result<()> {
     crate::native_recovery::validate_dev_scope()?;
     crate::private_state::validate_origin(approved_origin)?;
-    run_daemon(home, Some(approved_origin), false, None)
+    run_daemon(home, Some(approved_origin), false, None, Role::Worker, false)
 }
 
 /// Owner-managed installed entrypoint. The DEV slice, signed slot and
@@ -73,7 +122,7 @@ pub fn run_dev_release(home: &Path, approved_origin: &str) -> io::Result<()> {
 pub fn run_installed_dev(home: &Path, approved_origin: &str) -> io::Result<()> {
     crate::native_recovery::validate_dev_scope()?;
     crate::private_state::validate_origin(approved_origin)?;
-    run_daemon(home, Some(approved_origin), true, None)
+    run_daemon(home, Some(approved_origin), true, None, Role::Worker, false)
 }
 
 /// Ordinary Go-style foreground service. The OS owner supplies the same
@@ -87,7 +136,227 @@ pub fn check_go_compatible(updater: &Path) -> io::Result<()> {
 pub fn run_go_compatible() -> io::Result<()> {
     let home = crate::go_compat::worker_home()?;
     let release = crate::go_compat::VerifiedRelease::from_environment()?;
-    run_daemon(&home, None, false, Some(&release))
+    run_daemon(&home, None, false, Some(&release), Role::Worker, false)
+}
+
+/// Separate DEV maintenance endpoint. Reuse the same authenticated transport
+/// and containment; this entrypoint cannot activate an installed release.
+pub fn run_dev_maintenance_daemon(home: &Path) -> io::Result<()> {
+    crate::native_recovery::validate_dev_scope()?;
+    run_daemon(home, None, false, None, Role::Maintenance, false)
+}
+
+// Observe the running image, not a mutable candidate path. Bound the read
+// and hash once per process; the report is diagnostic, not a trust grant.
+fn running_image_sha256(path: &Path) -> io::Result<String> {
+    use std::io::Read;
+    const MAX_IMAGE_BYTES: u64 = 150 * 1024 * 1024;
+    let image = std::fs::File::open(path)?;
+    let expected = image.metadata()?.len();
+    if expected == 0 || expected > MAX_IMAGE_BYTES {
+        return Err(error("WORKER_RUNTIME_IMAGE_INVALID"));
+    }
+    let mut bounded = image.take(MAX_IMAGE_BYTES + 1);
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = [0_u8; 32 * 1024];
+    let mut total = 0_u64;
+    loop {
+        let count = bounded.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        total += count as u64;
+        digest.update(&buffer[..count]);
+    }
+    if total != expected {
+        return Err(error("WORKER_RUNTIME_IMAGE_CHANGED"));
+    }
+    Ok(digest.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+// The supervised maintenance connection represents the Updater, not the
+// transport helper. This remains a runtime observation: the owner controller
+// must verify the approved image independently before granting a trial.
+struct RuntimeImage {
+    pid: u32,
+    sha256: String,
+    version: String,
+    commit: String,
+    parent_image: Option<(u64, u64)>,
+    helper_sha256:Option<String>,
+}
+
+impl RuntimeImage {
+    fn current(role: Role) -> io::Result<Option<Self>> {
+        use std::os::unix::fs::MetadataExt;
+        let pid = std::env::var_os("MCP_WORKER_UPDATER_PID");
+        let version = std::env::var_os("MCP_WORKER_UPDATER_VERSION");
+        let commit = std::env::var_os("MCP_WORKER_UPDATER_COMMIT");
+        match (pid, version, commit) {
+            (None,None,None) => Ok(running_image_sha256(Path::new("/proc/self/exe")).ok().map(|sha256| Self {
+                pid: std::process::id(), sha256, version: env!("CARGO_PKG_VERSION").into(),
+                commit: crate::release::build_identity().map(|(commit,_)|commit.to_owned()).unwrap_or_default(),
+                parent_image: None,helper_sha256:None,
+            })),
+            (Some(pid),Some(version),Some(commit)) if role == Role::Maintenance => {
+                let denied = || error("WORKER_MAINTENANCE_SUPERVISOR_INVALID");
+                let pid: u32 = pid.to_str().and_then(|value|value.parse().ok()).filter(|pid|*pid>1).ok_or_else(denied)?;
+                let version = version.into_string().map_err(|_|denied())?;
+                let commit = commit.into_string().map_err(|_|denied())?;
+                if version.len()>64 || version.split('.').count()!=3
+                    || version.split('.').any(|part|part.is_empty() || (part.len()>1 && part.starts_with('0'))
+                        || !part.bytes().all(|byte|byte.is_ascii_digit()))
+                    || (!commit.is_empty() && (commit.len()!=40 || !commit.bytes().all(|byte|byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))))
+                    || unsafe { libc::getppid() } as u32 != pid {
+                    return Err(denied());
+                }
+                let process = PathBuf::from(format!("/proc/{pid}"));
+                if std::fs::metadata(&process)?.uid() != unsafe { libc::geteuid() }
+                    || std::fs::read(process.join("cgroup"))? != std::fs::read("/proc/self/cgroup")? {
+                    return Err(denied());
+                }
+                let path = process.join("exe");
+                let metadata = std::fs::metadata(&path)?;
+                let sha256 = running_image_sha256(&path)?;
+                let value = Self {pid,sha256,version,commit,parent_image:Some((metadata.dev(),metadata.ino())),helper_sha256:Some(running_image_sha256(Path::new("/proc/self/exe"))?)};
+                value.revalidate()?;
+                Ok(Some(value))
+            }
+            _ => Err(error("WORKER_MAINTENANCE_SUPERVISOR_INVALID")),
+        }
+    }
+
+    fn revalidate(&self) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(expected) = self.parent_image {
+            if unsafe { libc::getppid() } as u32 != self.pid {
+                return Err(error("WORKER_MAINTENANCE_SUPERVISOR_CHANGED"));
+            }
+            let metadata = std::fs::metadata(format!("/proc/{}/exe",self.pid))?;
+            if (metadata.dev(),metadata.ino()) != expected {
+                return Err(error("WORKER_MAINTENANCE_SUPERVISOR_CHANGED"));
+            }
+        }
+        Ok(())
+    }
+}
+
+// The owner executor passes a transaction ID only to its signed DEV
+// target. Missing, malformed or nonterminal evidence always blocks work,
+// including after a Gateway reconnect. The heartbeat remains available.
+fn verify_maintenance_trust(lifecycle:&NativeLifecycle,record:&serde_json::Value,phase:&str,image:&RuntimeImage)->Option<()> {
+        let updater=image.helper_sha256.is_some();
+        let component=if updater {"updater"} else {"worker"};
+        if record.get("component").and_then(|v|v.as_str()).unwrap_or("worker")!=component
+            || record["platform"]!="linux/amd64" {return None;}
+        let root=lifecycle.maintenance_root();
+        let expected=if phase=="accepted" {&record["target_sha256"]} else {&record["previous_sha256"]};
+        let release=if phase=="accepted" {&record["target"]} else {&record["previous"]};
+        if expected.as_str()!=Some(image.sha256.as_str()) || release["version"].as_str()!=Some(&image.version)
+            || release["commit"].as_str()!=Some(&image.commit) {return None;}
+        let hashes=record["record_hashes"].as_array()?;
+        if hashes.len()!=if updater {9}else{7} {return None;}
+        let prefix=if updater {"updater-release-"}else{"release-"};
+        let fields=["version","commit","manifest-sha256","key-sha256","public-key.pem"];
+        let mut current=Vec::new();
+        for suffix in fields {
+            current.push(root.read_private(&format!("{prefix}{suffix}"),16384).ok()?);
+        }
+        for (index,name) in ["config.json","state.json"].iter().enumerate() {
+            let bytes=root.read_private(name,16384).ok()?;
+            if hashes[5+index].as_str()!=Some(crate::release::hash(&bytes).as_str()) {return None;}
+        }
+        if updater {
+            if hashes[7].as_str()!=image.helper_sha256.as_deref() {return None;}
+            let ca=root.read_private("ca.pem",16384).ok()?;
+            if hashes[8].as_str()!=Some(crate::release::hash(&ca).as_str()) {return None;}
+        }
+        if std::str::from_utf8(&current[3]).ok()?.trim()!=record["fingerprint"].as_str()? {return None;}
+        for index in 3..5 {
+            if hashes[index].as_str()!=Some(crate::release::hash(&current[index]).as_str()) {return None;}
+        }
+        let release_fields=["version","commit","manifest_sha256"];
+        for (index,name) in release_fields.iter().enumerate() {
+            if std::str::from_utf8(&current[index]).ok()?.trim()!=release[*name].as_str()? {return None;}
+            let expected_hash=if phase=="accepted" && record["previous"][*name]!=record["target"][*name] {
+                crate::release::hash(release[*name].as_str()?.as_bytes())
+            } else {hashes[index].as_str()?.to_owned()};
+            if crate::release::hash(&current[index])!=expected_hash {return None;}
+        }
+    Some(())
+}
+
+fn preparation_abort_status(lifecycle:&NativeLifecycle,id:&str,image:&RuntimeImage)->Option<serde_json::Value> {
+    let root=lifecycle.maintenance_root();
+    for name in ["journal.json","recovery.json","signed-acceptance.json","retiring.json",
+        "owner-dev-journal.json","owner-dev-recovery.json","previous","candidate"] {
+        if root.inspect_entry(Path::new(name)).ok()?.is_some() {return None;}
+    }
+    let bytes=root.read_private(&format!("preparation-abort-{id}.json"),16384).ok()?;
+    let record:serde_json::Value=serde_json::from_slice(&bytes).ok()?;
+    if record["transaction_id"].as_str()!=Some(id)
+        || record["target_id"].as_str()!=Some(lifecycle.snapshot().worker_id()) {return None;}
+    let approval=record["approval_sha256"].as_str()?;
+    if approval.len()!=64 || !approval.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)) {return None;}
+    verify_maintenance_trust(lifecycle,&record,"rolled_back",image)?;
+    root.sync_private_directory().ok()?;
+    Some(serde_json::json!({"transaction_id":id,"phase":"preparation_aborted",
+        "recovery_sha256":crate::release::hash(&bytes),"approval_sha256":approval}))
+}
+
+fn signed_maintenance_status(lifecycle:&NativeLifecycle,id:&str,image:&RuntimeImage)->serde_json::Value {
+    let blocked=||serde_json::json!({"transaction_id":id,"phase":"blocked"});
+    let verified=(||->Option<serde_json::Value>{
+        let root=lifecycle.maintenance_root();
+        let journal_bytes=root.read_private("journal.json",4096).ok()?;
+        let journal:serde_json::Value=serde_json::from_slice(&journal_bytes).ok()?;
+        if journal["transaction_id"].as_str()!=Some(id) {return None;}
+        let phase=journal["phase"].as_str()?;
+        if !matches!(phase,"accepted"|"rolled_back") {return None;}
+        let record_bytes=root.read_private("recovery.json",16384).ok()?;
+        let record_hash=crate::release::hash(&record_bytes);
+        let record:serde_json::Value=serde_json::from_slice(&record_bytes).ok()?;
+        if journal["recovery_sha256"].as_str()!=Some(record_hash.as_str())
+            || record["transaction_id"].as_str()!=Some(id) || record["target"]!=journal["target"] {
+            return None;
+        }
+        verify_maintenance_trust(lifecycle,&record,phase,image)?;
+        let component=if image.helper_sha256.is_some() {"updater"}else{"worker"};
+        let hashes=record["record_hashes"].as_array()?;
+        let mut report=serde_json::json!({"transaction_id":id,"phase":phase,
+            "journal_sha256":crate::release::hash(&journal_bytes),"recovery_sha256":record_hash});
+        if phase=="accepted" {
+            let marker=root.read_private("signed-acceptance.json",16384).ok()?;
+            let hash=crate::release::hash(&marker);
+            if journal["acceptance_sha256"].as_str()!=Some(hash.as_str()) {return None;}
+            let proof:serde_json::Value=serde_json::from_slice(&marker).ok()?;
+            let receipt=&proof["receipt"];
+            if proof["recovery_sha256"].as_str()!=Some(record_hash.as_str())
+                || receipt["transaction"].as_str()?.replace('-', "")!=id
+                || receipt["target_id"].as_str()!=Some(lifecycle.snapshot().worker_id())
+                || receipt["peer_id"]==receipt["target_id"]
+                || !crate::auth::valid_worker_id(receipt["peer_id"].as_str()?)
+                || receipt["component"].as_str().unwrap_or("worker")!=component
+                || receipt["release"]!=record["target"] || receipt["artifact_sha256"]!=record["target_sha256"]
+                || receipt["key_sha256"]!=record["fingerprint"] {
+                return None;
+            }
+            let approval=receipt["approval_sha256"].as_str()?;
+            if approval.len()!=64 || !approval.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)) {return None;}
+            let prior=proof["previous_fields"].as_array()?;
+            if prior.len()!=3 {return None;}
+            for (index,bytes) in prior.iter().enumerate() {
+                let bytes=serde_json::from_value::<Vec<u8>>(bytes.clone()).ok()?;
+                if hashes[index].as_str()!=Some(crate::release::hash(&bytes).as_str()) {return None;}
+            }
+            report["acceptance_sha256"]=serde_json::json!(hash);
+        } else if !journal["acceptance_sha256"].is_null() {return None;}
+        // The journal file is fsynced before rename. Sync its containing
+        // directory too before reporting the terminal transition.
+        root.sync_private_directory().ok()?;
+        Some(report)
+    })();
+    verified.or_else(||preparation_abort_status(lifecycle,id,image)).unwrap_or_else(blocked)
 }
 
 fn run_daemon(
@@ -95,10 +364,36 @@ fn run_daemon(
     approved_origin: Option<&str>,
     require_installed: bool,
     compatibility_release: Option<&crate::go_compat::VerifiedRelease>,
+    role: Role,
+    durable_dev:bool,
 ) -> io::Result<()> {
     let shutdown = NativeShutdown::install()?;
     let mut lifecycle = NativeLifecycle::acquire(home)?;
+    let mut pair_pin = if compatibility_release.is_none() && approved_origin.is_none() {
+        std::env::var("MCP_WORKER_PAIR_APPROVAL_SHA256").ok()
+    } else { None };
+    if pair_pin.is_some() { crate::native_recovery::validate_dev_scope()?; }
+    let runtime_image = if compatibility_release.is_none() {
+        RuntimeImage::current(role)?
+    } else {
+        None
+    };
+    let signed_transaction=match std::env::var_os("MCP_WORKER_SIGNED_TRANSACTION") {
+        Some(value) if compatibility_release.is_none() && approved_origin.is_none() && (durable_dev || role==Role::Maintenance)=>{
+            crate::native_recovery::validate_dev_scope()?;
+            let id=value.into_string().map_err(|_|error("WORKER_MAINTENANCE_TRANSACTION_INVALID"))?;
+            if id.len()!=32 || !id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
+                || runtime_image.is_none() {return Err(error("WORKER_MAINTENANCE_TRANSACTION_INVALID"));}
+            Some(id)
+        }
+        Some(_)=>return Err(error("WORKER_MAINTENANCE_TRANSACTION_INVALID")),
+        None=>None,
+    };
     crate::native_recovery::require_clear(&lifecycle)?;
+    role.validate(lifecycle.snapshot().config())?;
+    if role == Role::Maintenance {
+        crate::native_install::require_no_dev_installation(lifecycle.maintenance_root())?;
+    }
     let origin = lifecycle.snapshot().config().server_url.clone();
     let request = format!(
         "wss://{}{}",
@@ -153,7 +448,7 @@ fn run_daemon(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let durable = if approved_origin.is_some() {
+    let durable = if durable_dev || pair_pin.is_some() || approved_origin.is_some() || role == Role::Maintenance {
         Some(crate::native_recovery::begin(&mut lifecycle)?)
     } else {
         None
@@ -185,6 +480,10 @@ fn run_daemon(
             request,
             workloads,
             &mut cause,
+            role,
+            runtime_image.as_ref(),
+            &mut pair_pin,
+            signed_transaction.as_deref(),
         ));
         if let Err(error) = &outcome
             && matches!(error.kind(), io::ErrorKind::ConnectionAborted)
@@ -251,6 +550,10 @@ async fn run_connection(
     mut request: tokio_tungstenite::tungstenite::http::Request<()>,
     workloads: Workloads,
     cause: &mut Disconnect,
+    role: Role,
+    runtime_image: Option<&RuntimeImage>,
+    pair_pin: &mut Option<String>,
+    signed_transaction:Option<&str>,
 ) -> io::Result<()> {
     let start = Instant::now();
     let timestamp_ms = SystemTime::now()
@@ -306,21 +609,8 @@ async fn run_connection(
     lifecycle.upgraded(generation)?;
     let mut workloads = Some(workloads);
     let mut pending_ack = None;
-    let capabilities: Vec<String> = CAPABILITIES
-        .iter()
-        .filter(|name| {
-            lifecycle.snapshot().config().allow_shell
-                || matches!(
-                    **name,
-                    "artifact.collect"
-                        | "file.write"
-                        | "process.status"
-                        | "process.logs"
-                        | "process.stop"
-                )
-        })
-        .map(|name| (*name).to_owned())
-        .collect();
+    let capabilities = role.capabilities(lifecycle.snapshot().config().allow_shell);
+    let mut last_maintenance=None;
     loop {
         if shutdown.requested() {
             return Ok(());
@@ -338,19 +628,29 @@ async fn run_connection(
             };
             return Err(error("WORKER_HEARTBEAT_TIMEOUT"));
         }
+        let maintenance=signed_transaction.zip(runtime_image).map(|(id,image)|signed_maintenance_status(lifecycle,id,image));
+        let fenced=maintenance.as_ref().is_some_and(|status|status["phase"]=="blocked");
+        if pending_ack.is_none() && maintenance!=last_maintenance {
+            lifecycle.request_heartbeat();
+        }
         if lifecycle.heartbeat_due(generation, now_ms) {
+            last_maintenance=maintenance.clone();
             lifecycle.revalidate()?;
+            if let Some(image) = runtime_image { image.revalidate()?; }
             let heartbeat = WorkerMessage::Heartbeat {
                 at: timestamp()?,
                 runtime: "rust".into(),
-                version: env!("CARGO_PKG_VERSION").into(),
-                commit: crate::release::build_identity()
+                version: runtime_image.map(|image|image.version.clone()).unwrap_or_else(||env!("CARGO_PKG_VERSION").into()),
+                commit: runtime_image.map(|image|image.commit.clone()).unwrap_or_else(||crate::release::build_identity()
                     .map(|(commit, _)| commit.to_owned())
-                    .unwrap_or_default(),
+                    .unwrap_or_default()),
                 platform: "linux/amd64".into(),
                 uptime_seconds: start.elapsed().as_secs(),
                 update_check_protocol: 0,
-                capabilities: capabilities.clone(),
+                process_id: runtime_image.map(|image|image.pid),
+                executable_sha256: runtime_image.map(|image|image.sha256.clone()),
+                pair_maintenance:maintenance.clone(),
+                capabilities: if fenced {Vec::new()} else {capabilities.clone()},
             };
             send(
                 &mut socket,
@@ -381,7 +681,8 @@ async fn run_connection(
         if workloads.is_none() && lifecycle.native_memory_pending() {
             continue;
         }
-        let (delay, notification) = lifecycle.native_wait();
+        let (mut delay, notification) = lifecycle.native_wait();
+        if signed_transaction.is_some() && fenced {delay=delay.min(Duration::from_millis(50));}
         let incoming = tokio::select! {
             message = socket.next() => message,
             _ = tokio::time::sleep(delay) => continue,
@@ -455,11 +756,55 @@ async fn run_connection(
                 }
             }
             ServerMessage::Unknown => {}
+            // Registration can be visible to the Gateway before our first
+            // heartbeat ACK. Reject early work without dispatch or treating
+            // a valid job envelope as a fatal protocol error.
+            ServerMessage::Job {job_id,..} if workloads.is_some() && crate::runtime::valid_id(&job_id) => {
+                let reply=WorkerMessage::Result {job_id,ok:false,result:None,error:Some(WorkerError {
+                    code:"WORKER_BUSY".into(),message:"Worker awaiting confirmation".into()
+                })};
+                send(&mut socket,&reply,lifecycle,shutdown,false).await?;
+            }
+            ServerMessage::StreamOpen{stream_id,..}|ServerMessage::StreamInput{stream_id,..}
+            |ServerMessage::StreamResize{stream_id,..}|ServerMessage::StreamClose{stream_id}
+                if workloads.is_some() && crate::runtime::valid_id(&stream_id) => {
+                let reply=WorkerMessage::StreamError {stream_id,error:WorkerError{
+                    code:"WORKER_BUSY".into(),message:"Worker awaiting confirmation".into()
+                }};
+                send(&mut socket,&reply,lifecycle,shutdown,false).await?;
+            }
+            ServerMessage::Job { job_id, operation, payload, .. }
+                if operation == "worker.pair_proof" && workloads.is_none() =>
+            {
+                let proof = (|| -> io::Result<String> {
+                    if !crate::runtime::valid_id(&job_id) || payload.len()!=1 {
+                        return Err(error("WORKER_PAIR_APPROVAL_DENIED"));
+                    }
+                    let pin=pair_pin.as_deref().ok_or_else(||error("WORKER_PAIR_APPROVAL_DENIED"))?;
+                    let image=runtime_image.ok_or_else(||error("WORKER_PAIR_APPROVAL_DENIED"))?;
+                    image.revalidate()?;
+                    let message=payload.get("message").and_then(|v|v.as_str())
+                        .ok_or_else(||error("WORKER_PAIR_APPROVAL_DENIED"))?;
+                    lifecycle.approved_pair_proof(message,pin,&image.sha256)
+                })();
+                let reply=match proof {
+                    Ok(signature)=>{
+                        // No automatic retry, even when the response is lost.
+                        pair_pin.take();
+                        WorkerMessage::Result {job_id,ok:true,result:Some(serde_json::json!({"signature":signature})),error:None}
+                    }
+                    Err(_)=>WorkerMessage::Result {job_id,ok:false,result:None,error:Some(WorkerError{
+                        code:"WORKER_PAIR_APPROVAL_DENIED".into(),message:"Pair approval denied".into()})},
+                };
+                send(&mut socket,&reply,lifecycle,shutdown,true).await?;
+            }
             ServerMessage::Job {
                 job_id, operation, ..
             } if workloads.is_none() => {
                 let snapshot = crate::resource::memory_snapshot().ok();
-                let code = if crate::runtime::valid_id(&job_id)
+                let code = if signed_transaction.zip(runtime_image).is_some_and(|(id,image)|signed_maintenance_status(lifecycle,id,image)["phase"]=="blocked") {
+                    Some("WORKER_BUSY")
+                } else if crate::runtime::valid_id(&job_id)
                     && capabilities.contains(&operation)
                     && crate::resource::blocks_start(&operation, snapshot)
                 {
@@ -499,7 +844,9 @@ async fn run_connection(
             | ServerMessage::StreamClose { stream_id }
                 if workloads.is_none() =>
             {
-                if let Err(rejection) = lifecycle.native_offer(generation, bytes) {
+                let blocked=signed_transaction.zip(runtime_image).is_some_and(|(id,image)|signed_maintenance_status(lifecycle,id,image)["phase"]=="blocked");
+                let offered=if blocked {Err(error("WORKER_BUSY"))} else {lifecycle.native_offer(generation, bytes)};
+                if let Err(rejection) = offered {
                     if rejection.to_string() != "WORKER_BUSY" {
                         return Err(rejection);
                     }
@@ -608,5 +955,50 @@ async fn bounded_write(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod maintenance_tests {
+    use super::*;
+    use crate::{config::Config, dispatch::{Policy, Rejection}};
+
+    #[test]
+    fn running_image_digest_matches_actual_executable() {
+        let executable = std::fs::read_link("/proc/self/exe").unwrap();
+        let bytes = std::fs::read(executable).unwrap();
+        assert_eq!(running_image_sha256(Path::new("/proc/self/exe")).unwrap(), crate::release::hash(&bytes));
+    }
+
+    #[test]
+    fn maintenance_grants_only_read_only_artifact_collection() {
+        let capabilities = Role::Maintenance.capabilities(true);
+        assert_eq!(capabilities, ["artifact.collect"]);
+        let policy = Policy::new(capabilities.iter().filter_map(|name| Operation::parse(name)), true, 1000);
+        assert!(policy.authorize(Operation::ArtifactCollect).is_ok());
+        for operation in CAPABILITIES.iter().filter_map(|name| Operation::parse(name)) {
+            if operation != Operation::ArtifactCollect {
+                assert_eq!(policy.authorize(operation), Err(Rejection::CapabilityDenied));
+            }
+        }
+        assert!(Role::Worker.capabilities(true).contains(&"workspace.exec".into()));
+        assert!(Role::Worker.capabilities(false).contains(&"file.write".into()));
+    }
+
+    #[test]
+    fn maintenance_requires_explicit_non_shell_config() {
+        let mut config = Config::default();
+        assert!(Role::Maintenance.validate(&config).is_err());
+        config.allowed_roots = Some(vec!["/fixture/maintenance".into()]);
+        assert!(Role::Maintenance.validate(&config).is_ok());
+        config.allow_shell = true;
+        assert!(Role::Maintenance.validate(&config).is_err());
+        assert!(Role::Worker.validate(&config).is_ok());
+        config.allow_shell = false;
+        config.tmux_session = "fixture".into();
+        assert!(Role::Maintenance.validate(&config).is_err());
+        config.tmux_session.clear();
+        config.allow_insecure_http = true;
+        assert!(Role::Maintenance.validate(&config).is_err());
     }
 }
