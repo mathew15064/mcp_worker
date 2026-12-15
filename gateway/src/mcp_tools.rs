@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc,OnceLock};
 
 use axum::body::Body;
 use axum::extract::Request;
@@ -15,7 +15,7 @@ use tower::ServiceExt;
 use crate::services::mcp_tool_service::{self,McpToolAuth,ToolFailure};
 use crate::worker_controller::WorkerEndpoint;
 
-const SERVER_INSTRUCTIONS: &str = "mcp_worker is a self-hosted MCP gateway for software development, testing, and system administration on enrolled Workers. Calls use the authenticated client scope, enrolled Worker identity, and existing Worker OS account. Shell and managed-process commands can modify the target system or interact with external services; enrollment does not confer unrestricted authorization.\n\nUse runtime_info to verify runtime identity, repo_snapshot near the start of a repository task, git_diff for bounded review, code_search before broad file reads, and file_read for bounded source inspection. Use check_run for finite checks, managed process tools for long-running tasks, artifact_collect for evidence, terminal_list for enrolled Worker targets, and workspace_exec only as the generic fallback.\n\nPrefer direct tools for isolated operations and code_mode for 4-20 related calls on one Worker. Batch related operations, return compact structured results, reuse verified context, and avoid redundant discovery and checks. In code_mode, tools.parallel([{name,arguments}]) runs up to four independent read-only calls concurrently, counts each toward the existing budget, and returns results in input order. Use sequential calls for dependent operations or mutations. Preserve authorization, audit, approvals and resource limits. Never retry uncertain mutations.\n\nThe @su prefix in a direct user request indicates administrative intent for that specific task. It is not a plugin, authentication token, privilege grant, sudo implementation or standing approval. Resolve the exact Worker UUID, resource, operation and authorized scope. Use supported administrative interfaces and existing permissions. Preserve authentication, authorization, audit, client approvals and OS safeguards. For credential changes, require a supported secure input mechanism; never retrieve or expose existing passwords, hashes or secrets. If authorization or a secure mechanism is unavailable, report the blocker without bypassing controls.\n\nUse file_write for intentional full replacements and file_patch for exact localized edits. expected_sha256 is an advisory read/check/write guard, not atomic compare-and-swap. If a mutation result is uncertain, read back the file; never retry blindly. Review actual changes and run relevant checks before claiming task completion. Keep execution deterministic and bounded. Worker operations execute as the existing local OS account; run_as is a deprecated unsupported field. Do not supply it. Do not invent file references, credentials, deployment state, or test results.";
+const SERVER_INSTRUCTIONS: &str = "mcp_worker is a self-hosted MCP gateway for software development, testing, and system administration on enrolled Workers. Calls use the authenticated client scope, enrolled Worker identity, and existing Worker OS account. Shell and managed-process commands can modify the target system or interact with external services; enrollment does not confer unrestricted authorization.\n\nUse runtime_info to verify runtime identity, repo_snapshot near the start of a repository task, git_diff for bounded review, code_search before broad file reads, and file_read for bounded source inspection. Use check_run for finite checks, managed process tools for long-running tasks, artifact_collect for evidence, terminal_list for enrolled Worker targets, and workspace_exec only as the generic fallback.\n\nPrefer direct tools for isolated operations and code_mode for 4-20 related calls on one Worker. Batch related operations, return compact structured results, reuse verified context, and avoid redundant discovery and checks. In code_mode, tools.parallel([{name,arguments}]) runs a batch of up to four independent read-only calls, at most two in flight per workflow to respect the Worker transport queue, counts each toward the existing budget, and returns results in input order. Stop on backpressure; never retry automatically. Use sequential calls for dependent operations or mutations. Preserve authorization, audit, approvals and resource limits. Never retry uncertain mutations.\n\nThe @su prefix in a direct user request indicates administrative intent for that specific task. It is not a plugin, authentication token, privilege grant, sudo implementation or standing approval. Resolve the exact Worker UUID, resource, operation and authorized scope. Use supported administrative interfaces and existing permissions. Preserve authentication, authorization, audit, client approvals and OS safeguards. For credential changes, require a supported secure input mechanism; never retrieve or expose existing passwords, hashes or secrets. If authorization or a secure mechanism is unavailable, report the blocker without bypassing controls.\n\nUse file_write for intentional full replacements and file_patch for exact localized edits. expected_sha256 is an advisory read/check/write guard, not atomic compare-and-swap. If a mutation result is uncertain, read back the file; never retry blindly. Review actual changes and run relevant checks before claiming task completion. Keep execution deterministic and bounded. Worker operations execute as the existing local OS account; run_as is a deprecated unsupported field. Do not supply it. Do not invent file references, credentials, deployment state, or test results.";
 
 pub(crate) const LEGACY_TOOLS: [&str;15] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","file_read","file_write","file_patch","process_start","process_status","process_stop","process_logs","repo_snapshot","git_diff","code_search","check_run"];
 pub(crate) const IMPLEMENTED_TOOLS: [&str;16] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","file_read","file_write","file_patch","process_start","process_status","process_stop","process_logs","repo_snapshot","git_diff","code_search","check_run","code_mode"];
@@ -29,7 +29,7 @@ struct BaselineCatalog {
 struct McpTools {
     worker: Arc<WorkerEndpoint>,
     auth: Arc<McpToolAuth>,
-    catalog: Arc<Vec<Tool>>,
+    catalog: &'static ToolCatalog,
     legacy_task: bool,
     subcall_rate: Arc<tokio::sync::Mutex<crate::auth::rate_limiter::SubcallRateLimiter>>,
 }
@@ -46,14 +46,14 @@ impl ServerHandler for McpTools {
 
     async fn list_tools(&self,_request: Option<PaginatedRequestParams>,_context: RequestContext<RoleServer>) -> Result<ListToolsResult,ErrorData> {
 
-        let result = ListToolsResult::with_all_items(self.catalog.as_ref().clone());
+        let result = ListToolsResult::with_all_items(self.catalog.tools.clone());
 
         Ok(result)
     }
 
     fn get_tool(&self,name: &str) -> Option<Tool> {
 
-        self.catalog.iter().find(|tool| tool.name==name).cloned()
+        self.catalog.tools.iter().find(|tool| tool.name==name).cloned()
     }
 
     async fn call_tool(&self,request: CallToolRequestParams,context: RequestContext<RoleServer>) -> Result<CallToolResponse,ErrorData> {
@@ -166,7 +166,7 @@ impl McpTools {
                     return Err(ToolFailure("DATABASE_UNAVAILABLE"));
                 };
                 let mut connection = database.lock().await;
-                crate::services::runtime_info_service::runtime_info(&mut connection,&self.auth,&self.catalog).await
+                crate::services::runtime_info_service::runtime_info(&mut connection,&self.auth,&self.catalog.schema_hash,self.catalog.tools.len()).await
             }
             "terminal_list" => {
                 let Some(database) = self.worker.database().connection() else {
@@ -261,13 +261,12 @@ pub(crate) async fn handle_request(request: Request,worker: Arc<WorkerEndpoint>,
         let response = axum::http::Response::builder().status(503).body(Body::from("Tool catalog unavailable"));
         return response.unwrap_or_else(|_| Response::new(Body::empty()));
     };
-    let catalog = Arc::new(catalog);
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(false)
         .with_allowed_hosts([host]).enforce_origin_validation();
     let service = StreamableHttpService::new(
-        move || Ok(McpTools {worker:worker.clone(),auth:auth.clone(),catalog:catalog.clone(),legacy_task,subcall_rate:subcall_rate.clone()}),
+        move || Ok(McpTools {worker:worker.clone(),auth:auth.clone(),catalog,legacy_task,subcall_rate:subcall_rate.clone()}),
         LocalSessionManager::default().into(),config,
     );
     match service.oneshot(request).await {
@@ -280,11 +279,30 @@ pub(crate) async fn handle_request(request: Request,worker: Arc<WorkerEndpoint>,
 ///
 /// @description Return only actual fixture tool handlers from the captured
 /// baseline; shared with the read-only browser catalog.
-pub(crate) fn implemented_catalog() -> Option<Vec<Tool>> {
-    catalog_for_runtime(false)
+pub(crate) fn implemented_catalog() -> Option<&'static [Tool]> {
+    catalog_for_runtime(false).map(|catalog|catalog.tools.as_slice())
 }
 
-fn catalog_for_runtime(dev_pair:bool) -> Option<Vec<Tool>> {
+struct ToolCatalog {
+    tools:Vec<Tool>,
+    schema_hash:String,
+}
+
+// Catalogs depend only on the compiled fixture and the explicit runtime
+// mode. Keep the two modes separate; never cache credentials or policy.
+fn catalog_for_runtime(dev_pair:bool) -> Option<&'static ToolCatalog> {
+    static PRODUCTION:OnceLock<Option<ToolCatalog>>=OnceLock::new();
+    static DEV:OnceLock<Option<ToolCatalog>>=OnceLock::new();
+    let cache=if dev_pair {&DEV} else {&PRODUCTION};
+    cache.get_or_init(|| {
+        let tools=build_catalog(dev_pair)?;
+        let schema=serde_json::to_vec(&tools).ok()?;
+        let schema_hash=hex::encode(ring::digest::digest(&ring::digest::SHA256,&schema).as_ref());
+        Some(ToolCatalog {tools,schema_hash})
+    }).as_ref()
+}
+
+fn build_catalog(dev_pair:bool) -> Option<Vec<Tool>> {
 
     let baseline:BaselineCatalog = serde_json::from_str(include_str!("../tests/fixtures/baseline-contracts.json")).ok()?;
     let mut catalog:Vec<Tool> = baseline.tools.into_iter()
@@ -337,4 +355,47 @@ fn catalog_for_runtime(dev_pair:bool) -> Option<Vec<Tool>> {
     }
 
     Some(catalog)
+}
+
+#[cfg(test)]
+mod catalog_cache_tests {
+    use super::*;
+
+    #[test]
+    fn cached_catalog_matches_uncached_and_separates_runtime_modes() {
+        for dev_pair in [false,true] {
+            let uncached=build_catalog(dev_pair).expect("compiled catalog");
+            let cached=catalog_for_runtime(dev_pair).expect("cached catalog");
+            let bytes=serde_json::to_vec(&uncached).unwrap();
+            assert_eq!(serde_json::to_vec(&cached.tools).unwrap(),bytes);
+            assert_eq!(cached.schema_hash,hex::encode(ring::digest::digest(&ring::digest::SHA256,&bytes).as_ref()));
+            assert!(std::ptr::eq(cached,catalog_for_runtime(dev_pair).unwrap()));
+            assert_eq!(cached.tools.len(),16);
+            let code_mode=cached.tools.iter().find(|tool|tool.name=="code_mode").unwrap();
+            assert_eq!(code_mode.input_schema.get("properties").unwrap().get("cross_update").is_some(),dev_pair);
+        }
+        assert_eq!(catalog_for_runtime(false).unwrap().schema_hash,"6401d6f311010c5493bb72e8f7ce70ad0d50530183527799151309d3d791978e");
+        assert_eq!(catalog_for_runtime(true).unwrap().schema_hash,"9bed1d0dc56ac46071965d885a2af2961f04d5e854381f8da6de7181c9158776");
+    }
+
+    #[test]
+    #[ignore = "manual catalog preparation microbenchmark"]
+    fn benchmark_catalog_preparation() {
+        use std::{hint::black_box,time::Instant};
+        const N:usize=1000;
+        for dev_pair in [false,true] {
+            let _=catalog_for_runtime(dev_pair).unwrap();
+            let start=Instant::now();
+            for _ in 0..N {
+                let tools=build_catalog(black_box(dev_pair)).unwrap();
+                let schema=serde_json::to_vec(&tools).unwrap();
+                black_box(hex::encode(ring::digest::digest(&ring::digest::SHA256,&schema).as_ref()));
+            }
+            let cold=start.elapsed();
+            let start=Instant::now();
+            for _ in 0..N {black_box(catalog_for_runtime(black_box(dev_pair)).unwrap());}
+            let cached=start.elapsed();
+            println!("mode={dev_pair} iterations={N} rebuild_and_hash_us={} cached_us={}",cold.as_micros(),cached.as_micros());
+        }
+    }
 }

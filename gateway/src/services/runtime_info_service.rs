@@ -3,7 +3,6 @@ use std::time::SystemTime;
 
 use chrono::{DateTime,SecondsFormat,Utc};
 use laravel::db::sqlx::SqliteConnection;
-use rmcp::model::Tool;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -24,7 +23,7 @@ struct RuntimeInfo<'a> {
     git_sha: Option<&'static str>,
     build_time: Option<&'static str>,
     source_fingerprint: &'static str,
-    tool_schema_hash: String,
+    tool_schema_hash: &'a str,
     tool_count: usize,
     started_at: &'a str,
     runtime_id: &'a str,
@@ -69,21 +68,19 @@ pub(crate) fn browser_runtime(tool_count:usize,production:bool) -> Value {
 ///
 /// @description Return the compiled Rust fixture fingerprint and actual
 /// exposed catalog after current bearer and read scope verification.
-pub(crate) async fn runtime_info(connection: &mut SqliteConnection,auth: &McpToolAuth,catalog: &[Tool]) -> Result<Value,ToolFailure> {
+pub(crate) async fn runtime_info(connection: &mut SqliteConnection,auth: &McpToolAuth,tool_schema_hash:&str,tool_count:usize) -> Result<Value,ToolFailure> {
 
     let principal = oauth_resource_service::verify_access_token(connection,&auth.token,&auth.resource,DateTime::<Utc>::from(SystemTime::now()))
         .await.map_err(|_| ToolFailure("UNAUTHORIZED"))?;
     principal.require_scope(READ_SCOPE).map_err(|_| ToolFailure("INSUFFICIENT_SCOPE"))?;
 
     let identity = RUNTIME.get().ok_or(ToolFailure("RUNTIME_IDENTITY_UNAVAILABLE"))?;
-    let schema = serde_json::to_vec(catalog).map_err(|_| ToolFailure("SERIALIZATION_FAILED"))?;
-    let schema_hash = ring::digest::digest(&ring::digest::SHA256,&schema);
     let response = RuntimeInfo {
         app_name:"mcp_worker",app_version:env!("CARGO_PKG_VERSION"),
         git_sha:validated_git_sha(option_env!("MCP_WORKER_GIT_SHA")),
         build_time:validated_build_time(option_env!("MCP_WORKER_BUILD_TIME")),
         source_fingerprint:env!("MCP_V4_SOURCE_FINGERPRINT"),
-        tool_schema_hash:hex::encode(schema_hash.as_ref()),tool_count:catalog.len(),
+        tool_schema_hash,tool_count,
         started_at:&identity.initialized_at,runtime_id:&identity.runtime_id,
         pid:std::process::id(),node_version:None,node_env:None,
         backend:"rust",identity_scope:"fixture-router-initialization",

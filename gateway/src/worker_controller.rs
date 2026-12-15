@@ -125,7 +125,7 @@ async fn run_pair_socket(
 
 const REVALIDATE_INTERVAL: Duration = Duration::from_secs(20);
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
-const OUTBOUND_QUEUE_SLOTS: usize = 2;
+pub(crate) const OUTBOUND_QUEUE_SLOTS: usize = 2;
 const CONTROL_QUEUE_SLOTS: usize = 1;
 const CONNECTION_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const CONNECTION_PROBE_NONCE_BYTES: usize = 12;

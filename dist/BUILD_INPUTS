@@ -1,11 +1,11 @@
 {
   "gateway": {
     "output": "mcp-worker",
-    "version": "4.1.6",
+    "version": "4.1.7",
     "source_commit": null,
-    "sha256": "737120b52d175d35a1bee1ff3f717207f7dc4c7c1f02f358187d6e034e7c239e",
-    "input_sha256": "5e0ac233ea2c0cb02a7da1c5f03c56505c6c86ea46e1c771273c7ebd71c8340c",
-    "dependency_lock_sha256": "cbb7b75cad9eed50cac09aaf5cbc72d10fd1c153d921caa51aa0a25e9a7d05e5",
+    "sha256": "180e41cf2270b9b6ec7e14f2126c2eb40a05d91fa4a0d2332de7054894a554ae",
+    "input_sha256": "1651f26fa02527f33c52c9d6bfb3898976701c00b09826b70fcb162442df7d7e",
+    "dependency_lock_sha256": "01159010668f394f977e09cfbff14ebf1f61b911c5ca65b88943d4e4f2c8d2f0",
     "status": "candidate_pending_qualification",
     "dependency_review_required": false,
     "dependency_inventory_sha256": "5552c96ca94842c4361f06c767c08d5a2f8d38afa13902f88ef600002e24fc1f",

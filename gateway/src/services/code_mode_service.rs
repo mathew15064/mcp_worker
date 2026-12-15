@@ -80,8 +80,9 @@ where F:FnMut(String,Map<String,Value>)->Fut,
         let workflow=async {
             send_frame(&mut input,&json!({"code":args.code})).await?;
             let mut total=0usize;
+            let mut line=Vec::new();
             loop {
-                let mut line=Vec::new();
+                line.clear();
                 let count=(&mut output).take((FRAME_BYTES+1) as u64).read_until(b'\n',&mut line).await
                     .map_err(|_|ToolFailure("CODE_MODE_RUNNER_FAILED"))?;
                 if count==0 {return Err(ToolFailure("CODE_MODE_RUNNER_FAILED"));}
@@ -121,10 +122,7 @@ where F:FnMut(String,Map<String,Value>)->Fut,
                             }
                         }
                         calls+=batch.len();
-                        let futures=batch.into_iter().map(|call|dispatch(call.name,call.arguments)).collect::<Vec<_>>();
-                        // Each future uses the original authenticated/audited dispatcher.
-                        // Await all admitted reads, preserving input order; never retry.
-                        let values=futures_util::future::join_all(futures).await.into_iter().collect::<Result<Vec<_>,_>>()?;
+                        let values=dispatch_parallel_reads(batch,&mut dispatch).await?;
                         let bytes=serde_json::to_vec(&values).map_err(|_|ToolFailure("CODE_MODE_INVALID_FRAME"))?;
                         total+=bytes.len();
                         if bytes.len()>FRAME_BYTES-1 || total>TOTAL_BYTES {return Err(ToolFailure("CODE_MODE_LIMIT"));}
@@ -147,6 +145,28 @@ where F:FnMut(String,Map<String,Value>)->Fut,
             Err(_)=>Err(ToolFailure(if calls==0 {"CODE_MODE_TIMEOUT"} else {"CODE_MODE_OUTCOME_UNKNOWN"})),
         }
     }
+}
+
+// The per-Worker transport has a deliberately small outbound queue.
+// Bound each wave to that capacity rather than creating a four-call burst
+// against the two-slot queue. Other workflows may still cause backpressure;
+// never retry a failed admission or bypass the broker's resource limits.
+async fn dispatch_parallel_reads<F,Fut>(batch:Vec<ParallelCall>,dispatch:&mut F)->Result<Vec<Value>,ToolFailure>
+where F:FnMut(String,Map<String,Value>)->Fut,
+      Fut:std::future::Future<Output=Result<Value,ToolFailure>>,
+{
+    let mut calls=batch.into_iter();
+    let mut values=Vec::with_capacity(calls.len());
+    loop {
+        let wave=calls.by_ref().take(crate::worker_controller::OUTBOUND_QUEUE_SLOTS)
+            .map(|call|dispatch(call.name,call.arguments)).collect::<Vec<_>>();
+        if wave.is_empty() {break;}
+        // Await every started read even when one fails. Do not dispatch
+        // a later wave after an error; preserve input order on success.
+        let results=futures_util::future::join_all(wave).await;
+        values.extend(results.into_iter().collect::<Result<Vec<_>,_>>()?);
+    }
+    Ok(values)
 }
 
 async fn send_frame(input:&mut tokio::process::ChildStdin,value:&Value)->Result<(),ToolFailure>{
@@ -282,4 +302,54 @@ fn isolate_linux()->std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod parallel_tests {
+    use super::*;
+    use std::{cell::Cell,rc::Rc};
+
+    fn batch()->Vec<ParallelCall> {
+        (0..4).map(|i|ParallelCall {name:"file_read".into(),arguments:Map::from_iter([("index".into(),json!(i))])}).collect()
+    }
+
+    #[tokio::test]
+    async fn four_reads_use_two_slots_and_preserve_input_order() {
+        let active=Rc::new(Cell::new(0usize));
+        let peak=Rc::new(Cell::new(0usize));
+        let mut dispatch=|_:String,args:Map<String,Value>| {
+            let active=active.clone();let peak=peak.clone();
+            async move {
+                let i=args["index"].as_u64().unwrap();
+                active.set(active.get()+1);peak.set(peak.get().max(active.get()));
+                tokio::time::sleep(Duration::from_millis(if i%2==0 {15}else{1})).await;
+                active.set(active.get()-1);
+                Ok(json!(i))
+            }
+        };
+        let result=dispatch_parallel_reads(batch(),&mut dispatch).await.unwrap();
+        assert_eq!(result,vec![json!(0),json!(1),json!(2),json!(3)]);
+        assert_eq!(peak.get(),crate::worker_controller::OUTBOUND_QUEUE_SLOTS);
+        assert_eq!(active.get(),0);
+    }
+
+    #[tokio::test]
+    async fn failed_wave_finishes_admitted_reads_and_skips_later_wave() {
+        let started=Rc::new(Cell::new(0usize));
+        let finished=Rc::new(Cell::new(0usize));
+        let mut dispatch=|_:String,args:Map<String,Value>| {
+            let started=started.clone();let finished=finished.clone();
+            async move {
+                started.set(started.get()+1);
+                let i=args["index"].as_u64().unwrap();
+                tokio::time::sleep(Duration::from_millis(if i==0 {1}else{15})).await;
+                finished.set(finished.get()+1);
+                if i==0 {Err(ToolFailure("WORKER_BACKPRESSURE"))}else{Ok(json!(i))}
+            }
+        };
+        let result=dispatch_parallel_reads(batch(),&mut dispatch).await;
+        assert_eq!(result.unwrap_err().code(),"WORKER_BACKPRESSURE");
+        assert_eq!(started.get(),2);
+        assert_eq!(finished.get(),2);
+    }
 }
