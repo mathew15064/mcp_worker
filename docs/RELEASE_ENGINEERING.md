@@ -1,5 +1,91 @@
 # SQLite-only release engineering (Personal Self-hosted)
 
+## Development-first workflow and release boundaries
+
+The goal during development is fast, evidence-driven iteration, not repeated
+release ceremony. Choose safeguards by the actual target, data and impact,
+not by the branch name or candidate version alone.
+
+### DEV / isolated test environments
+
+- Edit, build changed inputs only, run focused checks and try the candidate
+  directly in an authorized isolated environment with disposable data and test
+  Workers. A full release qualification is not a prerequisite for DEV testing.
+- Deploy to an isolated DEV fixture before completing its integration tests
+  when that is the simplest way to obtain real evidence. Reuse existing
+  artifacts, test helpers and rollback paths; rebuild only changed inputs.
+- The owner may defer supplemental tests, broad regression matrices and
+  nonessential release documentation during iteration. Record deferred checks
+  as NOT RUN, not PASS. Reuse relevant passing evidence for unchanged inputs.
+- Keep ordinary reversible DEV edits free of routine backups, duplicate
+  staging, repeated approvals and production maintenance proofs. Back up
+  irreplaceable data and retain proportionate recovery for destructive changes.
+- An execution error or an assistant-created draft marker is not by itself
+  proof of a platform policy denial. Record the actual operation, error and
+  scope; resolve technical failures through the supported path. Do not extend
+  an established restriction to unrelated authorized work, and do not retry
+  or circumvent a confirmed denial without legitimate clearance.
+
+### Live owner deployment and release
+
+A development branch or a private self-hosted service is not automatically an
+isolated DEV target. A Gateway serving enrolled Workers and persistent real
+SQLite data is a live deployment even when its artifacts are DEV candidates.
+Use the accepted production procedure and its applicable qualification,
+artifact identity, data protection, rollback and authenticated MCP acceptance
+requirements. Owner-approved maintenance may permit remote workload interruption
+as documented below; do not represent unknown workloads as idle. Optional
+post-deployment checks may be deferred when they are not prerequisites for
+safe cutover. Do not repeat approvals or preflight work without a material
+change or a freshness requirement.
+
+Signed distribution, native activation, authorization, credential handling,
+OS/client execution policies and public release remain separate boundaries.
+These DEV simplifications neither authorize a live cutover nor clear an
+existing execution restriction.
+
+### Owner-operated Make workflow
+
+The normal private development cycle is:
+
+1. AI/developer changes code, runs `make build` and
+   `make test TEST_COMMAND='...'` with the actual focused checks for the
+   change. On failure, fix and repeat. The test target verifies artifact
+   freshness and integrity and propagates the selected test's exit status;
+   it is not full release qualification.
+2. With the owner's Git approval, commit and push the tested source and
+   changed artifacts on the agreed development branch. Reuse the checked-in
+   Makefile; do not generate a new deployment engine for each change.
+3. Prepare or select the exact approved manual transaction using the existing
+   release procedure. No automatic production activation by AI.
+4. From the independent Interdata root console, use a trusted copy of the
+   Makefile and the exact prepared transaction directory:
+
+   ```sh
+   make deploy DEPLOY_DIR=/absolute/prepared/manual
+   ```
+
+   Alternatively set `DEPLOY_DIR` in the operator's environment once for this
+   specific transaction and run `make deploy`. This target explicitly
+   requests owner-approved remote workload interruption and calls the
+   transaction's existing `owner-run.sh --deploy --allow-worker-interruption`.
+   It does not select the latest commit, prepare new candidates, waive a
+   release gate, or replace backup, cutover or rollback. The launcher and
+   transaction still enforce their own preconditions. Never invoke the
+   target for an unqualified or blocked transaction; the Makefile does not
+   qualify it.
+5. The independent authenticated MCP client verifies the live candidate
+   within the transaction's acceptance window. The developer then checks
+   affected functionality. On failure, retain the rollback result, fix in
+   DEV, build/test, commit/push and let the owner deploy the next approved
+   candidate.
+
+The Makefile is a thin operator interface, not a new deployment mechanism.
+Existing recovery instructions and independent MCP acknowledgement remain
+applicable; do not wait until after the acceptance window to perform MCP
+verification. Do not rebuild for documentation/Makefile-only changes when
+build inputs are unchanged.
+
 ## Direct Git deployment (owner-managed DEV workflow)
 
 The owner-approved Direct Git layout supersedes manual per-change Gateway/UI
