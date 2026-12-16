@@ -96,6 +96,10 @@ impl SyntheticSupervisor {
     pub fn active_count(&self) -> usize {
         self.workloads.active_count()
     }
+    pub(crate) fn delegated_scopes(&self) -> Option<crate::containment::DelegatedScopes> {
+        self.workloads.delegated_scopes()
+    }
+
     pub fn accounting(&self) -> crate::containment::OwnedWorkloads {
         self.workloads.accounting()
     }

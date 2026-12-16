@@ -329,21 +329,57 @@ impl SignedFence {
     fn decode(value:&str)->Result<Self,ExecutionError> {
         serde_json::from_str(value).map_err(|_|ExecutionError::Broker(BrokerError::InvalidMessage))
     }
-    /// Recheck the exact authenticated target generation and its blocked
-    /// report while admission remains durably fenced. This is not OS drain proof.
-    fn allows_challenge(&self,broker:&WorkerConnectionBroker,
-        challenge:&worker_execution_service::PairChallenge,now:Instant)->bool {
+    /// A DEV challenge can observe only a durably closed, quiescent
+    /// Gateway admission path. This is deliberately NOT local workload
+    /// drain proof and cannot authorize OS service control.
+    fn allows_challenge(&self, state: &TransportState,
+        challenge: &worker_execution_service::PairChallenge, now: Instant) -> bool {
+        self.admission_observation(state, challenge, now) == PairAdmissionObservation::Quiescent
+    }
 
-        let target=challenge.target();
-        self.approval.transaction==challenge.transaction()
-            && self.approval.target==target.worker_id()
-            && self.approval.peer==challenge.peer().worker_id()
-            && self.target_key.as_deref()==Some(challenge.target_key())
-            && broker.maintenance_fenced_for(target.worker_id(),self.approval.transaction)
-            && broker.runtime_report(target,now)
-                .and_then(|report|report.pair_maintenance.as_ref())
-                .is_some_and(|report|report.transaction_id==self.approval.transaction.simple().to_string()
-                    && report.phase=="blocked")
+    fn admission_observation(&self, state: &TransportState,
+        challenge: &worker_execution_service::PairChallenge, now: Instant) -> PairAdmissionObservation {
+        use PairAdmissionObservation::{Busy, Quiescent, Unknown};
+        let target = challenge.target();
+        let peer = challenge.peer();
+        if state.closed || self.unknown_reported || self.terminal.is_some()
+            || self.accepted_commit.is_some()
+            || self.approval.transaction != challenge.transaction()
+            || self.approval.target != target.worker_id()
+            || self.approval.peer != peer.worker_id()
+            || self.target_key.as_deref() != Some(challenge.target_key())
+            || !state.broker.maintenance_fenced_for(target.worker_id(), self.approval.transaction)
+        {
+            return Unknown;
+        }
+        // Require both original authenticated generations and live transport
+        // entries. A reconnect, missing heartbeat or missing runtime report
+        // must not turn into an empty queue observation.
+        for handle in [target, peer] {
+            if !state.live.get(handle.worker_id()).is_some_and(|live| &live.handle == handle)
+                || state.broker.runtime_report(handle, now).is_none()
+            {
+                return Unknown;
+            }
+        }
+        let blocked = state.broker.runtime_report(target, now)
+            .and_then(|report| report.pair_maintenance.as_ref())
+            .is_some_and(|report| report.transaction_id == self.approval.transaction.simple().to_string()
+                && report.phase == "blocked");
+        if !blocked {
+            return Unknown;
+        }
+        match state.broker.pending_jobs_empty(target, now) {
+            Some(true) => {}
+            Some(false) => return Busy,
+            None => return Unknown,
+        }
+        if state.live.get(target.worker_id()).is_some_and(|live| !live.streams.is_empty())
+            || state.logical_mutations.get(target.worker_id()).is_some_and(|lease| lease.strong_count() > 0)
+        {
+            return Busy;
+        }
+        Quiescent
     }
 
     async fn read(connection:&mut SqliteConnection,id:uuid::Uuid)->Result<Option<Self>,ExecutionError> {
@@ -398,6 +434,14 @@ impl SignedFence {
         *self=next;
         Ok(())
     }
+}
+
+/// DEV Gateway accounting is distinct from a Worker/kernel drain receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PairAdmissionObservation {
+    Unknown,
+    Busy,
+    Quiescent,
 }
 
 #[derive(Default)]
@@ -744,7 +788,7 @@ impl WorkerEndpoint {
             ).await.ok().filter(|challenge|challenge.matches_request(transaction,target))
         } else { None };
         let challenge=challenge.filter(|challenge|state.signed_fence.as_ref()
-            .is_none_or(|fence|fence.allows_challenge(&state.broker,challenge,Instant::now())));
+            .is_none_or(|fence|fence.allows_challenge(&state,challenge,Instant::now())));
         let Some(challenge)=challenge else {
             crate::services::mcp_audit_service::code_mode_subcall(
                 &mut db,&principal,"cross_update",&invocation,"denied",Some("CROSS_UPDATE_DENIED")).await
@@ -953,7 +997,7 @@ impl WorkerEndpoint {
         };
         if let Some(fence)=state.signed_fence.as_ref()
             && (principal.is_none() || fence.principal!=principal
-                || !fence.allows_challenge(&state.broker,&challenge,Instant::now())) {
+                || !fence.allows_challenge(&state,&challenge,Instant::now())) {
             return Err(ExecutionError::Broker(BrokerError::ForbiddenScope));
         }
         worker_execution_service::authorize_pair_trial(
@@ -2518,6 +2562,21 @@ mod tests {
             verifier.authenticate_connect(&mut db,&request,timestamp.parse().unwrap(),Instant::now()).await.unwrap()
         };
         let peer_registration=register(&context,peer_proof).await.unwrap();
+        // A real broker reservation blocks fence provisioning. Nothing is
+        // dispatched, so cancel_unsent_job is valid cleanup for this fixture.
+        let pending = {
+            let mut state = context.state.lock().await;
+            let mut db = context.database.connection().unwrap().lock().await;
+            let (record,status) = worker_repository::find_connect_identity(&mut db,worker_id)
+                .await.unwrap().unwrap();
+            state.broker.prepare_job(&replacement.handle,&record,status.as_deref(),
+                &WorkerScope::Owner("owner-a"),JobRequest {operation:"artifact.collect",
+                    payload:serde_json::Map::new(),timeout_ms:5000},Instant::now()).unwrap()
+        };
+        assert!(context.provision_mcp_pair(Some("owner-a".into()),"fixture-client".into(),
+            approval_path.clone(),approval_pin.clone(),Some("d".repeat(64))).await.is_err());
+        assert!(context.state.lock().await.broker.cancel_unsent_job(&replacement.handle,&pending.job_id));
+        drop(pending);
         let admission=context.provision_mcp_pair(Some("owner-a".into()),"fixture-client".into(),approval_path.clone(),approval_pin.clone(),Some("d".repeat(64))).await.unwrap();
         let report=|broker:&mut WorkerConnectionBroker,handle:&ConnectionHandle,pid:u32,digest:&str,blocked:bool|{
             let mut heartbeat=json!({"type":"heartbeat","version":"3.0.6","process_id":pid,"executable_sha256":digest});
@@ -2545,10 +2604,30 @@ mod tests {
         let proof=peer_key.sign(challenge.message().as_bytes());
         {
             let mut state=context.state.lock().await;
-            assert!(state.signed_fence.as_ref().unwrap().allows_challenge(&state.broker,&challenge,Instant::now()));
+            assert!(state.signed_fence.as_ref().unwrap().allows_challenge(&state,&challenge,Instant::now()));
+            // Recheck accounting at grant time, not just at provisioning.
+            let lease = state.mutation_drain_lease(worker_id);
+            assert_eq!(state.signed_fence.as_ref().unwrap().admission_observation(&state,&challenge,Instant::now()),
+                PairAdmissionObservation::Busy);
+            drop(lease);
+            assert_eq!(state.signed_fence.as_ref().unwrap().admission_observation(&state,&challenge,Instant::now()),
+                PairAdmissionObservation::Quiescent);
+            let mut unknown = state.signed_fence.as_ref().unwrap().clone();
+            unknown.unknown_reported = true;
+            assert_eq!(unknown.admission_observation(&state,&challenge,Instant::now()),
+                PairAdmissionObservation::Unknown);
+            assert_eq!(state.signed_fence.as_ref().unwrap().admission_observation(&state,&challenge,
+                Instant::now()+Duration::from_secs(600)),PairAdmissionObservation::Unknown);
+            // A stream still opening/connected/closing counts as busy.
+            let (events,_receiver) = mpsc::channel(1);
+            state.live.get_mut(worker_id).unwrap().streams.insert("fixture-stream".into(),
+                StreamRecord {state:StreamState::Connected,deadline:None,events});
+            assert_eq!(state.signed_fence.as_ref().unwrap().admission_observation(&state,&challenge,Instant::now()),
+                PairAdmissionObservation::Busy);
+            state.live.get_mut(worker_id).unwrap().streams.remove("fixture-stream");
             // Lose authenticated blocked evidence after admission, before grant.
             report(&mut state.broker,&replacement.handle,101,&"a".repeat(64),false);
-            assert!(!state.signed_fence.as_ref().unwrap().allows_challenge(&state.broker,&challenge,Instant::now()));
+            assert!(!state.signed_fence.as_ref().unwrap().allows_challenge(&state,&challenge,Instant::now()));
             // Restore the drain report, then revoke the original grant.
             // A still-valid image and peer proof cannot authorize it.
             report(&mut state.broker,&replacement.handle,101,&"a".repeat(64),true);

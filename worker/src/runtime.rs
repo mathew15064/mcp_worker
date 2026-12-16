@@ -2,7 +2,7 @@
 //! Local callers retain ownership on quarantine and explicitly consume output.
 use crate::{
     agent::SyntheticSupervisor,
-    containment::DrainEvidence,
+    containment::{DelegatedScopes, DrainEvidence},
     dispatch::Rejection,
     isolated::{IsolatedSupervisor, Outcome, Request},
     protocol::{
@@ -60,6 +60,7 @@ struct Staged {
 /// wire-sized job result or the small state + replay pair from stream open.
 pub struct LocalRuntime {
     owner: IsolatedSupervisor,
+    scopes: Option<DelegatedScopes>,
     generation: u64,
     start: Instant,
     clock_base: u64,
@@ -92,6 +93,7 @@ impl LocalRuntime {
         }
         let clock_base = supervisor.clock_ms();
         Ok(Self {
+            scopes: supervisor.delegated_scopes(),
             owner: IsolatedSupervisor::new(supervisor)?,
             generation,
             start: Instant::now(),
@@ -121,6 +123,21 @@ impl LocalRuntime {
         } else {
             RuntimeState::Running
         }
+    }
+
+    /// Preserve the existing native restart check, but revalidate the
+    /// original pinned parent rather than adopting a new one after cleanup.
+    pub(crate) fn revalidate_original_scope_parent(&self, generation: u64) -> io::Result<()> {
+        if generation != self.generation
+            || !self.joined
+            || self.owner.evidence() != DrainEvidence::DirectHandlesOnly
+        {
+            return Err(io::Error::other("WORKER_SCOPE_DRAIN_UNCONFIRMED"));
+        }
+        self.scopes.as_ref()
+            .ok_or_else(|| io::Error::other("WORKER_SCOPE_DRAIN_UNCONFIRMED"))?
+            .recovery_identity()?;
+        Ok(())
     }
 
     pub fn shutdown_request(&self) -> ShutdownRequest {
@@ -590,5 +607,6 @@ mod delivery_tests {
                 .expect("drain"),
             RuntimeState::DirectHandlesJoined
         );
+        assert!(runtime.revalidate_original_scope_parent(generation).is_err());
     }
 }

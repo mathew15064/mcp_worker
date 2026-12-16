@@ -604,6 +604,15 @@ impl WorkerConnectionBroker {
         Some(connection.available_capabilities.as_slice())
     }
 
+    /// Gateway queue accounting only. Missing or expired generations are
+    /// unknown; an empty queue does not prove that a timed-out remote job
+    /// or an escaped descendant has stopped.
+    pub(crate) fn pending_jobs_empty(&self, handle: &ConnectionHandle, now: Instant) -> Option<bool> {
+        self.runtime_report(handle, now)?;
+        let connection = self.connections.get(handle.worker_id())?;
+        Some(connection.pending.is_empty())
+    }
+
     pub fn runtime_report(&self, handle: &ConnectionHandle, now: Instant) -> Option<&RuntimeReport> {
 
         let connection = self.connections.get(handle.worker_id())?;

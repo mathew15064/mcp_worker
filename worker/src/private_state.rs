@@ -646,11 +646,11 @@ impl NativeLifecycle {
         };
         match drained {
             Ok(true) => {
-                // The Go-compatible backend only promises direct-handle
-                // and owned process-group cleanup, never kernel scope drain.
-                if self.runtime.is_some()
-                    && !self.go_compatible
-                    && crate::containment::DelegatedScopes::current(generation).is_err()
+                // Preserve Go-compatible direct-handle cleanup. Native
+                // restart must revalidate the original delegated parent.
+                if !self.go_compatible
+                    && self.runtime.as_ref().is_some_and(|runtime|
+                        runtime.revalidate_original_scope_parent(generation).is_err())
                 {
                     self.quarantine_cleanup();
                     return Err(invalid("WORKER_SCOPE_DRAIN_UNCONFIRMED"));

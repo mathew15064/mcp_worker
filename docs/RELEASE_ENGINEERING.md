@@ -619,7 +619,22 @@ account, cgroup and parent/helper relationship. Its Lifecycle observer cannot
 start or stop either service or prove authenticated workload drain. A separately
 authorized OS service-control adapter, authenticated admission and durable
 owner-managed recovery remain prerequisites for live cross-update. The
-existing loopback grant now carries the verified local pair approval into the
+existing DEV admission gate rechecks both original live generations, the
+durable blocked fence, outstanding Gateway jobs, streams and logical mutations
+at challenge admission and authorization. Missing or expired observations and
+unknown or terminal transactions fail closed. Quiescent Gateway accounting
+is not local drain evidence: timed-out jobs, managed processes and escaped
+descendants may still exist. It must never be used to sign an OS drain grant.
+Native cleanup retains and revalidates the original delegated parent identity
+through owner join; it must not adopt a replacement scope after cleanup.
+Owner-managed process-group cleanup is not independent kernel drain proof.
+For owner-invoked sequential maintenance, retain the existing rollout and
+rollback procedure below: check the peer is online and target workloads are
+idle, update only the approved target, and confirm its exact version and
+authenticated reconnect before moving to the peer. If confirmation fails,
+retain or restore the previous approved image. The observation-only Updater
+does not acquire service-control authority through this workflow.
+The existing loopback grant now carries the verified local pair approval into the
 paired recovery contract, which rechecks the locked identities and artifact.
 Signed activation and rollback also require explicit stopped-state evidence
 after requesting a stop, before replacing the executable. Unconfirmed stop

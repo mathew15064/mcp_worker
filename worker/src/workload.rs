@@ -150,6 +150,10 @@ impl Workloads {
         self.cleanup_reason
     }
 
+    pub(crate) fn delegated_scopes(&self) -> Option<DelegatedScopes> {
+        self.scopes.clone()
+    }
+
     pub fn accounting(&self) -> crate::containment::OwnedWorkloads {
         let mut accounting = crate::containment::OwnedWorkloads {
             pty: self.shells.len(),
