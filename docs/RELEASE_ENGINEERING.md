@@ -81,10 +81,69 @@ The normal private development cycle is:
    candidate.
 
 The Makefile is a thin operator interface, not a new deployment mechanism.
-Existing recovery instructions and independent MCP acknowledgement remain
-applicable; do not wait until after the acceptance window to perform MCP
-verification. Do not rebuild for documentation/Makefile-only changes when
+The accepted owner-console flow and the unqualified reusable deploy driver
+are separate. Do not rebuild for scripts/docs/Makefile-only changes when
 build inputs are unchanged.
+
+### Accepted manual owner-console flow
+
+Gateway 4.1.7 was accepted on 2026-12-15 after a fresh manual transaction,
+encrypted backup verification, independent console cutover and authenticated
+MCP acknowledgement. An earlier attempt timed out without ACK and rolled
+back to 4.1.6; never reuse its transaction or proof. The manual foreground
+EXIT trap invokes the existing rollback on failure. It is not an independent
+watchdog: a hard kill or host failure may require the separate recovery
+console. Retain both transaction records and the previous artifact.
+
+Before arming a new, independently approved manual transaction:
+
+- Verify fresh artifact, candidate/container, workload and backup pins.
+  Observe the deployment Worker's idle cgroup from the independent console,
+  not from a task inside that same Worker. Remote workload remains unknown
+  unless actually observed; interruption requires explicit owner approval.
+- Stage the reviewed `scripts/submit-ack.py` as `manual/cutover/submit-ack.py`
+  beside the transaction-specific `verify-proof.py`. The prepared layout
+  has `candidate.json` one level above `manual/`, and the owner-reviewed
+  `manual/DRAFT_SHA256SUMS` must cover both scripts and the transaction
+  launch/switch/rollback helpers. Never copy old markers or proof. The
+  verifier must bind the exact approved commit, manifest, candidate ID,
+  Worker UUID, Gateway version, source fingerprint and **production**
+  tool schema hash (not the DEV catalog), and check actual runtime and
+  observation freshness. Keep the switch's own independent proof check.
+- Confirm the ACK path is ready before stopping Gateway. From the authorized
+  root context, `python3 -I -B cutover/submit-ack.py --check` (working
+  directory `manual/`) checks the staged manifest without submitting proof.
+  Keep the independent authenticated MCP client and recovery console ready.
+
+After HTTPS READY, obtain actual `runtime_info` and a successful authenticated
+smoke on the exact deployment Worker through the independent MCP client.
+Submit only the resulting observation JSON through the prepared transaction's
+authorized root evidence path, within 180 seconds of candidate start:
+
+```sh
+python3 -I -B cutover/submit-ack.py < /absolute/current-observation.json
+```
+
+Required JSON fields: commit, manifest, candidate_id, worker_id, app_version,
+source_fingerprint, tool_schema_hash, tool_count (16), runtime_id (UUID),
+runtime_started_at (timezone-aware ISO 8601), checked_at (Unix seconds),
+authenticated_mcp (true only after actual authenticated execution).
+Never substitute expected pins for observed runtime values or embed
+credentials. The helper rejects blocked, non-ready, expired or resolved
+transactions; checks candidate/old container state, serializes submissions,
+runs the pinned verifier and atomically publishes the commit ACK only after
+retaining verified proof. The helper does not authenticate a client itself,
+start or stop services, or accept a cutover. A missing or invalid ACK must
+leave the existing rollback in effect. Confirm the transaction's final
+accepted or rolled-back marker and independent recovery evidence; never
+retry an uncertain submission or overwrite existing evidence.
+
+This reusable helper is a DEV script change derived from the accepted
+manual transaction. Keep the prepared directory and its reviewed manifest
+root-owned and inaccessible to untrusted writers. For focused DEV checks,
+run `python3 -B scripts/test-submit-ack.py` from the repository root.
+These synthetic tests do not qualify a new live cutover, the separate
+`deploy.sh` driver, signed distribution or Stable.
 
 ## Direct Git deployment (owner-managed DEV workflow)
 
@@ -342,14 +401,29 @@ The previous repository cleanup and Web security candidate was
 `e252a4bcc51fcc5127ed9ba47049820b924915222e5e7730b5c265c911881a9f`.
 The new Web remains undeployed; browser regression is deferred.
 
-The active owner-managed Gateway 4.1.4 / Web deployment is pinned to
-`91278d9672a765f95a565308cff09bc5067bcb45`, with top-level manifest SHA-256
-`406a4e169fe281af5355f9f9430747050eb312379d33f90d91b5ceb9533b54ea`.
-Worker 3.0.5 / Updater 0.1.3 remain pinned to
-`aa0392e4d81e2901c1781c63f240da99cd17fcb2` and nested manifest SHA-256
-`64563359d05ca64f6167e287810a608b479b86a117cfd92813867587cdf273ad`.
-Direct Git replaces repeated archive publication for this owner workflow;
-previously accepted cutover and rollback remain required.
+The accepted owner-managed Interdata Gateway 4.1.7 (2026-12-15) uses
+artifact commit `64de7ffe27e0747d11516551e917ca2f6745a222` and top-level
+manifest SHA-256
+`b3d444af3b42a03c72b8d49337fff3b450d20618c75ecebd3a23c3070537006c`.
+The previous 4.1.6 artifact commit
+`fb83c894a22010077b3bfe0f6f9c0365b4629e59` remains rollback evidence.
+Arch Worker 3.0.8 / Updater 0.1.7 were separately accepted from that
+artifact commit, with nested manifest SHA-256
+`26cb37638e890a378dfcca5d0d6eccf7db6314cb4a9d2219ea7f16bb63ea0f41`.
+This is per-host owner-managed acceptance, not signed lifecycle or fleet
+qualification. Actual-image dependency disposition, strict lint, independent
+clean reproducibility and production signed lifecycle remain open.
+
+The historical Gateway 4.1.4 / Web pin
+`91278d9672a765f95a565308cff09bc5067bcb45` (manifest
+`406a4e169fe281af5355f9f9430747050eb312379d33f90d91b5ceb9533b54ea`)
+and Worker 3.0.5 / Updater 0.1.3 pin
+`aa0392e4d81e2901c1781c63f240da99cd17fcb2` (nested manifest
+`64563359d05ca64f6167e287810a608b479b86a117cfd92813867587cdf273ad`)
+remain valid for their retained scope and recovery; do not change
+Quick Install or other host pins implicitly. Direct Git replaces repeated
+archive publication for this owner workflow; independent approval and
+cutover/rollback remain required.
 
 The following historical archive pins remain valid for their reviewed scope.
 Gateway RC2 contains Personal Worker 2.4.3 and historical owner-managed 2.4.4
@@ -587,4 +661,4 @@ backup/Gateway RAM and disk guards unchanged. Local recovery is not off-host rec
 
 ## Release boundary
 
-A passing local build is a **source candidate**, not a deployment or publication approval. RC1 has historical actual HTTPS/ChatGPT OAuth evidence and RC2 is the current reviewed owner deployment; off-host recovery, full redistribution notices, signing and native installer acceptance remain separate gates. Stable requires an exact candidate qualification after any version/source change. See [current release evidence](DEVELOPMENT_PLAN.md). Until independent release-signing approval, `/worker/install*` and `/worker/dist/*` remain HTTP 503. A new immutable tag/digest requires explicit release authorization; do not rewrite `v2.0.0-rc.2`.
+A passing local build is a **source candidate**, not a deployment or publication approval. RC1 has historical actual HTTPS/ChatGPT OAuth evidence and RC2 is a historical reviewed archive; the accepted manual Gateway 4.1.7 rollout is recorded above. Off-host recovery, redistribution notice scope, signing and native installer acceptance remain separate gates. Stable requires an exact candidate qualification after any version/source change. See [current release evidence](DEVELOPMENT_PLAN.md). Until independent release-signing approval, `/worker/install*` and `/worker/dist/*` remain HTTP 503. A new immutable tag/digest requires explicit release authorization; do not rewrite `v2.0.0-rc.2`.

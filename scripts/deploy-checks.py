@@ -153,6 +153,8 @@ def local_worker_idle():
     need(pid > 1 and group.is_dir() and group.resolve() == group and
          (group / "cgroup.procs").is_file(), "invalid deployment Worker cgroup")
     pids = {int(p) for f in group.rglob("cgroup.procs") for p in f.read_text().split()}
+    need(os.getpid() not in pids,
+         "cannot observe Worker idleness from inside its cgroup; use the independent host console")
     need(pids == {pid}, "deployment Worker is busy or observation is incomplete")
 
 
