@@ -49,7 +49,7 @@ pub enum Outcome {
     Ticked(io::Result<()>),
     Reply(Result<Option<Vec<u8>>, Rejection>),
     StreamControl(Result<Vec<crate::protocol::WorkerMessage>, Rejection>),
-    StreamEvent(Result<Option<crate::pty::StreamEvent>, Rejection>),
+    StreamEvent(Result<Option<Box<crate::pty::StreamEvent>>, Rejection>),
     Suppressed,
 }
 
@@ -512,7 +512,8 @@ fn run_owner(
                 supervisor.stream_control(supervisor.generation(), &frame, snapshot),
             ),
             Request::StreamEvent { stream_id } if !closing => Outcome::StreamEvent(
-                supervisor.next_stream_event(supervisor.generation(), &stream_id),
+                supervisor.next_stream_event(supervisor.generation(), &stream_id)
+                    .map(|event| event.map(Box::new)),
             ),
             Request::TakeReply if !closing => {
                 Outcome::Reply(supervisor.take_reply(supervisor.generation()))

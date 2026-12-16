@@ -563,13 +563,13 @@ mod delivery_tests {
         ))
         .expect("runtime");
         runtime
-            .handle(Outcome::StreamEvent(Ok(Some(StreamEvent {
+            .handle(Outcome::StreamEvent(Ok(Some(Box::new(StreamEvent {
                 message: WorkerMessage::StreamOutput {
                     stream_id: "fixture".into(),
                     data: "YQ==".into(),
                 },
                 history_lost: true,
-            }))))
+            })))))
             .expect("delivery");
         assert!(runtime.delivery_bytes() <= MAX_MESSAGE_BYTES);
         let first: serde_json::Value =

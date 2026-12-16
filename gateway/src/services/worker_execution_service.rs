@@ -225,12 +225,19 @@ impl SignedAcceptance {
     pub(crate) fn commit(&self)->&str {&self.release.commit}
 }
 
+/// A local approval file and its independently supplied digest belong together.
+#[derive(Clone, Copy)]
+pub struct PinnedApproval<'a> {
+    pub path: &'a Path,
+    pub sha256: &'a str,
+}
+
 pub(crate) async fn authorize_signed_acceptance(
     connection:&mut SqliteConnection,broker:&WorkerConnectionBroker,scope:&WorkerScope<'_>,
-    trial:&PairReconnect,path:&Path,pin:&str,request:&SignedAcceptance,now:Instant,
+    trial:&PairReconnect,pinned_approval:PinnedApproval<'_>,request:&SignedAcceptance,now:Instant,
 )->Result<(),ExecutionError> {
     let denied=||ExecutionError::Broker(BrokerError::InvalidMessage);
-    let bytes=read_pair_approval(path,pin)?;
+    let bytes=read_pair_approval(pinned_approval.path,pinned_approval.sha256)?;
     let approval:SignedAcceptance=serde_json::from_slice(&bytes).map_err(|_|denied())?;
     if &approval!=request || request.transaction!=trial.transaction
         || request.target_id!=trial.target.worker_id() || request.peer_id!=trial.peer.worker_id()

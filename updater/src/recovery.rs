@@ -139,6 +139,14 @@ pub struct Transaction {
     pinned: Vec<File>,
 }
 
+/// The independently locked peer and its approved image/lifecycle.
+#[cfg(target_os = "linux")]
+pub struct PairedFixturePeer<'a, P: Lifecycle> {
+    pub transaction: &'a Transaction,
+    pub sha256: &'a str,
+    pub lifecycle: &'a mut P,
+}
+
 impl Transaction {
     fn detect_component(root:&Path)->io::Result<ReleaseComponent> {
         fn present(root:&Path, names:&[&str])->io::Result<bool> {
@@ -668,14 +676,13 @@ impl Transaction {
     #[cfg(target_os = "linux")]
     pub fn apply_paired_fixture<P: Lifecycle, T: Lifecycle>(
         &self,
-        peer: &Transaction,
-        peer_sha256: &str,
-        peer_lifecycle: &mut P,
+        peer: PairedFixturePeer<'_, P>,
         transaction_id: &str,
         artifact: &VerifiedArtifact,
         target_lifecycle: &mut T,
         verify_reconnect: impl FnOnce(&ReleasePin, &str, &mut T) -> io::Result<()>,
     ) -> io::Result<()> {
+        let PairedFixturePeer { transaction: peer, sha256: peer_sha256, lifecycle: peer_lifecycle } = peer;
         self.require_locked_root()?;
         peer.require_locked_root()?;
         if self.root_identity == peer.root_identity

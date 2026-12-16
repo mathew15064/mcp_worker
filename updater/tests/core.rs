@@ -925,10 +925,10 @@ mod recovery_tests {
             let peer_pin = sha256(&peer_bytes);
             transaction.prepare(&artifact, staged, &sha256(&previous), &id, "linux/amd64", &mut target).unwrap();
             assert!(Transaction::open(&peer_root).is_err());
-            assert!(transaction.apply_paired_fixture(&peer_tx, &"0".repeat(64), &mut peer, &id, &artifact, &mut target, |_, _, _| panic!("bad peer must not activate")).is_err());
-            assert!(transaction.apply_paired_fixture(&peer_tx, &peer_pin, &mut peer, &"f".repeat(32), &artifact, &mut target, |_, _, _| panic!("wrong approval must not activate")).is_err());
+            assert!(transaction.apply_paired_fixture(mcp_worker_updater::recovery::PairedFixturePeer {transaction:&peer_tx,sha256:&"0".repeat(64),lifecycle:&mut peer}, &id, &artifact, &mut target, |_, _, _| panic!("bad peer must not activate")).is_err());
+            assert!(transaction.apply_paired_fixture(mcp_worker_updater::recovery::PairedFixturePeer {transaction:&peer_tx,sha256:&peer_pin,lifecycle:&mut peer}, &"f".repeat(32), &artifact, &mut target, |_, _, _| panic!("wrong approval must not activate")).is_err());
             target.inner.refuse_idle = true;
-            assert!(transaction.apply_paired_fixture(&peer_tx, &peer_pin, &mut peer, &id, &artifact, &mut target, |_, _, _| panic!("busy target must not activate")).is_err());
+            assert!(transaction.apply_paired_fixture(mcp_worker_updater::recovery::PairedFixturePeer {transaction:&peer_tx,sha256:&peer_pin,lifecycle:&mut peer}, &id, &artifact, &mut target, |_, _, _| panic!("busy target must not activate")).is_err());
             target.inner.refuse_idle = false;
             assert_eq!(transaction.status().unwrap().phase, Phase::Staged);
             assert_eq!(target.inner.child.as_ref().unwrap().id(), target_pid);

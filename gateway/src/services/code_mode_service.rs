@@ -322,7 +322,7 @@ mod parallel_tests {
             async move {
                 let i=args["index"].as_u64().unwrap();
                 active.set(active.get()+1);peak.set(peak.get().max(active.get()));
-                tokio::time::sleep(Duration::from_millis(if i%2==0 {15}else{1})).await;
+                tokio::time::sleep(Duration::from_millis(if i.is_multiple_of(2) {15}else{1})).await;
                 active.set(active.get()-1);
                 Ok(json!(i))
             }

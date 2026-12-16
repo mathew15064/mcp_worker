@@ -45,7 +45,7 @@ pub enum InboundMessage {
         #[serde(default)]
         capabilities: Value,
         #[serde(flatten)]
-        runtime: HeartbeatRuntime,
+        runtime: Box<HeartbeatRuntime>,
     },
     Result {
         job_id: String,

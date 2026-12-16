@@ -76,7 +76,6 @@ struct SignedReceipt {
 impl FixtureSocket {
     /// The local fixture pins its TLS CA and release tuple independently.
     /// A public endpoint cannot activate this transport.
-    #[allow(deprecated)] // Same ring provider as the existing downloader.
     pub fn connect(
         origin: &UpdateOrigin, roots: RootCertStore,
         approved: &ApprovedFixture, key: &Ed25519KeyPair,
@@ -102,6 +101,8 @@ impl FixtureSocket {
         let tcp = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
         tcp.set_read_timeout(Some(Duration::from_secs(5)))?;
         tcp.set_write_timeout(Some(Duration::from_secs(5)))?;
+        // Preserve the independently pinned fixture's existing ring TLS provider.
+        #[allow(deprecated)]
         let tls = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_safe_default_protocol_versions().map_err(io::Error::other)?
             .with_root_certificates(roots).with_no_client_auth();
@@ -191,7 +192,7 @@ impl FixtureSocket {
         }
         target.validate_pair_binding(peer, &journal_id, &self.target_id, &self.peer_id, &self.previous_sha256)?;
         target.apply_paired_fixture(
-            peer, peer_sha256, peer_lifecycle, &journal_id, artifact,
+            crate::recovery::PairedFixturePeer {transaction:peer,sha256:peer_sha256,lifecycle:peer_lifecycle}, &journal_id, artifact,
             target_lifecycle, |_, _, lifecycle| {
                 self.report_reconnect(artifact, target, lifecycle)
             },
@@ -214,7 +215,7 @@ impl FixtureSocket {
         let id=self.journal_transaction_id();
         target.validate_pair_binding(peer,&id,&self.target_id,&self.peer_id,&self.previous_sha256)?;
         let mut acceptance=None;
-        target.apply_paired_fixture(peer,peer_sha256,peer_lifecycle,&id,artifact,lifecycle,
+        target.apply_paired_fixture(crate::recovery::PairedFixturePeer {transaction:peer,sha256:peer_sha256,lifecycle:peer_lifecycle},&id,artifact,lifecycle,
             |_,_,life| {
                 target.validate_local_acceptance(&id,artifact,life)?;
                 self.exchange_reconnect()?;

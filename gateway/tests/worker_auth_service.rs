@@ -668,6 +668,7 @@ async fn actual_pair_reconnect_observation_is_scoped_and_generation_bound() {
     openssl(&["x509","-in","tls-cert.pem","-outform","DER","-out","tls-cert.der"]);
     openssl(&["x509","-in","ca-cert.pem","-outform","DER","-out","ca-cert.der"]);
     openssl(&["pkcs8","-topk8","-nocrypt","-in","tls-key.pem","-outform","DER","-out","tls-key.der"]);
+    #[allow(deprecated)] // Preserve the fixture's existing ring TLS provider.
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let tls = rustls::ServerConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions().unwrap()
         .with_no_client_auth().with_single_cert(
@@ -705,7 +706,7 @@ async fn actual_pair_reconnect_observation_is_scoped_and_generation_bound() {
             let active=context.enqueue_authorized_job(&main.id,&owner,fixture_job()).await.unwrap();
             let job=receive_json(&mut a2).await;
             let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            assert!(context.serve_mcp_pair_trial(listener,tls.clone(),WorkerScope::Owner("owner-a"),&path,&approval_pin,
+            assert!(context.serve_mcp_pair_trial(listener,tls.clone(),WorkerScope::Owner("owner-a"),app::services::worker_execution_service::PinnedApproval {path:&path,sha256:&approval_pin},
                 "fixture-client",Some((signed_path.clone(),signed_pin.clone()))).await.is_err());
             a2.send(Message::Text(json!({"type":"result","job_id":job["job_id"],"ok":true,"result":{}}).to_string().into())).await.unwrap();
             assert!(active.outcome.await.is_ok());
@@ -714,7 +715,7 @@ async fn actual_pair_reconnect_observation_is_scoped_and_generation_bound() {
             a2.send(Message::Text(json!({"type":"stream_state","stream_id":stream.handle.id(),"state":"CONNECTED"}).to_string().into())).await.unwrap();
             assert!(matches!(stream_event(&mut stream).await,StreamEvent::Connected));
             let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            assert!(context.serve_mcp_pair_trial(listener,tls.clone(),WorkerScope::Owner("owner-a"),&path,&approval_pin,
+            assert!(context.serve_mcp_pair_trial(listener,tls.clone(),WorkerScope::Owner("owner-a"),app::services::worker_execution_service::PinnedApproval {path:&path,sha256:&approval_pin},
                 "fixture-client",Some((signed_path.clone(),signed_pin.clone()))).await.is_err());
             context.send_stream_command(&stream.handle,&owner,StreamCommand::Close).await.unwrap();
             assert_eq!(receive_json(&mut a2).await["type"],"stream_close");
@@ -726,7 +727,7 @@ async fn actual_pair_reconnect_observation_is_scoped_and_generation_bound() {
         let pair_context = context.clone();
         let tls = tls.clone();
         let server = tokio::spawn(async move {
-            pair_context.serve_mcp_pair_trial(listener,tls,WorkerScope::Owner("owner-a"),&path,&approval_pin,
+            pair_context.serve_mcp_pair_trial(listener,tls,WorkerScope::Owner("owner-a"),app::services::worker_execution_service::PinnedApproval {path:&path,sha256:&approval_pin},
                 "fixture-client",Some((signed_path,signed_pin))).await
         });
         let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
@@ -850,6 +851,7 @@ async fn actual_native_owner_pair_trial() {
     sqlx::query("INSERT INTO workers (id,name,public_key,capabilities_json,owner_user_id,created_at,updated_at) VALUES (?,'Peer',?,'[\"artifact.collect\"]','owner-a','2026-12-04','2026-12-04')")
         .bind(&peer).bind(fs::read_to_string(root.join("peer/worker.pub")).unwrap()).execute(&mut db).await.unwrap();
     let context=WorkerEndpoint::new(DatabaseRuntime::for_tests(db)).await.unwrap();
+    #[allow(deprecated)] // Preserve the fixture's existing ring TLS provider.
     let tls=rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(
             vec![CertificateDer::from(fs::read(root.join("tls-cert.der")).unwrap())],

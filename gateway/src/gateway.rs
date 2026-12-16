@@ -347,7 +347,7 @@ async fn run_gateway(database:DatabaseRuntime,mut config:DevConfig,listener:TcpL
                 crate::repositories::worker_repository::WorkerScope::Admin,
                 crate::repositories::worker_repository::WorkerScope::Owner);
             println!("DEV_PAIR_LISTENING https://127.0.0.1:{}",pair.port);
-            match worker.serve_pair_trial_with_admission(listener,tls,scope,&approval,&pair.approval_sha256,admission,signed_approval).await {
+            match worker.serve_pair_trial_with_admission(listener,tls,scope,crate::services::worker_execution_service::PinnedApproval {path:&approval,sha256:&pair.approval_sha256},admission,signed_approval).await {
                 Ok(())=>println!("DEV_PAIR_RECONNECT_OBSERVED"),
                 Err(_)=>eprintln!("DEV_PAIR_REFUSED_OR_EXPIRED"),
             }

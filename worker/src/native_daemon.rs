@@ -480,10 +480,12 @@ fn run_daemon(
             request,
             workloads,
             &mut cause,
-            role,
-            runtime_image.as_ref(),
-            &mut pair_pin,
-            signed_transaction.as_deref(),
+            ConnectionIdentity {
+                role,
+                runtime_image: runtime_image.as_ref(),
+                pair_pin: &mut pair_pin,
+                signed_transaction: signed_transaction.as_deref(),
+            },
         ));
         if let Err(error) = &outcome
             && matches!(error.kind(), io::ErrorKind::ConnectionAborted)
@@ -543,6 +545,13 @@ fn run_daemon(
     }
 }
 
+struct ConnectionIdentity<'a> {
+    role: Role,
+    runtime_image: Option<&'a RuntimeImage>,
+    pair_pin: &'a mut Option<String>,
+    signed_transaction: Option<&'a str>,
+}
+
 async fn run_connection(
     lifecycle: &mut NativeLifecycle,
     shutdown: &NativeShutdown,
@@ -550,11 +559,9 @@ async fn run_connection(
     mut request: tokio_tungstenite::tungstenite::http::Request<()>,
     workloads: Workloads,
     cause: &mut Disconnect,
-    role: Role,
-    runtime_image: Option<&RuntimeImage>,
-    pair_pin: &mut Option<String>,
-    signed_transaction:Option<&str>,
+    identity: ConnectionIdentity<'_>,
 ) -> io::Result<()> {
+    let ConnectionIdentity { role, runtime_image, pair_pin, signed_transaction } = identity;
     let start = Instant::now();
     let timestamp_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)

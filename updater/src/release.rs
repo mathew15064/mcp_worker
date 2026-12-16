@@ -165,20 +165,23 @@ impl TrustedRelease {
         filename: &'static str,
     ) -> io::Result<VerifiedArtifact> {
         if !self.component.is_worker() {return Err(invalid("Worker trust domain required"));}
-        self.verify_inventory(target,manifest,signed_manifest,metadata,filename,&RELEASE_FILES,false)
+        self.verify_inventory(target,manifest,signed_manifest,metadata,filename)
     }
 
     /// Independent DEV Updater inventory. Public Worker verification cannot
     /// accept this inventory, even under the same RSA key.
     pub fn verify_updater(&self,target:&ReleasePin,manifest:&[u8],signed_manifest:&[u8],metadata:&[u8])->io::Result<VerifiedArtifact> {
         if self.component!=ReleaseComponent::Updater {return Err(invalid("Updater trust domain required"));}
-        self.verify_inventory(target,manifest,signed_manifest,metadata,UPDATER_ARTIFACT,&UPDATER_FILES,true)
+        self.verify_inventory(target,manifest,signed_manifest,metadata,UPDATER_ARTIFACT)
     }
 
     fn verify_inventory(
         &self,target:&ReleasePin,manifest:&[u8],signed_manifest:&[u8],metadata:&[u8],
-        filename:&'static str, inventory:&[&str], updater:bool,
+        filename:&'static str,
     )->io::Result<VerifiedArtifact> {
+        // Inventory and metadata format must follow the established trust domain.
+        let updater = self.component == ReleaseComponent::Updater;
+        let inventory: &[&str] = if updater { &UPDATER_FILES } else { &RELEASE_FILES };
         target.validate()?;
         if compare_versions(&target.version, &self.installed.version)? != Ordering::Greater {
             return Err(invalid("release must be strictly newer"));

@@ -9,7 +9,7 @@ use tokio::sync::{Mutex, watch, mpsc, oneshot, Semaphore, OwnedSemaphorePermit};
 
 use crate::database::runtime::DatabaseRuntime;
 use crate::repositories::worker_repository::{self, WorkerScope};
-use crate::services::worker_execution_service::{self, ExecutionError};
+use crate::services::worker_execution_service::{self, ExecutionError, PinnedApproval};
 use crate::services::worker_action_service::{RemoteUninstallAuthorization,AuthorizedMutationError,WorkerActionError};
 use crate::services::mcp_tool_service::{self as mcp_tools,McpToolAuth,ToolFailure,McpJobRequest,FileMutationRequest,McpJobKind,ResolvedTarget};
 use crate::auth::oauth_resource_service::AuthenticatedPrincipal;
@@ -102,7 +102,7 @@ async fn run_pair_socket(
         let principal=mcp_tools::verify_terminal(&mut db,auth).await.map_err(|_|denied())?;
         let actual=mcp_tools::fleet_scope(&principal).map_err(|_|denied())?;
         worker_execution_service::authorize_signed_acceptance(
-            &mut db,&state.broker,&actual,&trial,path,pin,&request.evidence,Instant::now()).await?;
+            &mut db,&state.broker,&actual,&trial,PinnedApproval {path,sha256:pin},&request.evidence,Instant::now()).await?;
         let mut fence=state.signed_fence.clone().filter(|f|f.approval.transaction==transaction
             && f.principal.as_ref()==Some(&principal) && f.acceptance_sha256==*pin && f.accepted_commit.is_none()).ok_or_else(denied)?;
         fence.accepted_commit=Some(request.evidence.commit().to_owned());
@@ -457,12 +457,11 @@ impl WorkerEndpoint {
         {
             let mut connection = database.connection()?.lock().await;
             worker_repository::reset_stale_presence(&mut connection,&wall_time()).await.ok()?;
-            if matches!(database.label(),"dev-owned"|"test-sqlite") {
-                if let Some(mut fence)=SignedFence::active(&mut connection).await.ok()? {
-                    fence.mark_unknown(&mut connection).await.ok()?;
-                    state.broker.fence_maintenance(&fence.approval.target,fence.approval.transaction).ok()?;
-                    state.signed_fence=Some(fence);
-                }
+            if matches!(database.label(),"dev-owned"|"test-sqlite")
+                && let Some(mut fence)=SignedFence::active(&mut connection).await.ok()? {
+                fence.mark_unknown(&mut connection).await.ok()?;
+                state.broker.fence_maintenance(&fence.approval.target,fence.approval.transaction).ok()?;
+                state.signed_fence=Some(fence);
             }
         }
 
@@ -745,7 +744,7 @@ impl WorkerEndpoint {
         approval_path: &std::path::Path,
         approval_sha256: &str,
     ) -> Result<(), ExecutionError> {
-        self.serve_pair_trial_with_admission(listener,tls,scope,approval_path,approval_sha256,None,None).await
+        self.serve_pair_trial_with_admission(listener,tls,scope,PinnedApproval {path:approval_path,sha256:approval_sha256},None,None).await
     }
 
     /// Explicit local owner runtime entrypoint for a preprovisioned MCP trial.
@@ -753,12 +752,12 @@ impl WorkerEndpoint {
     pub async fn serve_mcp_pair_trial(
         self:&Arc<Self>,listener:tokio::net::TcpListener,
         tls:tokio_rustls::rustls::ServerConfig,scope:WorkerScope<'_>,
-        approval_path:&std::path::Path,approval_sha256:&str,client_id:&str,
+        approval:PinnedApproval<'_>,client_id:&str,
         signed_approval:Option<(std::path::PathBuf,String)>,
     )->Result<(),ExecutionError> {
         let owner=match &scope {WorkerScope::Admin=>None,WorkerScope::Owner(owner)=>Some((*owner).to_owned())};
-        let admission=self.provision_mcp_pair(owner,client_id.to_owned(),approval_path.to_owned(),approval_sha256.to_owned(),signed_approval.as_ref().map(|(_,pin)|pin.clone())).await?;
-        self.serve_pair_trial_with_admission(listener,tls,scope,approval_path,approval_sha256,Some(admission),signed_approval).await
+        let admission=self.provision_mcp_pair(owner,client_id.to_owned(),approval.path.to_owned(),approval.sha256.to_owned(),signed_approval.as_ref().map(|(_,pin)|pin.clone())).await?;
+        self.serve_pair_trial_with_admission(listener,tls,scope,approval,Some(admission),signed_approval).await
     }
 
     pub(crate) async fn serve_pair_trial_with_admission(
@@ -766,11 +765,11 @@ impl WorkerEndpoint {
         listener: tokio::net::TcpListener,
         tls: tokio_rustls::rustls::ServerConfig,
         scope: WorkerScope<'_>,
-        approval_path: &std::path::Path,
-        approval_sha256: &str,
+        approval: PinnedApproval<'_>,
         admission:Option<oneshot::Receiver<PairAdmission>>,
         signed_approval:Option<(std::path::PathBuf,String)>,
     ) -> Result<(), ExecutionError> {
+        let PinnedApproval {path:approval_path,sha256:approval_sha256}=approval;
         let denied = || ExecutionError::Broker(BrokerError::InvalidMessage);
         if !matches!(self.database.label(), "test-sqlite" | "dev-owned")
             || listener.local_addr().map_err(|_| denied())?.ip()

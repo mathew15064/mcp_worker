@@ -80,19 +80,28 @@ pub(crate) async fn code_mode_subcall(
     connection:&mut SqliteConnection,principal:&AuthenticatedPrincipal,tool:&str,
     invocation:&str,phase:&str,error:Option<&str>,
 )->Result<(),laravel::db::sqlx::Error> {
-    operation_audit(connection,principal,tool,invocation,phase,error,None,false).await
+    operation_audit(connection,principal,OperationAudit {tool,invocation,phase,error,outcome:None,atomic:false}).await
 }
 
 pub(crate) async fn durable_cross_update_audit(connection:&mut SqliteConnection,principal:&AuthenticatedPrincipal,invocation:&str,phase:&str,outcome:Option<&crate::services::worker_protocol::PairMaintenance>)->Result<(),laravel::db::sqlx::Error> {
     // Caller holds the same SQLite transaction as the maintenance checkpoint.
     let error=(phase=="outcome_unknown").then_some("CROSS_UPDATE_OUTCOME_UNKNOWN");
-    operation_audit(connection,principal,"cross_update",invocation,phase,error,outcome,true).await
+    operation_audit(connection,principal,OperationAudit {tool:"cross_update",invocation,phase,error,outcome,atomic:true}).await
+}
+
+struct OperationAudit<'a> {
+    tool: &'a str,
+    invocation: &'a str,
+    phase: &'a str,
+    error: Option<&'a str>,
+    outcome: Option<&'a crate::services::worker_protocol::PairMaintenance>,
+    atomic: bool,
 }
 
 async fn operation_audit(
-    connection:&mut SqliteConnection,principal:&AuthenticatedPrincipal,tool:&str,
-    invocation:&str,phase:&str,error:Option<&str>,outcome:Option<&crate::services::worker_protocol::PairMaintenance>,atomic:bool,
+    connection:&mut SqliteConnection,principal:&AuthenticatedPrincipal,operation:OperationAudit<'_>,
 )->Result<(),laravel::db::sqlx::Error> {
+    let OperationAudit {tool,invocation,phase,error,outcome,atomic}=operation;
     let id=format!("aud_{}",uuid::Uuid::new_v4());
     let request_id=format!("req_{}",uuid::Uuid::new_v4());
     let created_at=DateTime::<Utc>::from(SystemTime::now()).to_rfc3339_opts(SecondsFormat::Millis,true);
