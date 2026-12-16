@@ -12,28 +12,28 @@
   "profile": "release/optimized/stripped",
   "source": {
     "worker": {
-      "version": "3.0.9",
-      "source_commit": "9d86df54d52c2fd23d4cb90ee054b4910fc89318",
-      "cargo_toml_sha256": "231b547a94aecdfe305bac502e488a727c3365e077b03e26c68562eddbbe4b92",
-      "cargo_lock_sha256": "f6200122ec0ecc7a8908c13ea8b63db396ef025057c5084bb5f57bc649f9965d"
+      "version": "3.0.10",
+      "source_commit": "d9b6e8da85c9408d40e5eba812bc143f5a6f3800",
+      "cargo_toml_sha256": "cee84254a05151d1693e5222b7dffda1e28a266e1374dfe1d1cc4c905c2c8908",
+      "cargo_lock_sha256": "7a1ac15a74ab183d5f3c7e4fd1f81cb520cff1a5c2f4a26ea24543bcc55a7d07"
     },
     "updater": {
-      "version": "0.1.8",
-      "source_commit": "9d86df54d52c2fd23d4cb90ee054b4910fc89318",
-      "cargo_toml_sha256": "fbd4c9ffd3a735e62c8794e58a86f91cfa89988eea72599f3a80e715c8709de7",
-      "cargo_lock_sha256": "6c362152475731b466c05c7a9e1c6e4569392e6ebf85c4e9f2c7e9cf32eb10df"
+      "version": "0.1.9",
+      "source_commit": "d9b6e8da85c9408d40e5eba812bc143f5a6f3800",
+      "cargo_toml_sha256": "3c2be7e706818c56ac9784fb24a032e48a3f6c15e1c16312f3163b069661c3bc",
+      "cargo_lock_sha256": "c99ca422a098f7ab05ba190f02f6fc6a08f422effa83fc0becfcd1f520e8c340"
     }
   },
   "toolchain": "Pinned MUSL builder; retained component provenance in source",
   "builder_image": "rust@sha256:1516edc7c08f794dd10cb88f2d23e07d1b95867cd381c1c2178030918166d391",
   "assets": {
-    "owner-managed-3.0.9-worker_mcp-linux-amd64": {
-      "sha256": "f3298aaa5e72ae23d7a481bd0a31089ac856b87b80dabcceb49df817db04afe1",
-      "bytes": 3818272
+    "owner-managed-3.0.10-worker_mcp-linux-amd64": {
+      "sha256": "0f04bb7e09f6cb11362c7c61d4c5e20b54d008b62e35d72ce22394c81fcc0054",
+      "bytes": 3842848
     },
-    "owner-managed-0.1.8-mcp-worker-updater-linux-amd64": {
-      "sha256": "1c94430330ad70d27aa30ab954fe58df35285d2d8a9b45dd33bbb14da8a3151c",
-      "bytes": 4425688
+    "owner-managed-0.1.9-mcp-worker-updater-linux-amd64": {
+      "sha256": "016a3c81d84e9bacdc76fb04b847262243b0add993c0129bcf79baba1de355fe",
+      "bytes": 4495320
     }
   },
   "redistribution_notices_sha256": "b4aecf8f4e796eb823cdf2615aa8af250be2c4bf832c0d4d47204610fc470867",
