@@ -12,10 +12,10 @@
   "profile": "release/optimized/stripped",
   "source": {
     "worker": {
-      "version": "3.0.10",
-      "source_commit": "d9b6e8da85c9408d40e5eba812bc143f5a6f3800",
-      "cargo_toml_sha256": "cee84254a05151d1693e5222b7dffda1e28a266e1374dfe1d1cc4c905c2c8908",
-      "cargo_lock_sha256": "7a1ac15a74ab183d5f3c7e4fd1f81cb520cff1a5c2f4a26ea24543bcc55a7d07"
+      "version": "3.0.11",
+      "source_commit": "0a91686e673a40de81166204e97dc238a8d40013",
+      "cargo_toml_sha256": "fac9b91edd27c454f7627dc8105ac84c819dcdc04a2974cb60cdc66e3e8a2e1f",
+      "cargo_lock_sha256": "d77cd63fe1b6156eaa06f0b24bc54e5d021e9b9e4ec742287fc6fa628a30ab64"
     },
     "updater": {
       "version": "0.1.9",
@@ -27,8 +27,8 @@
   "toolchain": "Pinned MUSL builder; retained component provenance in source",
   "builder_image": "rust@sha256:1516edc7c08f794dd10cb88f2d23e07d1b95867cd381c1c2178030918166d391",
   "assets": {
-    "owner-managed-3.0.10-worker_mcp-linux-amd64": {
-      "sha256": "0f04bb7e09f6cb11362c7c61d4c5e20b54d008b62e35d72ce22394c81fcc0054",
+    "owner-managed-3.0.11-worker_mcp-linux-amd64": {
+      "sha256": "921ef6de3ecd1e7e6e182ad4818f5018b23fcb72779eefa09b6c63d52bff3f1e",
       "bytes": 3842848
     },
     "owner-managed-0.1.9-mcp-worker-updater-linux-amd64": {
