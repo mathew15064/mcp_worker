@@ -88,6 +88,17 @@ fn heartbeat_metadata_preserves_legacy_and_modern_node_contract() {
 }
 
 #[test]
+fn rust_runtime_reports_local_uninstall_only_and_legacy_stays_compatible() {
+
+    let rust = report(r#"{"type":"heartbeat","runtime":"rust","version":"3.0.11","platform":"linux/amd64"}"#).expect("Rust report");
+    assert_eq!(rust.self_uninstall_supported,Some(false));
+    let go = report(r#"{"type":"heartbeat","runtime":"go","version":"2.4.5","platform":"linux/amd64"}"#).expect("Go report");
+    assert_eq!(go.self_uninstall_supported,None);
+    let malformed = report(r#"{"type":"heartbeat","runtime":{},"version":"3.0.11"}"#).expect("partial report");
+    assert_eq!(malformed.self_uninstall_supported,None);
+}
+
+#[test]
 fn runtime_fields_are_independently_bounded_and_not_attestation() {
 
     assert!(report(r#"{"type":"heartbeat","version":"<script>","commit":"bad","platform":"evil","uptime_seconds":-1,"update_check_protocol":1}"#).is_none());

@@ -160,8 +160,9 @@ fn authorization_payload_and_frame_limits() {
             0,
             &job("unsupported", "worker.self_uninstall", json!({}), 1000)
         ),
-        Err(Rejection::UnsupportedOperation)
+        Err(Rejection::LocalUninstallRequired)
     );
+    assert_eq!(Rejection::LocalUninstallRequired.code(), "WORKER_LOCAL_UNINSTALL_REQUIRED");
     let mut supervisor = fixture.supervisor(&[Operation::WorkspaceExec], true, true);
     for payload in [
         json!({"command":"printf no","allow_shell":true}),

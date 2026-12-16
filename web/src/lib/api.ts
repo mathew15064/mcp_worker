@@ -59,8 +59,19 @@ export async function postAction(
     headers: { 'content-type': 'application/x-www-form-urlencoded', Accept: 'text/html' },
     body: params,
   });
-  if (!response.ok)
-    throw new ApiError('Action failed (HTTP ' + response.status + ').', response.status);
+  if (!response.ok) {
+    // Lifecycle controllers return safe JSON error messages, even for form actions.
+    const fallback = 'Action failed (HTTP ' + response.status + ').';
+    let message = fallback;
+    if (response.headers.get('content-type')?.includes('application/json')) {
+      const payload: unknown = await response.json().catch(() => null);
+      if (payload && typeof payload === 'object' && 'error' in payload &&
+          typeof payload.error === 'string' && payload.error.trim() && payload.error.length <= 512) {
+        message = payload.error;
+      }
+    }
+    throw new ApiError(message, response.status);
+  }
   const location = new URL(response.url);
   if (location.origin !== window.location.origin)
     throw new Error('Unexpected cross-origin action redirect.');

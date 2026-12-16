@@ -39,6 +39,7 @@ export interface WorkerRuntimeReport {
   platform: string | null;
   uptime_seconds: number | null;
   update_check_supported: boolean;
+  self_uninstall_supported?: boolean;
   reported_at: string;
 }
 export interface Worker {

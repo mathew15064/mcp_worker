@@ -320,6 +320,9 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                         </TableCell>
                         <TableCell data-label="Status">
                           <StatusBadge status={worker.connected ? 'online' : 'offline'} />
+                          {worker.runtime_report?.self_uninstall_supported === false && (
+                            <p className="mt-1 text-xs text-muted-foreground">Local owner uninstall required</p>
+                          )}
                           {!worker.enabled && (
                             <Badge variant="outline" className="ms-1">
                               Disabled
@@ -406,8 +409,9 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                               },
                               {
                                 kind: 'confirm',
-                                label: 'Remove',
+                                label: worker.runtime_report?.self_uninstall_supported === false ? 'Remove (local uninstall required)' : 'Remove',
                                 icon: Trash2,
+                                disabled: !worker.connected || worker.runtime_report?.self_uninstall_supported === false,
                                 action: base + '/workers/' + encodeURIComponent(worker.id) + '/remove',
                                 title: 'Uninstall and remove Worker?',
                                 description: 'The Worker must be online to safely uninstall itself.',

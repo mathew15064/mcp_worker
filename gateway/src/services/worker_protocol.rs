@@ -79,6 +79,8 @@ pub enum InboundMessage {
 #[derive(Deserialize)]
 pub struct HeartbeatRuntime {
     #[serde(default)]
+    runtime: Value,
+    #[serde(default)]
     version: Value,
     #[serde(default)]
     commit: Value,
@@ -128,6 +130,8 @@ pub struct RuntimeReport {
     pub platform: Option<String>,
     pub uptime_seconds: Option<u64>,
     pub update_check_supported: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_uninstall_supported: Option<bool>,
     pub reported_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub process_id: Option<u32>,
@@ -197,6 +201,14 @@ pub fn runtime_report(runtime: &HeartbeatRuntime, now: DateTime<Utc>) -> Option<
     let update_check_supported = version.is_some() && commit.is_some()
         && runtime.update_check_protocol.as_f64() == Some(1.0);
 
+    // Existing Rust releases identify themselves as rust but cannot uninstall remotely.
+    // An absent legacy report preserves the Go fallback; a report cannot grant authority.
+    let self_uninstall_supported = if runtime.runtime.as_str() == Some("rust") {
+        Some(false)
+    } else {
+        None
+    };
+
     let process_id = runtime.process_id.as_u64().and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid != 0);
     let executable_sha256 = runtime.executable_sha256.as_str().filter(|hash| {
         hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -209,7 +221,7 @@ pub fn runtime_report(runtime: &HeartbeatRuntime, now: DateTime<Utc>) -> Option<
     let pair_maintenance=serde_json::from_value::<PairMaintenance>(runtime.pair_maintenance.clone()).ok().filter(PairMaintenance::valid);
     let report = RuntimeReport {
         pair_maintenance,
-        version, commit, platform, uptime_seconds, update_check_supported,
+        version, commit, platform, uptime_seconds, update_check_supported, self_uninstall_supported,
         process_id, executable_sha256, connection_id: None,
         reported_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
     };

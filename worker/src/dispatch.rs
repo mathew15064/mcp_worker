@@ -63,6 +63,7 @@ pub enum Rejection {
     DuplicateJob,
     InvalidEnvelope,
     UnsupportedOperation,
+    LocalUninstallRequired,
     CapabilityDenied,
     ShellDisabled,
     RunAsUnsupported,
@@ -83,6 +84,7 @@ impl Rejection {
             Self::DuplicateJob => "WORKER_DUPLICATE_JOB",
             Self::InvalidEnvelope => "WORKER_PROTOCOL_INVALID",
             Self::UnsupportedOperation => "WORKER_OPERATION_UNSUPPORTED",
+            Self::LocalUninstallRequired => "WORKER_LOCAL_UNINSTALL_REQUIRED",
             Self::CapabilityDenied => "WORKER_CAPABILITY_DENIED",
             Self::ShellDisabled => "WORKER_SHELL_DISABLED",
             Self::RunAsUnsupported => "WORKER_RUN_AS_UNSUPPORTED",
@@ -159,6 +161,10 @@ impl Policy {
             || job_id.chars().any(char::is_control)
         {
             return Err(Rejection::InvalidEnvelope);
+        }
+        // Uninstall is an OS-owner lifecycle action, not a remotely granted job.
+        if operation == "worker.self_uninstall" {
+            return Err(Rejection::LocalUninstallRequired);
         }
         let operation = Operation::parse(&operation).ok_or(Rejection::UnsupportedOperation)?;
         self.authorize(operation)?;

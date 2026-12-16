@@ -1422,7 +1422,10 @@ impl WorkerEndpoint {
         authorization.current_session(&mut sessions)?;
         let prepared = state.broker.prepare_self_uninstall(&handle,&worker,owner_status.as_deref(),
             &authorization.admission.worker_scope(),Instant::now())
-            .map_err(|_| AuthorizedMutationError::Action(WorkerActionError::RemoteUninstallRejected))?;
+            .map_err(|error| AuthorizedMutationError::Action(match error {
+                BrokerError::LocalUninstallRequired => WorkerActionError::LocalUninstallRequired,
+                _ => WorkerActionError::RemoteUninstallRejected,
+            }))?;
         let budget = match self.control_budget.clone().try_acquire_many_owned(prepared.frame.len() as u32) {
             Ok(budget) => budget,
             Err(_) => {

@@ -100,6 +100,12 @@ async fn disposable_database() -> SqliteConnection {
 
     let mut connection = SqliteConnection::connect("sqlite::memory:").await.expect("fixture database");
     migrations::migrate_schema(&mut connection).await.expect("migrate fixture");
+    seed_database(&mut connection).await;
+    connection
+}
+
+async fn seed_database(connection: &mut SqliteConnection) {
+
     for owner in [OWNER_A, OWNER_B] {
         sqlx::query(
             "INSERT INTO users (id,username,password_hash,role,status,session_version,created_at,updated_at)
@@ -107,16 +113,15 @@ async fn disposable_database() -> SqliteConnection {
         )
         .bind(owner)
         .bind(owner)
-        .execute(&mut connection)
+        .execute(&mut *connection)
         .await
         .expect("seed fixture owner");
     }
     let key = fixture_key_pem();
-    seed_worker(&mut connection, WORKER_ID, "Active Worker", Some(OWNER_A), true, "offline", &key).await;
-    seed_worker(&mut connection, OTHER_WORKER_ID, "Other Worker", Some(OWNER_B), true, "offline", &key).await;
-    seed_worker(&mut connection, ADMIN_WORKER_ID, "Admin Worker", None, true, "offline", &key).await;
+    seed_worker(connection, WORKER_ID, "Active Worker", Some(OWNER_A), true, "offline", &key).await;
+    seed_worker(connection, OTHER_WORKER_ID, "Other Worker", Some(OWNER_B), true, "offline", &key).await;
+    seed_worker(connection, ADMIN_WORKER_ID, "Admin Worker", None, true, "offline", &key).await;
 
-    connection
 }
 
 struct Fixture {
@@ -129,7 +134,12 @@ struct Fixture {
 async fn start_fixture() -> Fixture {
 
     let connection = disposable_database().await;
-    let worker = WorkerEndpoint::new(DatabaseRuntime::for_tests(connection))
+    start_fixture_with_database(DatabaseRuntime::for_tests(connection)).await
+}
+
+async fn start_fixture_with_database(database: DatabaseRuntime) -> Fixture {
+
+    let worker = WorkerEndpoint::new(database)
         .await
         .expect("disposable worker endpoint");
     let signer = SessionSigner::new(SIGNING_KEY).expect("fixture signer");
@@ -722,6 +732,71 @@ async fn remove_without_remote_ack_is_conflict_and_keeps_the_record() {
     let flash = session_flash(&fixture.shared, &cookie).await;
     assert!(!flash.contains_key("flashSuccess"));
 
+    fixture.server.abort();
+    let _ = fixture.server.await;
+}
+
+#[tokio::test]
+async fn remove_rust_preflight_and_legacy_rejection_preserve_record() {
+
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir_in("/tmp").expect("disposable dev directory");
+    std::fs::set_permissions(directory.path(),std::fs::Permissions::from_mode(0o700)).expect("private directory");
+    std::fs::File::create(directory.path().join("mcp_worker.sqlite")).expect("disposable database");
+    let database = DatabaseRuntime::open_owned_dev(directory.path(),"2026-12-16T00:00:00Z").await.expect("owned dev database");
+    {
+        let mut connection = database.connection().expect("database").lock().await;
+        seed_database(&mut connection).await;
+    }
+    let fixture = start_fixture_with_database(database).await;
+    let (cookie,csrf) = user_cookie(&fixture.shared,OWNER_A).await;
+    let router = account_router(&fixture).await;
+    let path = format!("/account/workers/{WORKER_ID}/remove");
+    let mut socket = connect_socket(&fixture.endpoint,WORKER_ID,"synthetic-remove-runtime").await;
+    socket.send(Message::Text(json!({"type":"heartbeat","runtime":"rust","version":"3.0.11","platform":"linux/amd64"}).to_string().into())).await.expect("Rust heartbeat");
+    let ack = tokio::time::timeout(Duration::from_secs(3),socket.next()).await.expect("heartbeat deadline").expect("heartbeat ack").expect("frame");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&ack.into_text().expect("text")).expect("JSON")["type"],"heartbeat_ack");
+
+    let response = post_form(&router,&path,Some(&cookie),action_form(None,Some(&csrf))).await;
+    assert_eq!(response.status(),StatusCode::CONFLICT);
+    let body = axum::body::to_bytes(response.into_body(),4096).await.expect("error response");
+    assert!(String::from_utf8_lossy(&body).contains("machine owner must uninstall it locally"));
+    assert!(worker_row(&fixture.shared,WORKER_ID).await.is_some());
+    assert!(tokio::time::timeout(Duration::from_millis(100),socket.next()).await.is_err(),"Rust must not receive an uninstall job");
+
+    // Older Go agents report no uninstall capability. Preserve their existing
+    // authenticated remote control, and surface only allowlisted denial codes.
+    socket.send(Message::Text(json!({"type":"heartbeat","runtime":"go","version":"2.4.5","platform":"linux/amd64"}).to_string().into())).await.expect("legacy heartbeat");
+    let ack = tokio::time::timeout(Duration::from_secs(3),socket.next()).await.expect("heartbeat deadline").expect("ack").expect("frame");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&ack.into_text().expect("text")).expect("JSON")["type"],"heartbeat_ack");
+    let (response,()) = tokio::join!(
+        post_form(&router,&path,Some(&cookie),action_form(None,Some(&csrf))),
+        async {
+            let frame = tokio::time::timeout(Duration::from_secs(3),socket.next()).await.expect("job deadline").expect("job").expect("frame");
+            let job:serde_json::Value = serde_json::from_str(&frame.into_text().expect("text")).expect("JSON");
+            assert_eq!(job["operation"],"worker.self_uninstall");
+            socket.send(Message::Text(json!({"type":"result","job_id":job["job_id"],"ok":false,"error":{"code":"WORKER_SERVICE_MANAGED","message":"untrusted text"}}).to_string().into())).await.expect("rejection");
+        }
+    );
+    assert_eq!(response.status(),StatusCode::CONFLICT);
+    let body = axum::body::to_bytes(response.into_body(),4096).await.expect("error response");
+    assert!(String::from_utf8_lossy(&body).contains("machine owner must uninstall it locally"));
+    assert!(!String::from_utf8_lossy(&body).contains("untrusted text"));
+    assert!(worker_row(&fixture.shared,WORKER_ID).await.is_some());
+
+    // Only a valid acknowledgement on the same authenticated connection
+    // can delete the synthetic row.
+    let (response,()) = tokio::join!(
+        post_form(&router,&path,Some(&cookie),action_form(None,Some(&csrf))),
+        async {
+            let frame = tokio::time::timeout(Duration::from_secs(3),socket.next()).await.expect("job deadline").expect("job").expect("frame");
+            let job:serde_json::Value = serde_json::from_str(&frame.into_text().expect("text")).expect("JSON");
+            assert_eq!(job["operation"],"worker.self_uninstall");
+            socket.send(Message::Text(json!({"type":"result","job_id":job["job_id"],"ok":true,"result":{"code":"UNINSTALLED"}}).to_string().into())).await.expect("ack");
+        }
+    );
+    assert!(response.status().is_redirection());
+    assert!(worker_row(&fixture.shared,WORKER_ID).await.is_none());
     fixture.server.abort();
     let _ = fixture.server.await;
 }

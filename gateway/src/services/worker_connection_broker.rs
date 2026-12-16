@@ -75,6 +75,7 @@ pub enum BrokerError {
     JobCapacity,
     InvalidMessage,
     UpdateCheckDenied,
+    LocalUninstallRequired,
 }
 
 
@@ -465,6 +466,9 @@ impl WorkerConnectionBroker {
         };
         if !owner_allowed {
             return Err(BrokerError::ForbiddenScope);
+        }
+        if self.runtime_report(handle,now).is_some_and(|report| report.self_uninstall_supported == Some(false)) {
+            return Err(BrokerError::LocalUninstallRequired);
         }
 
         Ok(())

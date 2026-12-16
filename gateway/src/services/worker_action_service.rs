@@ -37,6 +37,7 @@ pub enum WorkerActionError {
     ProfileNotFound,
     WorkerNotOnline,
     RemoteUninstallRejected,
+    LocalUninstallRequired,
     RemoteUninstallOutcomeUnknown,
     InvalidWorkerName,
     InvalidProfileInput,
@@ -316,8 +317,13 @@ pub(crate) async fn run_remote_uninstall(
         Ok(queued) => queued,
         Err(error) => {
             let mut connection = database.lock().await;
+            let detail = if matches!(&error,AuthorizedMutationError::Action(WorkerActionError::LocalUninstallRequired)) {
+                "WORKER_LOCAL_UNINSTALL_REQUIRED"
+            } else {
+                "WORKER_UNINSTALL_NOT_DISPATCHED"
+            };
             record_remote_uninstall(&mut connection,&target.name,actor_id.as_deref(),
-                "WORKER_REMOTE_REMOVE_FAILED","FAILED","WORKER_UNINSTALL_NOT_DISPATCHED").await;
+                "WORKER_REMOTE_REMOVE_FAILED","FAILED",detail).await;
             return Err(error);
         }
     };
@@ -325,6 +331,9 @@ pub(crate) async fn run_remote_uninstall(
     let failure = match outcome {
         Ok(Ok(crate::services::worker_connection_broker::JobOutcome::Success(value))) if value.get("code").and_then(serde_json::Value::as_str)==Some("UNINSTALLED") => None,
         Ok(Ok(crate::services::worker_connection_broker::JobOutcome::Success(_))) => Some(("WORKER_UNINSTALL_INVALID_ACK",WorkerActionError::RemoteUninstallOutcomeUnknown)),
+        Ok(Ok(crate::services::worker_connection_broker::JobOutcome::Failure(Some(error))))
+            if matches!(error.code.as_deref(),Some("WORKER_LOCAL_UNINSTALL_REQUIRED" | "WORKER_SERVICE_MANAGED" | "WORKER_OPERATION_UNSUPPORTED")) =>
+            Some(("WORKER_LOCAL_UNINSTALL_REQUIRED",WorkerActionError::LocalUninstallRequired)),
         Ok(Ok(crate::services::worker_connection_broker::JobOutcome::Failure(_))) => Some(("WORKER_UNINSTALL_REJECTED",WorkerActionError::RemoteUninstallRejected)),
         Ok(Ok(crate::services::worker_connection_broker::JobOutcome::NotDispatched)) => Some(("WORKER_UNINSTALL_NOT_DISPATCHED",WorkerActionError::RemoteUninstallRejected)),
         _ => Some(("WORKER_UNINSTALL_OUTCOME_UNKNOWN",WorkerActionError::RemoteUninstallOutcomeUnknown)),

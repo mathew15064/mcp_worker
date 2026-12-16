@@ -599,6 +599,7 @@ fn action_error_response(error: WorkerActionError) -> Response {
             failure(StatusCode::NOT_FOUND, "Worker action target not found")
         }
         WorkerActionError::WorkerNotOnline => failure(StatusCode::CONFLICT, "Worker not online"),
+        WorkerActionError::LocalUninstallRequired => failure(StatusCode::CONFLICT,"Remote uninstall is unavailable for this Worker. The machine owner must uninstall it locally. No Worker record was deleted."),
         WorkerActionError::RemoteUninstallRejected => failure(StatusCode::CONFLICT,"Worker remote uninstall rejected"),
         WorkerActionError::RemoteUninstallOutcomeUnknown => failure(StatusCode::CONFLICT,"Worker uninstall outcome or record finalization is uncertain; refresh before taking any further action"),
         WorkerActionError::WorkerNameConflict
