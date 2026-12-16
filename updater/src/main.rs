@@ -268,6 +268,9 @@ fn main() {
         Some("dev-enroll") => mcp_worker_updater::enroll::execute(&args[2..]),
         #[cfg(target_os = "linux")]
         Some("dev-maintenance-enroll") => mcp_worker_updater::enroll::execute_maintenance(&args[2..]),
+        #[cfg(target_os = "linux")]
+        Some("owner-maintenance-enroll") => release_identity()
+            .and_then(|_| mcp_worker_updater::enroll::execute_owner_maintenance(&args[2..])),
         Some("version") if args.len() == 2 => {
             println!("mcp-worker-updater {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -286,6 +289,14 @@ fn main() {
         }
         #[cfg(target_os = "linux")]
         Some("dev-owner") => owner_maintenance(&args[2..], "dev"),
+        #[cfg(target_os = "linux")]
+        Some("owner-maintenance-service") => release_identity().and_then(|_| {
+            let mut command = mcp_worker_updater::go_compat::prepare_maintenance_service(&args[2..])?;
+            command.env("MCP_WORKER_UPDATER_PID", std::process::id().to_string())
+                .env("MCP_WORKER_UPDATER_VERSION", env!("CARGO_PKG_VERSION"))
+                .env("MCP_WORKER_UPDATER_COMMIT", option_env!("UPDATER_RELEASE_COMMIT").unwrap_or(""));
+            supervise_maintenance(&mut command)
+        }),
         #[cfg(target_os = "linux")]
         Some("dev-pair-archive"|"dev-pair-recover") => install_shutdown_handler().and_then(|_| {
             mcp_worker_updater::recovery::execute_settled_or_recovery(&args[2..],
@@ -309,7 +320,7 @@ fn main() {
         #[cfg(target_os = "linux")]
         Some(
             operation
-            @ ("compat-check" | "compat-check-pair" | "compat-install" | "compat-update" | "compat-rollback-go" | "compat-rollback-rust"),
+            @ ("compat-check" | "compat-check-pair" | "compat-check-dual-pair" | "compat-check-service" | "compat-install" | "compat-update" | "compat-rollback-go" | "compat-rollback-rust" | "compat-recover-selector"),
         ) => release_identity()
             .and_then(|_| mcp_worker_updater::go_compat::execute(operation, &args[2..])),
         _ => Err(std::io::Error::other(

@@ -298,13 +298,50 @@ fn request_client() -> io::Result<reqwest::blocking::Client> {
 /// Token on stdin only. The owner provisions an empty private home and
 /// explicit workspace; this command never reads or migrates an old state.
 pub fn execute(args: &[OsString]) -> io::Result<()> {
-    enroll(args, false)
+    enroll(args, EnrollmentRole::Execution)
 }
 
 /// DEV-only maintenance identity. Never grant shell or reuse an existing home.
 #[cfg(target_os = "linux")]
 pub fn execute_maintenance(args: &[OsString]) -> io::Result<()> {
-    enroll(args, true)
+    enroll(args, EnrollmentRole::DevMaintenance)
+}
+
+/// Local bootstrap for a separately enrolled non-root observation agent.
+/// The one-use Gateway grant does not authorize the service to start.
+#[cfg(target_os = "linux")]
+pub fn execute_owner_maintenance(args: &[OsString]) -> io::Result<()> {
+
+    if unsafe { libc::geteuid() } == 0 {
+        return Err(denied());
+    }
+    enroll(args, EnrollmentRole::OwnerMaintenance)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnrollmentRole {
+    Execution,
+    #[cfg(target_os = "linux")]
+    DevMaintenance,
+    #[cfg(target_os = "linux")]
+    OwnerMaintenance,
+}
+
+impl EnrollmentRole {
+    fn maintenance(self) -> bool {
+        self != Self::Execution
+    }
+
+    fn validate_origin(self, origin: &str) -> io::Result<()> {
+
+        crate::config::UpdateOrigin::new(origin)?;
+        #[cfg(target_os = "linux")]
+        if self == Self::DevMaintenance
+            && url::Url::parse(origin).map_err(|_| denied())?.host_str() != Some("127.0.0.1") {
+            return Err(denied());
+        }
+        Ok(())
+    }
 }
 
 fn enrollment_capability(maintenance: bool) -> &'static str {
@@ -315,14 +352,25 @@ fn enrollment_capability(maintenance: bool) -> &'static str {
     }
 }
 
-fn enroll(args: &[OsString], maintenance: bool) -> io::Result<()> {
+fn enroll(args: &[OsString], role: EnrollmentRole) -> io::Result<()> {
+    let maintenance=role.maintenance();
     if args.len() != 4 {
         return Err(io::Error::other(
-            "usage: dev-enroll or dev-maintenance-enroll HOME HTTPS_ORIGIN NAME WORKSPACE (one-time token on stdin)",
+            "usage: dev-enroll, dev-maintenance-enroll or owner-maintenance-enroll HOME HTTPS_ORIGIN NAME WORKSPACE (one-time token on stdin)",
         ));
     }
     let (home, pins) = private_home(Path::new(&args[0]))?;
     let directory = pins.last().ok_or_else(denied)?;
+    #[cfg(target_os = "linux")]
+    if role == EnrollmentRole::OwnerMaintenance {
+        use std::os::unix::fs::MetadataExt;
+        for parent in home.ancestors().skip(1) {
+            let metadata=fs::symlink_metadata(parent)?;
+            if !metadata.is_dir() || metadata.uid()!=0 || metadata.mode() & 0o022 != 0 {
+                return Err(denied());
+            }
+        }
+    }
     if fs::read_dir(&home)?.next().is_some() {
         return Err(io::Error::other(
             "DEV enrollment home must be empty; no retry or overwrite",
@@ -332,10 +380,7 @@ fn enroll(args: &[OsString], maintenance: bool) -> io::Result<()> {
         .to_str()
         .filter(|s| s.is_ascii() && !s.ends_with('/'))
         .ok_or_else(denied)?;
-    crate::config::UpdateOrigin::new(origin)?;
-    if maintenance && url::Url::parse(origin).map_err(|_| denied())?.host_str() != Some("127.0.0.1") {
-        return Err(denied());
-    }
+    role.validate_origin(origin)?;
     let name = args[2]
         .to_str()
         .filter(|s| valid_name(s))
@@ -502,5 +547,14 @@ mod tests {
         assert_eq!(data["create_profile"], true);
         assert_eq!(enrollment_capability(false), "workspace.exec");
         assert_eq!(enrollment_capability(true), "artifact.collect");
+        #[cfg(target_os = "linux")]
+        {
+            assert!(EnrollmentRole::DevMaintenance.validate_origin("https://127.0.0.1:9443").is_ok());
+            assert!(EnrollmentRole::DevMaintenance.validate_origin("https://example.invalid").is_err());
+            assert!(EnrollmentRole::OwnerMaintenance.validate_origin("https://example.invalid").is_ok());
+            assert!(EnrollmentRole::OwnerMaintenance.validate_origin("http://example.invalid").is_err());
+            assert!(EnrollmentRole::OwnerMaintenance.validate_origin("https://example.invalid/path").is_err());
+            assert!(EnrollmentRole::OwnerMaintenance.maintenance());
+        }
     }
 }

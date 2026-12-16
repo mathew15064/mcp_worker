@@ -310,6 +310,7 @@ impl Transaction {
         journal.advance(&self.root.join("journal.json"), Phase::Applying)?;
         let result = (|| {
             lifecycle.stop(&live)?;
+            lifecycle.require_stopped(&live)?;
             self.require_unchanged(&record)?;
             self.require_hash(&live, &record.previous_sha256)?;
             self.copy_binary(&self.root.join(BINARIES[2]), BINARIES[0], &record.target_sha256, true)?;
@@ -666,6 +667,31 @@ impl Transaction {
             return Err(invalid("local pair identity or approval differs"));
         }
         self.require_unchanged(&record)
+    }
+
+    /// Bind the separately pinned local approval to the exact locked pair,
+    /// staged artifact and lifecycle before the existing DEV trial runs.
+    /// The caller still needs its authenticated grant; this method creates
+    /// neither a network receipt nor OS authority.
+    #[cfg(target_os = "linux")]
+    pub fn apply_approved_paired_fixture<P: Lifecycle, T: Lifecycle>(
+        &self,
+        peer: PairedFixturePeer<'_, P>,
+        approved: &crate::protocol::ApprovedFixture,
+        artifact: &VerifiedArtifact,
+        lifecycle: &mut T,
+        verify_reconnect: impl FnOnce(&ReleasePin, &str, &mut T) -> io::Result<()>,
+    ) -> io::Result<()> {
+
+        if approved.release()!=artifact.release()
+            || approved.artifact_sha256()!=artifact.sha256()
+            || approved.peer_sha256()!=peer.sha256 {
+            return Err(invalid("approved paired artifact differs"));
+        }
+        let id=approved.transaction().replace('-', "");
+        self.validate_pair_binding(peer.transaction,&id,approved.target_id(),
+            approved.peer_id(),approved.previous_sha256())?;
+        self.apply_paired_fixture(peer,&id,artifact,lifecycle,verify_reconnect)
     }
 
     /// Paired DEV trial: both private installation locks must be held by
@@ -1027,6 +1053,7 @@ impl Transaction {
         }
         self.require_hash(&self.root.join(BINARIES[1]), &record.previous_sha256)?;
         lifecycle.stop(&live)?;
+        lifecycle.require_stopped(&live)?;
         if hash == record.target_sha256 {
             self.copy_binary(&self.root.join(BINARIES[1]), BINARIES[0], &record.previous_sha256, true)?;
         }

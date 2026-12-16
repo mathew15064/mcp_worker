@@ -18,6 +18,20 @@ use crate::services::worker_connection_broker::{BrokerError, ConnectionHandle, J
 use crate::services::worker_protocol::{self, InboundMessage, OutboundMessage};
 use crate::services::worker_stream_service::{self as streams, FixtureStream, StreamHandle, StreamRequest, StreamCommand, StreamError, StreamEvent, StreamOutput, StreamRecord, StreamState};
 
+async fn verify_pair_principal(connection: &mut SqliteConnection, scope: &WorkerScope<'_>,
+    auth: &McpToolAuth) -> Result<AuthenticatedPrincipal,ExecutionError> {
+
+    let denied=||ExecutionError::Broker(BrokerError::ForbiddenScope);
+    let principal=mcp_tools::verify_terminal(connection,auth).await.map_err(|_|denied())?;
+    let actual=mcp_tools::fleet_scope(&principal).map_err(|_|denied())?;
+    match (scope,actual) {
+        (WorkerScope::Admin,WorkerScope::Admin)=>{},
+        (WorkerScope::Owner(expected),WorkerScope::Owner(actual)) if *expected==actual=>{},
+        _=>return Err(denied()),
+    }
+    Ok(principal)
+}
+
 /// Fixed one-use maintenance handshake. A grant means the independently
 /// authorized local controller may attempt its own trial; it is not OS
 /// permission or release acceptance. Failure/close causes client recovery.
@@ -34,13 +48,7 @@ async fn run_pair_socket(
         let Some(auth)=auth else { return Ok(()); };
         let denied=||ExecutionError::Broker(BrokerError::ForbiddenScope);
         let mut db=context.database.connection().ok_or_else(denied)?.lock().await;
-        let principal=mcp_tools::verify_terminal(&mut db,auth).await.map_err(|_|denied())?;
-        let actual=mcp_tools::fleet_scope(&principal).map_err(|_|denied())?;
-        if !matches!((scope,actual),(WorkerScope::Admin,WorkerScope::Admin))
-            && !matches!((scope,mcp_tools::fleet_scope(&principal).map_err(|_|denied())?),
-                (WorkerScope::Owner(a),WorkerScope::Owner(b)) if *a==b) {
-            return Err(denied());
-        }
+        verify_pair_principal(&mut db,scope,auth).await?;
         Ok(())
     }
     check_mcp(context,scope,mcp_auth).await?;
@@ -71,8 +79,8 @@ async fn run_pair_socket(
     if proof.signature.len() != 128 { return Err(denied()); }
     let signature = hex::decode(proof.signature).map_err(|_| denied())?;
     let peer_proof = context.request_runtime_pair_proof(scope, &challenge, &signature).await?;
-    check_mcp(context,scope,mcp_auth).await?;
-    let trial = context.authorize_pair_trial(scope, challenge, &peer_proof).await?;
+    let trial = context.authorize_pair_trial_with_fence(scope, challenge, &peer_proof,
+        signed_approval.is_some(),mcp_auth).await?;
     let transaction = trial.transaction();
     send(&mut socket, serde_json::json!({"type":"maintenance_granted","transaction":transaction})).await?;
     let report: Reconnect = receive(&mut socket).await?;
@@ -321,6 +329,23 @@ impl SignedFence {
     fn decode(value:&str)->Result<Self,ExecutionError> {
         serde_json::from_str(value).map_err(|_|ExecutionError::Broker(BrokerError::InvalidMessage))
     }
+    /// Recheck the exact authenticated target generation and its blocked
+    /// report while admission remains durably fenced. This is not OS drain proof.
+    fn allows_challenge(&self,broker:&WorkerConnectionBroker,
+        challenge:&worker_execution_service::PairChallenge,now:Instant)->bool {
+
+        let target=challenge.target();
+        self.approval.transaction==challenge.transaction()
+            && self.approval.target==target.worker_id()
+            && self.approval.peer==challenge.peer().worker_id()
+            && self.target_key.as_deref()==Some(challenge.target_key())
+            && broker.maintenance_fenced_for(target.worker_id(),self.approval.transaction)
+            && broker.runtime_report(target,now)
+                .and_then(|report|report.pair_maintenance.as_ref())
+                .is_some_and(|report|report.transaction_id==self.approval.transaction.simple().to_string()
+                    && report.phase=="blocked")
+    }
+
     async fn read(connection:&mut SqliteConnection,id:uuid::Uuid)->Result<Option<Self>,ExecutionError> {
         let row=sqlx::query_scalar::<_,String>("SELECT value FROM system_settings WHERE key=?")
             .bind(format!("{FENCE_PREFIX}{id}")).fetch_optional(connection).await.map_err(ExecutionError::Database)?;
@@ -654,6 +679,7 @@ impl WorkerEndpoint {
         let mut state=self.state.lock().await;
         if state.closed || state.mcp_pair.is_some() { return Err(denied()); }
         if let Some(acceptance_sha256)=signed_pin {
+            if !worker_execution_service::valid_sha(&acceptance_sha256) {return Err(denied());}
             let approval=worker_execution_service::read_pair_fence(&approval_path,&approval_sha256)?;
             let mut db=self.database.connection().ok_or_else(denied)?.lock().await;
             if let Some(prior)=SignedFence::read(&mut db,approval.transaction).await? {
@@ -672,8 +698,19 @@ impl WorkerEndpoint {
                 || state.logical_mutations.get(&approval.target).is_some_and(|lease|lease.strong_count()>0) {
                 return Err(ExecutionError::Broker(BrokerError::JobCapacity));
             }
-            let (worker,_)=worker_repository::find_connect_identity(&mut db,&approval.target).await.map_err(ExecutionError::Database)?.ok_or_else(denied)?;
-            if worker.owner_user_id!=owner || worker.execution_mode=="hosted" || worker.hosted_isolated {return Err(denied());}
+            let (worker,owner_status)=worker_repository::find_connect_identity(&mut db,&approval.target)
+                .await.map_err(ExecutionError::Database)?.ok_or_else(denied)?;
+            let (peer,peer_owner_status)=worker_repository::find_connect_identity(&mut db,&approval.peer)
+                .await.map_err(ExecutionError::Database)?.ok_or_else(denied)?;
+            for (agent,status) in [(&worker,owner_status),(&peer,peer_owner_status)] {
+                if agent.owner_user_id!=owner || !agent.enabled || agent.execution_mode=="hosted"
+                    || agent.hosted_isolated || (owner.is_some() && status.as_deref()!=Some("active")) {
+                    return Err(denied());
+                }
+            }
+            let target_key=worker_auth_service::decode_public_key(&worker.public_key).map_err(|_|denied())?;
+            let peer_key=worker_auth_service::decode_public_key(&peer.public_key).map_err(|_|denied())?;
+            if target_key==peer_key {return Err(denied());}
             state.broker.fence_maintenance(&approval.target,approval.transaction).map_err(ExecutionError::Broker)?;
             let fence=SignedFence{approval,principal:None,target_key:Some(worker.public_key),owner:owner.clone(),accepted_commit:None,
                 client_id:client_id.clone(),approval_sha256:approval_sha256.clone(),acceptance_sha256,terminal:None,unknown_reported:false};
@@ -706,14 +743,8 @@ impl WorkerEndpoint {
                 &mut db,&state.broker,&scope,&pair.approval_path,&pair.approval_sha256,Instant::now()
             ).await.ok().filter(|challenge|challenge.matches_request(transaction,target))
         } else { None };
-        let challenge=challenge.filter(|challenge|state.signed_fence.as_ref().is_none_or(|fence|{
-            let now=Instant::now();
-            state.broker.current_handle(target).and_then(|handle|state.broker.runtime_report(handle,now))
-                .and_then(|report|report.pair_maintenance.as_ref())
-                .is_some_and(|report|report.transaction_id==transaction.simple().to_string() && report.phase=="blocked")
-                && fence.approval.transaction==transaction && fence.approval.target==target
-                && fence.target_key.as_deref()==Some(challenge.target_key())
-        }));
+        let challenge=challenge.filter(|challenge|state.signed_fence.as_ref()
+            .is_none_or(|fence|fence.allows_challenge(&state.broker,challenge,Instant::now())));
         let Some(challenge)=challenge else {
             crate::services::mcp_audit_service::code_mode_subcall(
                 &mut db,&principal,"cross_update",&invocation,"denied",Some("CROSS_UPDATE_DENIED")).await
@@ -902,9 +933,29 @@ impl WorkerEndpoint {
         &self, scope: &WorkerScope<'_>, challenge: worker_execution_service::PairChallenge,
         proof: &[u8],
     ) -> Result<worker_execution_service::PairReconnect, ExecutionError> {
+        self.authorize_pair_trial_with_fence(scope,challenge,proof,false,None).await
+    }
+
+    async fn authorize_pair_trial_with_fence(
+        &self, scope: &WorkerScope<'_>, challenge: worker_execution_service::PairChallenge,
+        proof: &[u8], require_fence: bool, auth: Option<&McpToolAuth>,
+    ) -> Result<worker_execution_service::PairReconnect, ExecutionError> {
+
         let state = self.state.lock().await;
         if state.closed { return Err(ExecutionError::WorkerNotFound); }
+        if require_fence && state.signed_fence.is_none() {
+            return Err(ExecutionError::Broker(BrokerError::ForbiddenScope));
+        }
         let mut connection = self.database.connection().ok_or(ExecutionError::WorkerNotFound)?.lock().await;
+        let principal=match auth {
+            Some(auth)=>Some(verify_pair_principal(&mut connection,scope,auth).await?),
+            None=>None,
+        };
+        if let Some(fence)=state.signed_fence.as_ref()
+            && (principal.is_none() || fence.principal!=principal
+                || !fence.allows_challenge(&state.broker,&challenge,Instant::now())) {
+            return Err(ExecutionError::Broker(BrokerError::ForbiddenScope));
+        }
         worker_execution_service::authorize_pair_trial(
             &mut connection, &state.broker, scope, challenge, proof, Instant::now(),
         ).await
@@ -2400,8 +2451,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(directory.path(),std::fs::Permissions::from_mode(0o700)).unwrap();
         let approval_path=directory.path().canonicalize().unwrap().join("pair-approval.json");
-        let approval=serde_json::to_vec(&json!({"transaction":uuid::Uuid::new_v4(),"target":worker_id,
-            "peer":uuid::Uuid::new_v4(),"previous_sha256":"a".repeat(64),"peer_sha256":"b".repeat(64),
+        let peer_id=uuid::Uuid::new_v4().to_string();
+        let transaction=uuid::Uuid::new_v4();
+        let approval=serde_json::to_vec(&json!({"transaction":transaction,"target":worker_id,
+            "peer":peer_id,"previous_sha256":"a".repeat(64),"peer_sha256":"b".repeat(64),
             "version":"3.0.7","artifact_sha256":"c".repeat(64)})).unwrap();
         std::fs::write(&approval_path,&approval).unwrap();
         std::fs::set_permissions(&approval_path,std::fs::Permissions::from_mode(0o444)).unwrap();
@@ -2421,14 +2474,99 @@ mod tests {
         assert_ne!(first.handle,replacement.handle);
         let result = tokio::time::timeout(Duration::from_secs(3),async {
             tokio::select! {
-                result = context.execute_mcp_stage(auth,job,Some(&binding)) => result,
+                result = context.execute_mcp_stage(auth.clone(),job,Some(&binding)) => result,
                 _ = replacement.outbound.recv() => panic!("replacement received stale mutation"),
             }
         }).await.expect("stage rejected");
         assert_eq!(result.expect_err("old generation denied").0,"WORKER_AUTHORITY_CHANGED");
         assert!(replacement.outbound.try_recv().is_err(),"no dispatched mutation");
         drop(binding);
-        assert!(context.provision_mcp_pair(Some("owner-a".into()),"fixture-client".into(),approval_path,approval_pin,Some("d".repeat(64))).await.is_ok());
+        // Invalid local approval must not leave a durable fence, even when
+        // the logical mutation has finished.
+        let invalid_path=directory.path().canonicalize().unwrap().join("invalid-version.json");
+        let mut invalid:serde_json::Value=serde_json::from_slice(&approval).unwrap();
+        invalid["version"]=json!("03.0.7");
+        let invalid_bytes=serde_json::to_vec(&invalid).unwrap();
+        std::fs::write(&invalid_path,&invalid_bytes).unwrap();
+        std::fs::set_permissions(&invalid_path,std::fs::Permissions::from_mode(0o444)).unwrap();
+        let invalid_pin=hex::encode(ring::digest::digest(&ring::digest::SHA256,&invalid_bytes).as_ref());
+        assert!(context.provision_mcp_pair(Some("owner-a".into()),"fixture-client".into(),invalid_path,invalid_pin,Some("d".repeat(64))).await.is_err());
+        assert!(context.provision_mcp_pair(Some("owner-a".into()),"fixture-client".into(),approval_path.clone(),approval_pin.clone(),Some("bad".into())).await.is_err());
+        assert!(context.provision_mcp_pair(Some("owner-a".into()),"fixture-client".into(),approval_path.clone(),approval_pin.clone(),Some("d".repeat(64))).await.is_err());
+        {
+            let state=context.state.lock().await;
+            assert!(state.signed_fence.is_none());
+            assert!(!state.broker.maintenance_fenced(worker_id));
+            let mut db=context.database.connection().unwrap().lock().await;
+            assert!(SignedFence::active(&mut db).await.unwrap().is_none());
+            // Reusing the target key is not an independent peer enrollment.
+            sqlx::query("INSERT INTO workers (id,name,public_key,capabilities_json,owner_user_id,execution_mode,created_at,updated_at)
+                VALUES (?,'Maintenance',?,'[\"artifact.collect\"]','owner-a','personal','2026-12-04','2026-12-04')")
+                .bind(&peer_id).bind(&public_key).execute(&mut *db).await.unwrap();
+        }
+        assert!(context.provision_mcp_pair(Some("owner-a".into()),"fixture-client".into(),approval_path.clone(),approval_pin.clone(),Some("d".repeat(64))).await.is_err());
+        let peer_key=Ed25519KeyPair::from_seed_unchecked(&[43_u8;32]).unwrap();
+        let mut peer_spki=vec![0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x03,0x21,0x00];
+        peer_spki.extend_from_slice(peer_key.public_key().as_ref());
+        let peer_public_key=format!("-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",STANDARD.encode(peer_spki));
+        let peer_proof={
+            let mut db=context.database.connection().unwrap().lock().await;
+            sqlx::query("UPDATE workers SET public_key=? WHERE id=?").bind(&peer_public_key).bind(&peer_id).execute(&mut *db).await.unwrap();
+            let mut request=ConnectRequest {worker_id:&peer_id,timestamp,nonce:"fixture-pair-independent-peer",signature:""};
+            let signature=STANDARD.encode(peer_key.sign(worker_auth_service::canonical_connect_message(&request).as_bytes()).as_ref());
+            request.signature=&signature;
+            verifier.authenticate_connect(&mut db,&request,timestamp.parse().unwrap(),Instant::now()).await.unwrap()
+        };
+        let peer_registration=register(&context,peer_proof).await.unwrap();
+        let admission=context.provision_mcp_pair(Some("owner-a".into()),"fixture-client".into(),approval_path.clone(),approval_pin.clone(),Some("d".repeat(64))).await.unwrap();
+        let report=|broker:&mut WorkerConnectionBroker,handle:&ConnectionHandle,pid:u32,digest:&str,blocked:bool|{
+            let mut heartbeat=json!({"type":"heartbeat","version":"3.0.6","process_id":pid,"executable_sha256":digest});
+            if blocked {
+                heartbeat["pair_maintenance"]=json!({"transaction_id":transaction.simple().to_string(),"phase":"blocked",
+                    "journal_sha256":null,"recovery_sha256":null,"acceptance_sha256":null});
+            }
+            let InboundMessage::Heartbeat {capabilities,runtime}=worker_protocol::decode_message(&serde_json::to_vec(&heartbeat).unwrap()).unwrap()
+                else {panic!("heartbeat")};
+            broker.heartbeat(handle,&capabilities,&runtime,Instant::now(),DateTime::<Utc>::from(SystemTime::now())).unwrap();
+        };
+        {
+            let mut state=context.state.lock().await;
+            report(&mut state.broker,&replacement.handle,101,&"a".repeat(64),false);
+            report(&mut state.broker,&peer_registration.handle,201,&"b".repeat(64),false);
+        }
+        assert!(context.trigger_mcp_pair(auth.clone(),worker_id,transaction).await.is_err());
+        {
+            let mut state=context.state.lock().await;
+            report(&mut state.broker,&replacement.handle,101,&"a".repeat(64),true);
+        }
+        let admitted=context.trigger_mcp_pair(auth.clone(),worker_id,transaction).await.unwrap();
+        assert_eq!(admitted["accepted"],false);
+        let (challenge,_)=admission.await.unwrap();
+        let proof=peer_key.sign(challenge.message().as_bytes());
+        {
+            let mut state=context.state.lock().await;
+            assert!(state.signed_fence.as_ref().unwrap().allows_challenge(&state.broker,&challenge,Instant::now()));
+            // Lose authenticated blocked evidence after admission, before grant.
+            report(&mut state.broker,&replacement.handle,101,&"a".repeat(64),false);
+            assert!(!state.signed_fence.as_ref().unwrap().allows_challenge(&state.broker,&challenge,Instant::now()));
+            // Restore the drain report, then revoke the original grant.
+            // A still-valid image and peer proof cannot authorize it.
+            report(&mut state.broker,&replacement.handle,101,&"a".repeat(64),true);
+            let mut db=context.database.connection().unwrap().lock().await;
+            sqlx::query("UPDATE mcp_oauth_access_tokens SET revoked_at='2026-12-04' WHERE id='fixture-access'")
+                .execute(&mut *db).await.unwrap();
+        }
+        assert!(context.authorize_pair_trial_with_fence(&WorkerScope::Owner("owner-a"),challenge,proof.as_ref(),true,Some(&auth)).await.is_err());
+        assert!(context.trigger_mcp_pair(auth,worker_id,transaction).await.is_err());
+        {
+            let state=context.state.lock().await;
+            assert!(state.broker.maintenance_fenced_for(worker_id,transaction));
+            let mut db=context.database.connection().unwrap().lock().await;
+            assert!(SignedFence::active(&mut db).await.unwrap().is_some());
+            let admitted:i64=sqlx::query_scalar("SELECT count(*) FROM mcp_request_audit WHERE tool_name='cross_update' AND result='SUCCESS'")
+                .fetch_one(&mut *db).await.unwrap();
+            assert_eq!(admitted,1);
+        }
         assert_eq!(context.shutdown().await,Ok(()));
     }
 

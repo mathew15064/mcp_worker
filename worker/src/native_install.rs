@@ -77,7 +77,7 @@ impl SignedRecord {
             .as_ref()
             .ok_or_else(|| invalid("WORKER_OWNER_RELEASE_APPROVAL_REQUIRED"))?
             .load()?;
-        if approval.version != self.version
+        if approval.maintenance_origin.is_some() || approval.version != self.version
             || approval.commit != self.commit
             || approval.manifest_sha256 != self.manifest_sha256
             || approval.binary_sha256 != self.binary_sha256
@@ -570,6 +570,9 @@ fn owner_bundle(
     snapshot: &LoadedState,
 ) -> io::Result<(SignedRecord, zeroize::Zeroizing<Vec<u8>>)> {
     let approval = approval_ref.load()?;
+    if approval.maintenance_origin.is_some() {
+        return Err(invalid("WORKER_MAINTENANCE_APPROVAL_ROLE_MISMATCH"));
+    }
     approval.bind_enrollment(
         snapshot.worker_id(),
         snapshot.config_hash(),

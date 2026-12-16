@@ -18,7 +18,7 @@ pub struct Proof {
     signature: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PairApproval {
     transaction: String,
@@ -30,6 +30,7 @@ struct PairApproval {
     artifact_sha256: String,
 }
 
+#[derive(Clone)]
 pub struct ApprovedFixture {
     approval: PairApproval,
     pin: String,
@@ -119,7 +120,7 @@ fn invalid() -> io::Error {
     io::Error::new(ErrorKind::InvalidData, "pair challenge or local approval differs")
 }
 
-fn canonical_uuid(value: &str) -> bool {
+pub(crate) fn canonical_uuid(value: &str) -> bool {
     value.len() == 36 && value.bytes().enumerate().all(|(index, byte)|
         if matches!(index, 8 | 13 | 18 | 23) { byte == b'-' }
         else { byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte) })

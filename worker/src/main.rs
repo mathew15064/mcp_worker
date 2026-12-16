@@ -50,10 +50,21 @@ fn main() {
     #[cfg(target_os = "linux")]
     {
         let args: Vec<_> = std::env::args_os().collect();
-        if args.len() == 3 && args[1] == "compat-check" {
-            if let Err(error) =
-                worker_rust::native_daemon::check_go_compatible(std::path::Path::new(&args[2]))
+        if args.len() == 3 && matches!(args[1].to_str(), Some("compat-check" | "compat-check-maintenance")) {
+            let check = if args[1] == "compat-check-maintenance" {
+                worker_rust::native_daemon::check_owner_maintenance
+            } else {
+                worker_rust::native_daemon::check_go_compatible
+            };
+            if let Err(error) = check(std::path::Path::new(&args[2]))
             {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        if args.len() == 2 && args[1] == "owner-maintenance-daemon" {
+            if let Err(error) = worker_rust::native_daemon::run_owner_maintenance_daemon() {
                 eprintln!("{error}");
                 std::process::exit(1);
             }

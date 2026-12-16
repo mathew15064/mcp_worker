@@ -20,14 +20,7 @@ type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
 
 pub struct FixtureSocket {
     socket: Socket,
-    transaction: String,
-    artifact_sha256: String,
-    approval_sha256: String,
-    previous_sha256: String,
-    peer_sha256: String,
-    target_id: String,
-    peer_id: String,
-    target: ReleasePin,
+    approved: ApprovedFixture,
     deadline: Instant,
 }
 
@@ -131,11 +124,7 @@ impl FixtureSocket {
         if grant.kind != "maintenance_granted" || grant.transaction != transaction || Instant::now() >= deadline {
             return Err(invalid("maintenance grant differs"));
         }
-        Ok(Self { socket, transaction, artifact_sha256: approved.artifact_sha256().to_owned(),
-            approval_sha256: approved.approval_sha256().to_owned(),
-            previous_sha256: approved.previous_sha256().to_owned(), peer_sha256: approved.peer_sha256().to_owned(),
-            target_id: approved.target_id().to_owned(), peer_id: approved.peer_id().to_owned(),
-            target: approved.release().clone(), deadline })
+        Ok(Self { socket, approved: approved.clone(), deadline })
     }
 
     /// The native owner path proves the locked target enrollment. The peer
@@ -160,7 +149,7 @@ impl FixtureSocket {
     /// Journal IDs use the same 128 bits as the authenticated Gateway UUID.
     /// The wire value remains unchanged for report_reconnect.
     pub fn journal_transaction_id(&self) -> String {
-        self.transaction.replace('-', "")
+        self.approved.transaction().replace('-', "")
     }
 
     /// Connect the existing signed loopback grant to the paired trial.
@@ -180,19 +169,15 @@ impl FixtureSocket {
     ) -> io::Result<()> {
 
         if Instant::now() >= self.deadline
-            || artifact.sha256() != self.artifact_sha256
-            || artifact.release() != &self.target
+            || artifact.sha256() != self.approved.artifact_sha256()
+            || artifact.release() != self.approved.release()
             || artifact.filename() != "worker_mcp-linux-amd64"
         {
             return Err(invalid("fixture artifact or deadline differs"));
         }
-        let journal_id = self.journal_transaction_id();
-        if peer_sha256 != self.peer_sha256 {
-            return Err(invalid("approved peer pin differs"));
-        }
-        target.validate_pair_binding(peer, &journal_id, &self.target_id, &self.peer_id, &self.previous_sha256)?;
-        target.apply_paired_fixture(
-            crate::recovery::PairedFixturePeer {transaction:peer,sha256:peer_sha256,lifecycle:peer_lifecycle}, &journal_id, artifact,
+        let approved = self.approved.clone();
+        target.apply_approved_paired_fixture(
+            crate::recovery::PairedFixturePeer {transaction:peer,sha256:peer_sha256,lifecycle:peer_lifecycle}, &approved, artifact,
             target_lifecycle, |_, _, lifecycle| {
                 self.report_reconnect(artifact, target, lifecycle)
             },
@@ -207,22 +192,22 @@ impl FixtureSocket {
         peer_lifecycle:&mut impl Lifecycle,artifact:&VerifiedArtifact,
         lifecycle:&mut impl Lifecycle,
     )->io::Result<()> {
-        if Instant::now()>=self.deadline || artifact.sha256()!=self.artifact_sha256
-            || artifact.release()!=&self.target || !matches!(artifact.filename(),"worker_mcp-linux-amd64"|crate::release::UPDATER_ARTIFACT)
-            || peer_sha256!=self.peer_sha256 {
+        if Instant::now()>=self.deadline || artifact.sha256()!=self.approved.artifact_sha256()
+            || artifact.release()!=self.approved.release() || !matches!(artifact.filename(),"worker_mcp-linux-amd64"|crate::release::UPDATER_ARTIFACT)
+            || peer_sha256!=self.approved.peer_sha256() {
             return Err(invalid("signed trial binding differs"));
         }
         let id=self.journal_transaction_id();
-        target.validate_pair_binding(peer,&id,&self.target_id,&self.peer_id,&self.previous_sha256)?;
+        let approved=self.approved.clone();
         let mut acceptance=None;
-        target.apply_paired_fixture(crate::recovery::PairedFixturePeer {transaction:peer,sha256:peer_sha256,lifecycle:peer_lifecycle},&id,artifact,lifecycle,
+        target.apply_approved_paired_fixture(crate::recovery::PairedFixturePeer {transaction:peer,sha256:peer_sha256,lifecycle:peer_lifecycle},&approved,artifact,lifecycle,
             |_,_,life| {
                 target.validate_local_acceptance(&id,artifact,life)?;
                 self.exchange_reconnect()?;
                 let evidence=SignedAcceptance {
-                    component:artifact.component(),                    transaction:self.transaction.clone(),target_id:self.target_id.clone(),
-                    peer_id:self.peer_id.clone(),approval_sha256:self.approval_sha256.clone(),
-                    artifact_sha256:self.artifact_sha256.clone(),release:self.target.clone(),
+                    component:artifact.component(),                    transaction:self.approved.transaction().to_owned(),target_id:self.approved.target_id().to_owned(),
+                    peer_id:self.approved.peer_id().to_owned(),approval_sha256:self.approved.approval_sha256().to_owned(),
+                    artifact_sha256:self.approved.artifact_sha256().to_owned(),release:self.approved.release().clone(),
                     key_sha256:artifact.fingerprint().to_owned(),
                 };
                 let request=serde_json::json!({"type":"accept_signed_release","evidence":evidence});
@@ -248,14 +233,14 @@ impl FixtureSocket {
         peer_lifecycle: &mut crate::lifecycle::linux::DevPeer,
     ) -> io::Result<()> {
         if Instant::now() >= self.deadline
-            || self.transaction != approved.transaction()
-            || self.approval_sha256 != approved.approval_sha256()
-            || self.artifact_sha256 != approved.artifact_sha256()
-            || self.previous_sha256 != approved.previous_sha256()
-            || self.peer_sha256 != approved.peer_sha256()
-            || self.target_id != approved.target_id()
-            || self.peer_id != approved.peer_id()
-            || &self.target != approved.release()
+            || self.approved.transaction() != approved.transaction()
+            || self.approved.approval_sha256() != approved.approval_sha256()
+            || self.approved.artifact_sha256() != approved.artifact_sha256()
+            || self.approved.previous_sha256() != approved.previous_sha256()
+            || self.approved.peer_sha256() != approved.peer_sha256()
+            || self.approved.target_id() != approved.target_id()
+            || self.approved.peer_id() != approved.peer_id()
+            || self.approved.release() != approved.release()
         {
             return Err(invalid("owner DEV grant differs"));
         }
@@ -267,10 +252,10 @@ impl FixtureSocket {
         if Instant::now() >= self.deadline {
             return Err(invalid("fixture deadline expired"));
         }
-        let payload = serde_json::json!({"transaction":self.transaction,"artifact_sha256":self.artifact_sha256});
+        let payload = serde_json::json!({"transaction":self.approved.transaction(),"artifact_sha256":self.approved.artifact_sha256()});
         self.socket.send(Message::Text(payload.to_string().into())).map_err(io::Error::other)?;
         let receipt: Receipt = receive(&mut self.socket)?;
-        if receipt.kind != "reconnect_observed" || receipt.transaction != self.transaction || receipt.accepted
+        if receipt.kind != "reconnect_observed" || receipt.transaction != self.approved.transaction() || receipt.accepted
             || Instant::now() >= self.deadline {
             return Err(invalid("unexpected fixture receipt"));
         }
@@ -286,8 +271,8 @@ impl FixtureSocket {
         lifecycle: &mut impl Lifecycle,
     ) -> io::Result<()> {
 
-        if Instant::now() >= self.deadline || verified.sha256() != self.artifact_sha256
-            || verified.release() != &self.target || verified.filename() != "worker_mcp-linux-amd64" {
+        if Instant::now() >= self.deadline || verified.sha256() != self.approved.artifact_sha256()
+            || verified.release() != self.approved.release() || verified.filename() != "worker_mcp-linux-amd64" {
             return Err(invalid("fixture artifact or deadline differs"));
         }
         let journal_id = self.journal_transaction_id();

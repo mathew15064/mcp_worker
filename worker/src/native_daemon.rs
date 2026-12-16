@@ -130,13 +130,70 @@ pub fn run_installed_dev(home: &Path, approved_origin: &str) -> io::Result<()> {
 /// Process-group mode has the trusted-owner operating boundary of Go fallback,
 /// not delegated cgroup containment.
 pub fn check_go_compatible(updater: &Path) -> io::Result<()> {
-    crate::go_compat::check_candidate(updater)
+    crate::go_compat::check_candidate(updater, |_, _, origin| {
+        require_execution_approval(origin)
+    })
+}
+
+/// Read-only owner-managed maintenance enrollment check. This is not a
+/// daemon entrypoint, and does not grant service control or DEV authority.
+pub fn check_owner_maintenance(updater: &Path) -> io::Result<()> {
+
+    crate::go_compat::check_candidate(updater, validate_owner_maintenance_config)
+}
+
+fn require_execution_approval(origin: Option<&str>) -> io::Result<()> {
+
+    if origin.is_some() {
+        return Err(error("WORKER_MAINTENANCE_APPROVAL_ROLE_MISMATCH"));
+    }
+    Ok(())
+}
+
+fn validate_owner_maintenance_config(config: &crate::config::Config, home: &Path,
+    approved_origin: Option<&str>) -> io::Result<()> {
+
+    Role::Maintenance.validate(config)?;
+    crate::config::validate_origin(&config.server_url)?;
+    let request = format!("wss://{}{}", &config.server_url["https://".len()..], CONNECT_PATH)
+        .into_client_request().map_err(|_| error("WORKER_ORIGIN_INVALID"))?;
+    match approved_origin {
+        Some(origin) if origin != config.server_url =>
+            return Err(error("WORKER_MAINTENANCE_ORIGIN_PIN_MISMATCH")),
+        None if request.uri().host() != Some("127.0.0.1") =>
+            return Err(error("WORKER_OWNER_MAINTENANCE_LOOPBACK_REQUIRED")),
+        _ => {}
+    }
+    let root = config.allowed_roots.as_ref().and_then(|roots| roots.first())
+        .map(Path::new).ok_or_else(|| error("WORKER_MAINTENANCE_CONFIG_INVALID"))?;
+    if !root.is_absolute() || root.starts_with(home) || home.starts_with(root)
+        || std::fs::canonicalize(root)? != root || !root.is_dir() {
+        return Err(error("WORKER_MAINTENANCE_CONFIG_INVALID"));
+    }
+    Ok(())
 }
 
 pub fn run_go_compatible() -> io::Result<()> {
     let home = crate::go_compat::worker_home()?;
     let release = crate::go_compat::VerifiedRelease::from_environment()?;
     run_daemon(&home, None, false, Some(&release), Role::Worker, false)
+}
+
+/// Independent owner-approved observation transport. Remote HTTPS requires
+/// the distinct maintenance origin pin. No cross-update or service authority.
+pub fn run_owner_maintenance_daemon() -> io::Result<()> {
+
+    if unsafe { libc::geteuid() } == 0 {
+        return Err(error("WORKER_MAINTENANCE_NONROOT_REQUIRED"));
+    }
+    let scope = std::fs::read_to_string("/proc/self/cgroup")?;
+    if scope.lines().count() != 1
+        || scope.trim_end() != "0::/system.slice/mcp_worker_updater.service" {
+        return Err(error("WORKER_MAINTENANCE_SERVICE_SCOPE_REQUIRED"));
+    }
+    let home = crate::go_compat::worker_home()?;
+    let release = crate::go_compat::VerifiedRelease::from_environment()?;
+    run_daemon(&home, None, false, Some(&release), Role::Maintenance, false)
 }
 
 /// Separate DEV maintenance endpoint. Reuse the same authenticated transport
@@ -187,17 +244,26 @@ struct RuntimeImage {
 }
 
 impl RuntimeImage {
+    fn worker() -> io::Result<Self> {
+
+        Ok(Self {
+            pid: std::process::id(),
+            sha256: running_image_sha256(Path::new("/proc/self/exe"))?,
+            version: env!("CARGO_PKG_VERSION").into(),
+            commit: crate::release::build_identity()
+                .map(|(commit,_)|commit.to_owned()).unwrap_or_default(),
+            parent_image: None,
+            helper_sha256: None,
+        })
+    }
+
     fn current(role: Role) -> io::Result<Option<Self>> {
         use std::os::unix::fs::MetadataExt;
         let pid = std::env::var_os("MCP_WORKER_UPDATER_PID");
         let version = std::env::var_os("MCP_WORKER_UPDATER_VERSION");
         let commit = std::env::var_os("MCP_WORKER_UPDATER_COMMIT");
         match (pid, version, commit) {
-            (None,None,None) => Ok(running_image_sha256(Path::new("/proc/self/exe")).ok().map(|sha256| Self {
-                pid: std::process::id(), sha256, version: env!("CARGO_PKG_VERSION").into(),
-                commit: crate::release::build_identity().map(|(commit,_)|commit.to_owned()).unwrap_or_default(),
-                parent_image: None,helper_sha256:None,
-            })),
+            (None,None,None) => Ok(Self::worker().ok()),
             (Some(pid),Some(version),Some(commit)) if role == Role::Maintenance => {
                 let denied = || error("WORKER_MAINTENANCE_SUPERVISOR_INVALID");
                 let pid: u32 = pid.to_str().and_then(|value|value.parse().ok()).filter(|pid|*pid>1).ok_or_else(denied)?;
@@ -373,10 +439,13 @@ fn run_daemon(
         std::env::var("MCP_WORKER_PAIR_APPROVAL_SHA256").ok()
     } else { None };
     if pair_pin.is_some() { crate::native_recovery::validate_dev_scope()?; }
-    let runtime_image = if compatibility_release.is_none() {
+    let owner_maintenance = compatibility_release.is_some() && role == Role::Maintenance;
+    let runtime_image = if compatibility_release.is_none() || owner_maintenance {
         RuntimeImage::current(role)?
     } else {
-        None
+        // The approved ordinary Worker reports its actual image, without
+        // acquiring maintenance proof, fence or service-control authority.
+        Some(RuntimeImage::worker()?)
     };
     let signed_transaction=match std::env::var_os("MCP_WORKER_SIGNED_TRANSACTION") {
         Some(value) if compatibility_release.is_none() && approved_origin.is_none() && (durable_dev || role==Role::Maintenance)=>{
@@ -408,6 +477,18 @@ fn run_daemon(
         .into_client_request()
         .map_err(|_| error("WORKER_ORIGIN_INVALID"))?;
     if let Some(release) = compatibility_release {
+        if owner_maintenance {
+            validate_owner_maintenance_config(lifecycle.snapshot().config(), home, release.maintenance_origin())?;
+            let image = runtime_image.as_ref()
+                .filter(|image| image.parent_image.is_some())
+                .ok_or_else(|| error("WORKER_MAINTENANCE_SUPERVISOR_INVALID"))?;
+            let helper_sha = image.helper_sha256.as_deref()
+                .ok_or_else(|| error("WORKER_MAINTENANCE_SUPERVISOR_INVALID"))?;
+            release.verify_maintenance_images(&image.version, &image.commit, &image.sha256, helper_sha)?;
+            image.revalidate()?;
+        } else {
+            require_execution_approval(release.maintenance_origin())?;
+        }
         // Approval binds the exact Go enrollment, including its HTTPS origin.
         // Never select this path as a fallback from failed DEV containment.
         lifecycle.initialize_go_compatible(release)?;
@@ -448,7 +529,8 @@ fn run_daemon(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let durable = if durable_dev || pair_pin.is_some() || approved_origin.is_some() || role == Role::Maintenance {
+    let durable = if durable_dev || pair_pin.is_some() || approved_origin.is_some()
+        || (role == Role::Maintenance && !owner_maintenance) {
         Some(crate::native_recovery::begin(&mut lifecycle)?)
     } else {
         None
@@ -974,7 +1056,11 @@ mod maintenance_tests {
     fn running_image_digest_matches_actual_executable() {
         let executable = std::fs::read_link("/proc/self/exe").unwrap();
         let bytes = std::fs::read(executable).unwrap();
-        assert_eq!(running_image_sha256(Path::new("/proc/self/exe")).unwrap(), crate::release::hash(&bytes));
+        let image=RuntimeImage::worker().unwrap();
+        assert_eq!(image.sha256, crate::release::hash(&bytes));
+        assert_eq!(image.pid, std::process::id());
+        assert_eq!(image.version, env!("CARGO_PKG_VERSION"));
+        assert!(image.parent_image.is_none() && image.helper_sha256.is_none());
     }
 
     #[test]
@@ -990,6 +1076,41 @@ mod maintenance_tests {
         }
         assert!(Role::Worker.capabilities(true).contains(&"workspace.exec".into()));
         assert!(Role::Worker.capabilities(false).contains(&"file.write".into()));
+    }
+
+    #[test]
+    fn owner_maintenance_requires_disjoint_canonical_artifact_root() {
+
+        let home = crate::private_state::FixtureHome::create().unwrap();
+        let artifacts = crate::private_state::FixtureHome::create().unwrap();
+        let mut config = Config {
+            server_url: "https://127.0.0.1:9443".into(),
+            allowed_roots: Some(vec![artifacts.path().display().to_string()]),
+            ..Config::default()
+        };
+        assert!(validate_owner_maintenance_config(&config, home.path(), None).is_ok());
+        for origin in ["https://example.invalid", "https://localhost:9443", "http://127.0.0.1:9443", "https://127.0.0.1/path"] {
+            config.server_url=origin.into();
+            assert!(validate_owner_maintenance_config(&config,home.path(),None).is_err());
+        }
+        config.server_url="https://example.invalid".into();
+        assert!(validate_owner_maintenance_config(&config, home.path(), Some("https://example.invalid")).is_ok());
+        assert!(validate_owner_maintenance_config(&config, home.path(), Some("https://other.invalid")).is_err());
+        assert!(require_execution_approval(Some("https://example.invalid")).is_err());
+        assert!(require_execution_approval(None).is_ok());
+        config.server_url="https://127.0.0.1:9443".into();
+        for denied in [home.path(), home.path().parent().unwrap(), Path::new("relative")] {
+            config.allowed_roots = Some(vec![denied.display().to_string()]);
+            assert!(validate_owner_maintenance_config(&config, home.path(), None).is_err());
+        }
+        let link = home.path().join("artifact-link");
+        std::os::unix::fs::symlink(artifacts.path(), &link).unwrap();
+        config.allowed_roots = Some(vec![link.display().to_string()]);
+        assert!(validate_owner_maintenance_config(&config, home.path(), None).is_err());
+        std::fs::remove_file(link).unwrap();
+        config.allowed_roots = Some(vec![artifacts.path().display().to_string()]);
+        config.allow_shell = true;
+        assert!(validate_owner_maintenance_config(&config, home.path(), None).is_err());
     }
 
     #[test]

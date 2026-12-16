@@ -80,7 +80,7 @@ pub(crate) struct PairApproval {
     pub(crate) artifact_sha256: String,
 }
 
-fn valid_sha(value: &str) -> bool {
+pub(crate) fn valid_sha(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
@@ -138,7 +138,11 @@ pub(crate) fn read_pair_fence(path:&Path,pin:&str)->Result<PairApproval,Executio
     if approval.transaction.is_nil() || approval.target==approval.peer
         || [&approval.target,&approval.peer].iter().any(|id|Uuid::parse_str(id).ok().is_none_or(|v|v.is_nil()||v.to_string()!=id.as_str()))
         || !valid_sha(&approval.previous_sha256)||!valid_sha(&approval.artifact_sha256)||!valid_sha(&approval.peer_sha256)
-        || approval.previous_sha256==approval.artifact_sha256 {
+        || approval.previous_sha256==approval.artifact_sha256
+        || approval.version.len()>64 || approval.version.split('.').count()!=3
+        || approval.version.split('.').any(|part| part.is_empty()
+            || (part.len()>1 && part.starts_with('0'))
+            || !part.bytes().all(|byte| byte.is_ascii_digit())) {
         return Err(denied());
     }
     Ok(approval)
@@ -153,6 +157,8 @@ pub struct PairChallenge {
 impl PairChallenge {
     pub fn message(&self) -> &str { &self.message }
     pub(crate) fn peer(&self) -> &ConnectionHandle { &self.trial.peer }
+    pub(crate) fn target(&self) -> &ConnectionHandle { &self.trial.target }
+    pub(crate) fn transaction(&self) -> Uuid { self.trial.transaction }
     pub(crate) fn target_key(&self)->&str {&self.trial.target_key}
     pub(crate) fn matches_request(&self, transaction: Uuid, target: &str) -> bool {
         self.trial.transaction == transaction && self.trial.target.worker_id() == target
@@ -291,21 +297,9 @@ pub(crate) async fn begin_pair_reconnect(
     now: Instant,
 ) -> Result<PairChallenge, ExecutionError> {
     let denied = || ExecutionError::Broker(BrokerError::InvalidMessage);
-    let approval_bytes = read_pair_approval(approval_path, approval_sha256)?;
-    let approved: PairApproval = serde_json::from_slice(&approval_bytes).map_err(|_| denied())?;
+    let approved = read_pair_fence(approval_path, approval_sha256)?;
     let (target_id, peer_id, version, sha256) = (approved.target.as_str(), approved.peer.as_str(),
         approved.version.as_str(), approved.artifact_sha256.as_str());
-    if approved.transaction.is_nil() || target_id == peer_id
-        || [target_id,peer_id].iter().any(|id| Uuid::parse_str(id).ok()
-            .is_none_or(|uuid| uuid.is_nil() || uuid.to_string() != *id))
-        || version.len() > 64 || version.split('.').count() != 3
-        || version.split('.').any(|part| part.is_empty()
-            || (part.len() > 1 && part.starts_with('0'))
-            || !part.bytes().all(|b| b.is_ascii_digit()))
-        || !valid_sha(sha256) || !valid_sha(&approved.previous_sha256)
-        || !valid_sha(&approved.peer_sha256) || sha256 == approved.previous_sha256 {
-        return Err(denied());
-    }
     let target = broker.current_handle(target_id).ok_or(ExecutionError::WorkerNotFound)?;
     let peer = broker.current_handle(peer_id).ok_or(ExecutionError::WorkerNotFound)?;
     let target_record = scoped_identity(connection, broker, target, scope, now).await?;

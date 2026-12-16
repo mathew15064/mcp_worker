@@ -132,6 +132,26 @@ impl VerifiedRelease {
         Ok(Self(approval))
     }
 
+    /// The foreground Updater and the transport helper must be the exact
+    /// two approved images, not merely processes claiming the same role.
+    pub(crate) fn verify_maintenance_images(
+        &self, version: &str, commit: &str, updater_sha: &str, helper_sha: &str,
+    ) -> io::Result<()> {
+
+        let updater = self.0.updater.as_ref()
+            .ok_or_else(|| invalid("WORKER_OWNER_RELEASE_APPROVAL_REQUIRED"))?;
+        if updater.version != version || updater.commit != commit
+            || updater.binary_sha256 != updater_sha || self.0.binary_sha256 != helper_sha {
+            return Err(invalid("WORKER_MAINTENANCE_SUPERVISOR_INVALID"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn maintenance_origin(&self) -> Option<&str> {
+
+        self.0.maintenance_origin.as_deref()
+    }
+
     pub(crate) fn bind(&self, snapshot: &LoadedState) -> io::Result<()> {
         let config = snapshot.config();
         if !config.tmux_session.is_empty() || config.tmux_created_by_worker {
@@ -148,7 +168,10 @@ impl VerifiedRelease {
 /// Read-only candidate verification for the independent installer. The
 /// installer holds the existing Go owner lock during selection. No login,
 /// trust-record rewrite, or connection is performed by this check.
-pub(crate) fn check_candidate(updater: &Path) -> io::Result<()> {
+pub(crate) fn check_candidate(
+    updater: &Path,
+    validate_role: impl FnOnce(&crate::config::Config, &Path, Option<&str>) -> io::Result<()>,
+) -> io::Result<()> {
     let home = worker_home()?;
     let release = VerifiedRelease::from_environment()?;
     let enrollment = crate::private_state::load_native_enrollment(&home)?;
@@ -162,6 +185,7 @@ pub(crate) fn check_candidate(updater: &Path) -> io::Result<()> {
         return Err(invalid("WORKER_DEV_RUNTIME_RECOVERY_REQUIRED"));
     }
     let config = enrollment.snapshot().config();
+    validate_role(config, &home, release.maintenance_origin())?;
     if !config.tmux_session.is_empty() || config.tmux_created_by_worker {
         return Err(invalid("WORKER_GO_COMPAT_TMUX_UNSUPPORTED"));
     }
@@ -181,6 +205,41 @@ pub(crate) fn check_candidate(updater: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_maintenance_supervisor_requires_both_approved_images() {
+
+        use crate::owner_release::ToolPin;
+        let release = VerifiedRelease(Approval {
+            channel: "owner-managed".into(),
+            platform: "linux/amd64".into(),
+            worker_id: "11111111-2222-4333-8444-555555555555".into(),
+            config_sha256: "a".repeat(64),
+            public_key_sha256: "b".repeat(64),
+            artifact_commit: "c".repeat(40),
+            version: "3.0.9".into(),
+            commit: "d".repeat(40),
+            manifest_sha256: "e".repeat(64),
+            binary_sha256: "f".repeat(64),
+            maintenance_origin: None,
+            updater: Some(ToolPin {
+                version: "0.1.8".into(),
+                commit: "d".repeat(40),
+                binary_sha256: "9".repeat(64),
+            }),
+        });
+        let commit = "d".repeat(40);
+        let updater = "9".repeat(64);
+        let helper = "f".repeat(64);
+        assert!(release.verify_maintenance_images("0.1.8", &commit, &updater, &helper).is_ok());
+        assert!(release.verify_maintenance_images("0.1.7", &commit, &updater, &helper).is_err());
+        assert!(release.verify_maintenance_images("0.1.8", &"1".repeat(40), &updater, &helper).is_err());
+        assert!(release.verify_maintenance_images("0.1.8", &commit, &helper, &helper).is_err());
+        assert!(release.verify_maintenance_images("0.1.8", &commit, &updater, &updater).is_err());
+        let mut without_updater = release;
+        without_updater.0.updater = None;
+        assert!(without_updater.verify_maintenance_images("0.1.8", &commit, &updater, &helper).is_err());
+    }
 
     #[test]
     fn go_home_override_and_legacy_selection() {

@@ -585,6 +585,89 @@ uses its historical top-level version and source_commit. The exact
 approved SHA256SUMS binds metadata, Worker, Updater and remaining
 distribution inventory. Verify all downloaded bytes before staging.
 
+The XU-01 dual-agent preflight is a read-only development step. It requires
+two distinct, independently approved enrollments, disjoint private homes and
+external approval files, plus the same exact immutable initial Worker/Updater
+bundle. The candidate Worker checks each enrollment with its existing approval
+verifier. For the maintenance enrollment it also requires the existing
+non-shell maintenance role and a canonical artifact root disjoint from its
+home. The local Updater entrypoint is `compat-check-dual-pair` (see its usage).
+This preflight does not enroll, start, stop, provision privileges, or approve
+either service. Existing DEV runtime and fixture restrictions are unchanged.
+XU-01 also provides the independent foreground Updater entrypoint
+`owner-maintenance-service HOME WORKER APPROVAL APPROVAL_SHA256 WORKER_SHA256 UPDATER_SHA256`.
+It requires the dedicated existing non-root account and the exact
+`mcp_worker_updater.service` cgroup. Provision the unit only under independent
+OS-owner approval, with a numeric non-root User, a separate private home,
+root-controlled readable immutable package and external 0444 approval,
+Type=simple and KillMode=control-group. No unit is installed or enabled by
+the entrypoint. The supervisor starts only the pinned Worker transport helper
+and reports the approved Updater parent image. The owner-managed maintenance observation connection defaults to loopback.
+A separate non-root `owner-maintenance-enroll` entrypoint uses a one-use
+Gateway enrollment token on stdin and the existing HTTPS enrollment route;
+it does not start services. To connect to an external HTTPS origin, its
+independent owner approval must explicitly include `maintenance_origin`
+matching the enrolled config exactly. That pin is rejected by execution-role
+compatibility startup and native installation. The observation agent retains
+only artifact collection; no shell, pair-proof, cross-update grant or service
+control is enabled. The DEV enrollment and trial transport guards remain
+unchanged.
+
+The local `compat-check-service` command uses the same approval and pair
+verification to observe the fixed Worker or Updater unit, exact process images,
+account, cgroup and parent/helper relationship. Its Lifecycle observer cannot
+start or stop either service or prove authenticated workload drain. A separately
+authorized OS service-control adapter, authenticated admission and durable
+owner-managed recovery remain prerequisites for live cross-update. The
+existing loopback grant now carries the verified local pair approval into the
+paired recovery contract, which rechecks the locked identities and artifact.
+Signed activation and rollback also require explicit stopped-state evidence
+after requesting a stop, before replacing the executable. Unconfirmed stop
+retains the recovery journal and current image; it is not a successful rollback.
+These checks do not confer OS authority. No policy, service unit, approval
+file or live enrollment is created by these commands.
+
+The proposed local authority is a dedicated root-owned
+`mcp_worker_maintenance_controller.service`, not direct systemctl access for
+either agent. The source-level `OwnerServiceController` lifecycle primitive
+is intentionally not routed from the CLI or MCP. It only stops and restores
+the same independently approved image; selector changes and candidate
+activation still require owner-managed recovery integration. The owner must
+review an immutable root-owned 0444 policy and approve provisioning separately.
+The policy contains a canonical transaction UUID, boot_id, target (worker or
+maintenance), worker and maintenance records, gateway_key_hex (independent
+32-byte Ed25519 public key), and root-owned private 0700 state_dir. Each
+endpoint record specifies home, worker, updater, approval, approval_sha256,
+worker_sha256, updater_sha256 and unit_sha256 (digest of the exact
+`systemctl cat --no-pager UNIT` output with NeedDaemonReload=no).
+Only worker_mcp.service and mcp_worker_updater.service are eligible.
+
+A separate domain mcp-owner-service-drain-v1 receipt must be signed by the
+independently pinned Gateway key, bind the policy digest, transaction, both
+enrollments, live process IDs, image hashes, connection generations and blocked
+phase, and expire within 30 seconds. DEV receipts are not accepted. The
+controller checks both live OS images and owner approvals, serializes access,
+and fsyncs a create-once transaction journal before requesting a stop.
+A stopped observation is required before restoring the same approved image.
+Ambiguous results retain the journal for independent owner reconciliation,
+not automatic retry. No signer or live receipt issuance route, controller unit,
+policy file, or privilege delegation is provisioned here. The authenticated
+owner-managed drain issuer and candidate activation integration remain
+required before cross-update activation.
+
+For the existing independent root console workflow, the compatibility
+selector transitions now write an atomic, create-once 0600 recovery record
+before changing the selector. The record lives beside the selector as
+.owner-managed-selector-recovery.json and contains the exact previous and
+attempted selector bytes, unit and home. It is removed only after a successful
+daemon-reload, stopped-state recheck and exact selector verification.
+If interrupted, the owner may invoke `compat-recover-selector HOME JOURNAL_SHA256`
+under the existing stopped-service and owner-lock guards, after reviewing the
+journal and independently checking its digest. Unknown selector bytes are
+not overwritten; new selector operations refuse a pending journal. This
+recovers the stopped selector transition, not a running candidate trial,
+and neither starts a service nor releases a Gateway maintenance fence.
+
 The isolated installation uses the existing private bundle directory with
 regular files binary, manifest and metadata (the latter two are the exact
 SHA256SUMS and RELEASE_METADATA.json bytes). No RSA material is required.

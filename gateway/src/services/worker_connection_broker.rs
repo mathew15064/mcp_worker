@@ -123,6 +123,12 @@ impl WorkerConnectionBroker {
         Ok(())
     }
 
+    /// A runtime blocked report alone is not an independently provisioned fence.
+    pub(crate) fn maintenance_fenced_for(&self,id:&str,transaction:Uuid)->bool {
+
+        self.maintenance_fences.get(id)==Some(&transaction)
+    }
+
     pub(crate) fn maintenance_fenced(&self,id:&str)->bool {
         self.maintenance_fences.contains_key(id) || self.connections.get(id)
             .and_then(|c|c.runtime_report.as_ref())

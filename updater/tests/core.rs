@@ -834,6 +834,282 @@ mod recovery_tests {
         lifecycle.require_running(&live).unwrap();
     }
 
+    // XU-01D: in-memory service state only. The existing recovery engine
+    // performs the real journal and disposable binary-copy operations.
+    // No systemd, signals, remote proof generation or service authority.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum SyntheticPhase { Previous, Stopped, Candidate }
+
+    struct SyntheticService<'a> {
+        root: &'a Path,
+        approval: &'a mcp_worker_updater::protocol::ApprovedFixture,
+        peer: bool,
+        phase: SyntheticPhase,
+        generation: u64,
+        drain_generation: Option<u64>,
+        fenced: bool,
+        active_jobs: usize,
+        fail_candidate: bool,
+        unconfirmed_stop: Option<SyntheticPhase>,
+        stops: usize,
+        starts: usize,
+    }
+
+    impl<'a> SyntheticService<'a> {
+        fn bind(root: &'a Path, approval: &'a mcp_worker_updater::protocol::ApprovedFixture,
+            peer: bool) -> io::Result<Self> {
+
+            let denied = || io::Error::new(io::ErrorKind::PermissionDenied, "synthetic approval binding differs");
+            if fs::read(root.join("fixture-only"))? != b"mcp-updater-disposable-fixture\n" {
+                return Err(denied());
+            }
+            let state: serde_json::Value = serde_json::from_slice(&fs::read(root.join("state.json"))?)
+                .map_err(io::Error::other)?;
+            let (id, digest) = if peer {
+                (approval.peer_id(), approval.peer_sha256())
+            } else {
+                (approval.target_id(), approval.previous_sha256())
+            };
+            if state["worker_id"].as_str() != Some(id)
+                || sha256(&fs::read(root.join("worker"))?) != digest {
+                return Err(denied());
+            }
+            Ok(Self { root, approval, peer, phase: SyntheticPhase::Previous,
+                generation: 1, drain_generation: None, fenced: false,
+                active_jobs: 0, fail_candidate: false, unconfirmed_stop: None, stops: 0, starts: 0 })
+        }
+
+        fn image(&self, path: &Path) -> io::Result<SyntheticPhase> {
+
+            if path != self.root.join("worker") {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "synthetic path differs"));
+            }
+            let digest = sha256(&fs::read(path)?);
+            if digest == if self.peer { self.approval.peer_sha256() } else { self.approval.previous_sha256() } {
+                Ok(SyntheticPhase::Previous)
+            } else if !self.peer && digest == self.approval.artifact_sha256() {
+                Ok(SyntheticPhase::Candidate)
+            } else {
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "synthetic image not approved"))
+            }
+        }
+
+        fn require_drain(&self) -> io::Result<()> {
+
+            if self.peer || !self.fenced || self.active_jobs != 0
+                || self.drain_generation != Some(self.generation) {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "synthetic drain not current"));
+            }
+            Ok(())
+        }
+    }
+
+    impl Lifecycle for SyntheticService<'_> {
+        fn binding(&self) -> String {
+
+            format!("synthetic-only:{}:{}:{}", self.root.display(), self.peer, self.approval.approval_sha256())
+        }
+
+        fn require_idle(&mut self, path: &Path) -> io::Result<()> {
+
+            self.require_running(path)?;
+            self.require_drain()
+        }
+
+        fn stop(&mut self, path: &Path) -> io::Result<()> {
+
+            let image = self.image(path)?;
+            if self.peer {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "synthetic peer read-only"));
+            }
+            if self.phase == SyntheticPhase::Stopped {
+                return Ok(());
+            }
+            if self.phase != image {
+                return Err(io::Error::other("synthetic running image differs"));
+            }
+            // The candidate has not been admitted for work; rollback is
+            // possible with the same fence, even without a new drain receipt.
+            if self.phase == SyntheticPhase::Previous {
+                self.require_drain()?;
+            } else if !self.fenced || self.active_jobs != 0 {
+                return Err(io::Error::other("synthetic candidate not fenced"));
+            }
+            if self.unconfirmed_stop == Some(self.phase) {
+                // A successful request is not proof that the service stopped.
+                return Ok(());
+            }
+            self.phase = SyntheticPhase::Stopped;
+            self.stops += 1;
+            Ok(())
+        }
+
+        fn start(&mut self, path: &Path) -> io::Result<()> {
+
+            let image = self.image(path)?;
+            if self.peer || self.phase != SyntheticPhase::Stopped || !self.fenced {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "synthetic start not authorized"));
+            }
+            if image == SyntheticPhase::Candidate && self.fail_candidate {
+                return Err(io::Error::other("synthetic candidate start failed"));
+            }
+            self.phase = image;
+            self.generation += 1;
+            self.starts += 1;
+            Ok(())
+        }
+
+        fn require_running(&mut self, path: &Path) -> io::Result<()> {
+
+            if self.phase != self.image(path)? {
+                return Err(io::Error::other("synthetic service not running"));
+            }
+            Ok(())
+        }
+
+        fn require_stopped(&mut self, path: &Path) -> io::Result<()> {
+
+            self.image(path)?;
+            if self.phase != SyntheticPhase::Stopped {
+                return Err(io::Error::other("synthetic service not stopped"));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn xu01d_synthetic_authorization_drain_and_recovery() {
+
+        use mcp_worker_updater::{protocol::ApprovedFixture, recovery::PairedFixturePeer};
+        for failure in ["stop", "start", "reconnect", "rollback-stop", "none"] {
+            let directory = tempfile::tempdir().unwrap();
+            let parent = fs::canonicalize(directory.path()).unwrap();
+            fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+            let target_root = parent.join("target");
+            let peer_root = parent.join("peer");
+            for root in [&target_root, &peer_root] {
+                fs::create_dir(root).unwrap();
+                fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let previous = executable(&target_root, "worker", "2.4.5", false);
+            let candidate = executable(&target_root, "fixture-new", "2.4.6", false);
+            let peer_bytes = executable(&peer_root, "worker", "2.4.5", false);
+            let fixture = Fixture::with_artifact(&candidate);
+            installation(&target_root, &fixture);
+            installation(&peer_root, &fixture);
+            let target_id = "11111111-1111-4111-8111-111111111111";
+            let peer_id = "22222222-2222-4222-8222-222222222222";
+            for (root, id) in [(&target_root, target_id), (&peer_root, peer_id)] {
+                fs::write(root.join("state.json"), serde_json::to_vec(&serde_json::json!({"worker_id":id})).unwrap()).unwrap();
+            }
+            let artifact = fixture.trust.verify(&fixture.target, &fixture.manifest,
+                &fixture.signature, &fixture.metadata, TARGET).unwrap();
+            let previous_pin = sha256(&previous);
+            let peer_pin = sha256(&peer_bytes);
+            let approval_bytes = serde_json::to_vec(&serde_json::json!({
+                "transaction":"eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+                "target":target_id,"peer":peer_id,"previous_sha256":previous_pin,
+                "peer_sha256":peer_pin,"version":artifact.release().version,
+                "artifact_sha256":artifact.sha256()
+            })).unwrap();
+            let approval_path = parent.join("approval.json");
+            fs::write(&approval_path, &approval_bytes).unwrap();
+            fs::set_permissions(&approval_path, fs::Permissions::from_mode(0o444)).unwrap();
+            assert!(ApprovedFixture::from_owner_approval(&approval_path, &"0".repeat(64), artifact.release()).is_err());
+            let approval = ApprovedFixture::from_owner_approval(&approval_path,
+                &sha256(&approval_bytes), artifact.release()).unwrap();
+            assert!(SyntheticService::bind(&peer_root, &approval, false).is_err());
+            let mut target = SyntheticService::bind(&target_root, &approval, false).unwrap();
+            let mut peer = SyntheticService::bind(&peer_root, &approval, true).unwrap();
+            let live = target_root.join("worker");
+            let peer_live = peer_root.join("worker");
+            assert!(target.stop(&live).is_err());
+            assert!(peer.stop(&peer_live).is_err());
+            assert!(target.start(&peer_live).is_err());
+            let transaction = Transaction::open(&target_root).unwrap();
+            let peer_tx = Transaction::open(&peer_root).unwrap();
+            let id = approval.transaction().replace('-', "");
+            let staged = stage(&artifact, &candidate[..], &target_root).unwrap();
+            assert!(transaction.prepare(&artifact, staged, &previous_pin, &id, "linux/amd64", &mut target).is_err());
+            assert!(!target_root.join("recovery.json").exists());
+            target.fenced = true;
+            target.drain_generation = Some(target.generation);
+            let staged = stage(&artifact, &candidate[..], &target_root).unwrap();
+            transaction.prepare(&artifact, staged, &previous_pin, &id, "linux/amd64", &mut target).unwrap();
+            let wrong_path=parent.join("wrong-approval.json");
+            let mut wrong:serde_json::Value=serde_json::from_slice(&approval_bytes).unwrap();
+            wrong["peer"]=serde_json::json!("33333333-3333-4333-8333-333333333333");
+            let wrong_bytes=serde_json::to_vec(&wrong).unwrap();
+            fs::write(&wrong_path,&wrong_bytes).unwrap();
+            fs::set_permissions(&wrong_path,fs::Permissions::from_mode(0o444)).unwrap();
+            let wrong_approval=ApprovedFixture::from_owner_approval(&wrong_path,&sha256(&wrong_bytes),artifact.release()).unwrap();
+            assert!(transaction.apply_approved_paired_fixture(PairedFixturePeer {
+                transaction:&peer_tx,sha256:&peer_pin,lifecycle:&mut peer
+            },&wrong_approval,&artifact,&mut target,|_,_,_|panic!("wrong peer identity must not activate")).is_err());
+            assert_eq!(target.stops,0);
+            assert_eq!(transaction.status().unwrap().phase,Phase::Staged);
+            // A stale drain and an active job must each refuse activation.
+            for (generation, jobs) in [(0, 0), (target.generation, 1)] {
+                target.drain_generation = Some(generation);
+                target.active_jobs = jobs;
+                assert!(transaction.apply_approved_paired_fixture(PairedFixturePeer {
+                    transaction: &peer_tx, sha256: &peer_pin, lifecycle: &mut peer
+                }, &approval, &artifact, &mut target, |_, _, _| panic!("undrained service must not activate")).is_err());
+                assert_eq!(transaction.status().unwrap().phase, Phase::Staged);
+                assert_eq!(target.stops, 0);
+                assert_eq!(target.starts, 0);
+                assert_eq!(fs::read(&live).unwrap(), previous);
+            }
+            target.active_jobs = 0;
+            target.drain_generation = Some(target.generation);
+            target.fail_candidate = failure == "start";
+            target.unconfirmed_stop = match failure {
+                "stop"=>Some(SyntheticPhase::Previous),
+                "rollback-stop"=>Some(SyntheticPhase::Candidate),
+                _=>None,
+            };
+            let result = transaction.apply_approved_paired_fixture(PairedFixturePeer {
+                transaction: &peer_tx, sha256: &peer_pin, lifecycle: &mut peer
+            }, &approval, &artifact, &mut target, |_, digest, service| {
+                assert_eq!(digest, approval.artifact_sha256());
+                assert_eq!(service.phase, SyntheticPhase::Candidate);
+                if matches!(failure,"reconnect"|"rollback-stop") {
+                    return Err(io::Error::other("synthetic reconnect rejected"));
+                }
+                Ok(())
+            });
+            if matches!(failure,"stop"|"rollback-stop") {
+                assert!(result.is_err());
+                if failure=="stop" {
+                    assert_eq!(transaction.status().unwrap().phase,Phase::Applying);
+                    assert_eq!(fs::read(&live).unwrap(),previous);
+                    assert_eq!(target.starts,0);
+                } else {
+                    assert_eq!(transaction.status().unwrap().phase,Phase::Verifying);
+                    assert_eq!(fs::read(&live).unwrap(),candidate);
+                }
+                // Recovery cannot claim success while the target is still
+                // running. Retain the journal and image until proof is possible.
+                target.unconfirmed_stop=None;
+                transaction.recover(&mut target).unwrap();
+            } else if failure == "none" {
+                result.unwrap();
+                assert_eq!(transaction.status().unwrap().phase, Phase::Verifying);
+                transaction.recover(&mut target).unwrap();
+            } else {
+                assert!(result.is_err());
+            }
+            assert_eq!(transaction.status().unwrap().phase, Phase::RolledBack);
+            assert_eq!(target.phase, SyntheticPhase::Previous);
+            assert_eq!(fs::read(&live).unwrap(), previous);
+            assert_eq!(fs::read(target_root.join("release-version")).unwrap(), b"2.4.5");
+            assert_eq!(fs::read(&peer_live).unwrap(), peer_bytes);
+            assert_eq!((peer.stops, peer.starts, peer.generation), (0, 0, 1));
+            assert_eq!(peer.phase, SyntheticPhase::Previous);
+            assert!(transaction.recover(&mut target).is_err());
+        }
+    }
+
     #[test]
     fn paired_fixture_trial_preserves_peer_and_rolls_back_failed_reconnect() {
         // Independently exercise the signed transaction and interrupted

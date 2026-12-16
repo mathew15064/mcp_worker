@@ -54,6 +54,10 @@ pub(crate) struct Approval {
     pub manifest_sha256: String,
     pub binary_sha256: String,
     pub updater: Option<ToolPin>,
+    // A separate OS-owner pin for an observation-only maintenance enrollment.
+    // Old approvals remain unchanged and do not authorize a remote origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance_origin: Option<String>,
 }
 
 #[cfg(target_os = "linux")]
@@ -122,6 +126,12 @@ impl Approval {
             || compare_versions(&self.version, &self.version).is_err()
         {
             return Err(denied());
+        }
+        if let Some(origin) = &self.maintenance_origin {
+            if platform != "linux/amd64" || self.updater.is_none() {
+                return Err(denied());
+            }
+            crate::config::validate_origin(origin)?;
         }
         if let Some(updater) = &self.updater {
             if compare_versions(&self.version, "3.0.0")?.is_lt()
@@ -476,6 +486,7 @@ mod windows_tests {
             commit: "b".repeat(40),
             manifest_sha256: "0".repeat(64),
             binary_sha256: hash(&binary),
+            maintenance_origin: None,
             updater: Some(ToolPin {
                 version: "0.1.2".into(),
                 commit: "c".repeat(40),
@@ -612,6 +623,7 @@ mod tests {
             binary_sha256: "626f1be14bbadb3bdf1a97031cffe3ebcfeac46e7e9cd568f524290ee1c0e3ba"
                 .into(),
             updater: None,
+            maintenance_origin: None,
         }
     }
 
