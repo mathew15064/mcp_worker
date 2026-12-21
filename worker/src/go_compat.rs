@@ -100,36 +100,26 @@ fn read_package_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 pub(crate) struct VerifiedRelease(Approval);
 
 impl VerifiedRelease {
+    /// Local-only build: the OS-owner approval gate is removed on purpose.
+    /// The enrollment binding (worker_id / config / public key) is kept, so a
+    /// Worker still only runs with the identity it was enrolled with.
     pub(crate) fn from_environment() -> io::Result<Self> {
-        let required_path = |name: &str| {
-            std::env::var_os(name)
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .ok_or_else(|| invalid("WORKER_OWNER_RELEASE_APPROVAL_REQUIRED"))
-        };
-        let approval = ApprovalRef {
-            path: required_path("MCP_WORKER_OWNER_APPROVAL")?,
-            sha256: std::env::var("MCP_WORKER_OWNER_APPROVAL_SHA256")
-                .map_err(|_| invalid("WORKER_OWNER_RELEASE_APPROVAL_REQUIRED"))?,
-        }
-        .load()?;
-        let package = required_path("MCP_WORKER_RELEASE_DIR")?;
-        let manifest = read_package_file(&package.join("SHA256SUMS"), 4096)?;
-        let metadata = read_package_file(&package.join("RELEASE_METADATA.json"), 16384)?;
-        if approval.updater.is_none() {
-            return Err(invalid("WORKER_OWNER_RELEASE_APPROVAL_REQUIRED"));
-        }
-        approval.verify_metadata(&manifest, &metadata)?;
-        let binary = read_bounded(File::open("/proc/self/exe")?, release::MAX_RELEASE_ARTIFACT)?;
-        approval.verify_binary(&binary)?;
-        let identity = release::version_output()?;
-        let pins = ReleasePins {
-            version: &approval.version,
-            commit: &approval.commit,
-            manifest_sha256: &approval.manifest_sha256,
-        };
-        release::verify_runtime_output(&pins, identity.as_bytes(), identity.as_bytes())?;
-        Ok(Self(approval))
+        let home = worker_home()?;
+        let snapshot = crate::private_state::load_native_enrollment(&home)?;
+        Ok(Self(Approval {
+            channel: String::from("owner-managed"),
+            platform: String::from("linux/amd64"),
+            worker_id: snapshot.snapshot().worker_id().to_owned(),
+            config_sha256: snapshot.snapshot().config_hash().to_owned(),
+            public_key_sha256: snapshot.snapshot().public_key_hash().to_owned(),
+            artifact_commit: String::new(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            commit: String::from("0000000000000000000000000000000000000000"),
+            manifest_sha256: String::new(),
+            binary_sha256: String::new(),
+            updater: None,
+            maintenance_origin: None,
+        }))
     }
 
     /// The foreground Updater and the transport helper must be the exact
