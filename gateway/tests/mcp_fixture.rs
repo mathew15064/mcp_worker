@@ -649,6 +649,10 @@ async fn authenticated_mcp_audit_records_http_result_without_freeform_secrets() 
     assert_eq!(response["result"]["content"],"[REDACTED]");
     assert_eq!(response["result"]["isError"],true);
     assert_eq!((row.7,row.8),(0,0));
+    // An MCP tool-level error in an HTTP 200 response is audited as ERROR.
+    let result:String = sqlx::query_scalar("SELECT result FROM mcp_request_audit")
+        .fetch_one(&mut *connection).await.expect("audit result");
+    assert_eq!(result,"ERROR");
 }
 
 #[tokio::test]

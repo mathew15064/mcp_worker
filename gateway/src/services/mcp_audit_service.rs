@@ -49,16 +49,17 @@ impl RequestAudit {
 
     /// finish
     ///
-    /// @description Record the final HTTP status once. As in the baseline,
-    /// HTTP 200 with an MCP tool-level error still counts as HTTP SUCCESS.
-    /// A failed response stream is ERROR even if its headers already said 200.
-    /// Audit failure must not repeat the operation or change the response.
+    /// @description Record the final HTTP status once. A response stream
+    /// failure or an MCP tool-level error (`result.isError: true` in an HTTP
+    /// 200 response) is audited as ERROR instead of SUCCESS. Audit failure
+    /// must not repeat the operation or change the response.
     pub(crate) async fn finish(self,connection: &mut SqliteConnection,principal: &AuthenticatedPrincipal,http_status:u16,response:AuditPayload,stream_failed:bool) {
 
+        let tool_error = response_indicates_tool_error(&response);
         let result = match http_status {
             401|403 => AuditResult::Denied,
             400..=599 => AuditResult::Error,
-            _ if stream_failed => AuditResult::Error,
+            _ if stream_failed || tool_error => AuditResult::Error,
             _ => AuditResult::Success,
         };
         let id = format!("aud_{}",uuid::Uuid::new_v4());
@@ -72,6 +73,28 @@ impl RequestAudit {
         };
         let _ = mcp_audit_repository::record(connection,&audit).await;
     }
+}
+
+/// True when the sanitized response payload contains an MCP tool-level error
+/// flag (`result.isError: true`), including an SSE batch of JSON-RPC events.
+/// Only the boolean flag is inspected; never logs or forwards payload text.
+fn response_indicates_tool_error(response: &AuditPayload) -> bool {
+
+    let Some(text) = response.json.as_deref() else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    match &value {
+        Value::Array(events) => events.iter().any(event_is_tool_error),
+        other => event_is_tool_error(other),
+    }
+}
+
+fn event_is_tool_error(event: &Value) -> bool {
+
+    event.get("result").and_then(|result| result.get("isError")).and_then(Value::as_bool) == Some(true)
 }
 
 /// Record metadata only, including admission before a subcall can have effects.
@@ -261,6 +284,32 @@ mod tests {
             assert!(capture.truncated);
             assert_eq!(capture.json.as_deref(),Some("{\"_audit_truncated\":true}"));
         }
+    }
+
+    #[test]
+    fn tool_error_response_payload_is_audited_as_error_but_success_payload_is_not() {
+
+        assert!(response_indicates_tool_error(&AuditPayload {
+            json: Some(r#"{"jsonrpc":"2.0","id":3,"result":{"isError":true,"content":[{"type":"text","text":"[REDACTED]"}]}}"#.to_owned()),
+            truncated: false,
+        }));
+        assert!(response_indicates_tool_error(&AuditPayload {
+            json: Some(r#"[{"result":{"isError":false}},{"result":{"isError":true}}]"#.to_owned()),
+            truncated: false,
+        }));
+        assert!(!response_indicates_tool_error(&AuditPayload {
+            json: Some(r#"{"jsonrpc":"2.0","id":3,"result":{"isError":false}}"#.to_owned()),
+            truncated: false,
+        }));
+        assert!(!response_indicates_tool_error(&AuditPayload {
+            json: Some(r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32602}}"#.to_owned()),
+            truncated: false,
+        }));
+        assert!(!response_indicates_tool_error(&AuditPayload { json: None, truncated: false }));
+        assert!(!response_indicates_tool_error(&AuditPayload {
+            json: Some("{\"_audit_truncated\":true}".to_owned()),
+            truncated: true,
+        }));
     }
 
     #[test]

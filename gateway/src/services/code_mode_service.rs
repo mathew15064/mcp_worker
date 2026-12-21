@@ -39,6 +39,7 @@ enum Frame {
     Call {name:String,arguments:Map<String,Value>},
     Parallel {calls:Vec<ParallelCall>},
     Return {value:Value},
+    Error,
 }
 
 #[derive(Deserialize)]
@@ -93,9 +94,11 @@ where F:FnMut(String,Map<String,Value>)->Fut,
                 match frame {
                     Frame::Call {name,mut arguments}=>{
                         if calls>=MAX_CALLS {return Err(ToolFailure("CODE_MODE_LIMIT"));}
-                        if !crate::mcp_tools::LEGACY_TOOLS.contains(&name.as_str())
-                            || arguments.contains_key("worker") || arguments.contains_key("profile") {
-                            return Err(ToolFailure("CODE_MODE_TOOL_DENIED"));
+                        if !crate::mcp_tools::LEGACY_TOOLS.contains(&name.as_str()) {
+                            return Err(ToolFailure("CODE_MODE_TOOL_DENIED: nested tool is not supported by code_mode."));
+                        }
+                        if arguments.contains_key("worker") || arguments.contains_key("profile") {
+                            return Err(ToolFailure("CODE_MODE_TOOL_DENIED: omit worker and profile from nested calls; code_mode binds the workflow to the explicit top-level worker."));
                         }
                         if name!="runtime_info" && name!="terminal_list" {
                             arguments.insert("worker".to_owned(),Value::String(args.worker.clone()));
@@ -113,9 +116,11 @@ where F:FnMut(String,Map<String,Value>)->Fut,
                         }
                         // Validate the whole read-only batch before starting any subcall.
                         for call in &mut batch {
-                            if !PARALLEL_READ_TOOLS.contains(&call.name.as_str())
-                                || call.arguments.contains_key("worker") || call.arguments.contains_key("profile") {
-                                return Err(ToolFailure("CODE_MODE_TOOL_DENIED"));
+                            if !PARALLEL_READ_TOOLS.contains(&call.name.as_str()) {
+                                return Err(ToolFailure("CODE_MODE_PARALLEL_TOOL_NOT_ALLOWED: tools.parallel() accepts only read-only tools (runtime_info, terminal_list, file_read, code_search, repo_snapshot, git_diff, artifact_collect, process_status, process_logs). Call other tools sequentially inside the code_mode workflow instead of using tools.parallel(). This is not an OAuth or scope failure."));
+                            }
+                            if call.arguments.contains_key("worker") || call.arguments.contains_key("profile") {
+                                return Err(ToolFailure("CODE_MODE_TOOL_DENIED: omit worker and profile from nested calls; code_mode binds the workflow to the explicit top-level worker."));
                             }
                             if call.name!="runtime_info" && call.name!="terminal_list" {
                                 call.arguments.insert("worker".to_owned(),Value::String(args.worker.clone()));
@@ -132,6 +137,9 @@ where F:FnMut(String,Map<String,Value>)->Fut,
                         let bytes=serde_json::to_vec(&value).map_err(|_|ToolFailure("CODE_MODE_INVALID_FRAME"))?;
                         if bytes.len()>OUTPUT_BYTES {return Err(ToolFailure("CODE_MODE_LIMIT"));}
                         return Ok(json!({"value":value,"tool_calls":calls}));
+                    }
+                    Frame::Error=>{
+                        return Err(ToolFailure("CODE_MODE_SCRIPT_ERROR: JavaScript threw, has a syntax error, or used await/async. The script is a synchronous function body and completed prior effects are not rolled back."));
                     }
                 }
             }
@@ -249,7 +257,20 @@ fn child_main()->Result<(),Box<dyn std::error::Error>> {
             // The script is a function body. Synchronous tool calls yield to the
             // Rust parent over pipes; no async or module loader is installed.
             let script=format!("JSON.stringify((function(){{'use strict';\n{code}\n}})())");
-            let value:String=ctx.eval(script)?;
+            let value:String=match ctx.eval(script) {
+                Ok(value)=>value,
+                Err(_)=>{
+                    // A synchronous script failure (syntax error, throw, or
+                    // await/async) is reported as its own frame so the parent
+                    // does not misclassify it as a runner crash. No script
+                    // text or host error detail is forwarded.
+                    let frame=serde_json::to_string(&json!({"kind":"error"}))?;
+                    let mut stdout=std::io::stdout().lock();
+                    writeln!(stdout,"{frame}")?;
+                    stdout.flush()?;
+                    return Ok(());
+                }
+            };
             if value.len()>OUTPUT_BYTES {return Err("output limit".into());}
             let result:Value=serde_json::from_str(&value)?;
             let frame=serde_json::to_string(&json!({"kind":"return","value":result}))?;

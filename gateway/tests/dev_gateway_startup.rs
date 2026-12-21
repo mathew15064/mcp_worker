@@ -601,12 +601,15 @@ async fn actual_dev_executable_serves_existing_ui_and_protected_backend() {
         "code":"return tools.parallel([{name:'runtime_info'},{name:'workspace_exec',arguments:{command:'true'}}]);"
     }})).await;
     assert_eq!(denied["isError"],true);
-    assert!(denied.to_string().contains("CODE_MODE_TOOL_DENIED"));
+    assert!(denied.to_string().contains("CODE_MODE_PARALLEL_TOOL_NOT_ALLOWED"),"{denied}");
+    assert!(denied.to_string().contains("sequentially"),"{denied}");
+    println!("PASS: parallel batch rejects non-read-only tools with an actionable sequential hint");
     let worker="00000000-0000-0000-0000-000000000000";
     for (code,timeout,expected) in [
         ("while(true){}",150,"CODE_MODE_TIMEOUT"),
         ("for(let i=0;i<21;i++)tools.terminal_list(); return 1;",10000,"CODE_MODE_LIMIT"),
         ("return 'x'.repeat(200000);",10000,"CODE_MODE_RUNNER_FAILED"),
+        ("throw new Error('fixture');",10000,"CODE_MODE_SCRIPT_ERROR"),
     ] {
         let result=rpc_raw(&client,&origin,&access,"tools/call",json!({"name":"code_mode","arguments":{
             "worker":worker,"timeout_ms":timeout,"code":code
