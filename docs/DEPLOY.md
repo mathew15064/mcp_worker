@@ -132,3 +132,15 @@ pkill -f "http.server 8200"
 - `mcp-peer` source is `/root/dev/peer` on arch; binary at
   `/root/worker-peer/mcp-peer` on interdata.
 - Gateway is not rebuilt here; it runs as a Docker container on interdata.
+
+## Host requirement: ripgrep
+
+`code_search` shells out to `rg` on the Worker host. Install it once per host:
+
+```sh
+apt-get install -y --no-install-recommends ripgrep
+```
+
+Without it `code_search` fails with `RIPGREP_NOT_AVAILABLE`. Gateway 4.1.7
+composes `rg --json --line-number --no-heading --max-count N ... .` and parses
+the JSON stream, so any modern ripgrep (13.0.0 tested) works.
