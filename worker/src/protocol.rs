@@ -86,6 +86,10 @@ pub enum WorkerMessage {
         executable_sha256: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pair_maintenance: Option<serde_json::Value>,
+        /// Stable per-machine identifier: SHA-256 of machine-id + hostname.
+        /// Reported so the gateway can group the Workers that share a host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_id: Option<String>,
         capabilities: Vec<String>,
     },
     Result {
@@ -186,4 +190,50 @@ impl std::io::Write for BoundedMessage {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+/// host_id — stable identifier for the machine this Worker runs on.
+///
+/// SHA-256 of `/etc/machine-id` (or the D-Bus fallback) plus the hostname.
+/// Both are stable across reboots and across Worker restarts; the digest
+/// keeps raw machine identity off the wire. Returns None when neither source
+/// is readable — the gateway then falls back to name-based grouping.
+pub fn host_id() -> Option<String> {
+    let machine = std::fs::read_to_string("/etc/machine-id")
+        .or_else(|_| std::fs::read_to_string("/var/lib/dbus/machine-id"))
+        .map(|s| s.trim().to_string())
+        .ok()
+        .filter(|s| !s.is_empty());
+    let host = hostname();
+    let mut material = String::new();
+    if let Some(machine) = &machine {
+        material.push_str(machine);
+    }
+    if let Some(host) = &host {
+        material.push('|');
+        material.push_str(host);
+    }
+    if material.is_empty() {
+        return None;
+    }
+    let digest = ring::digest::digest(&ring::digest::SHA256, material.as_bytes());
+    Some(digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(unix)]
+fn hostname() -> Option<String> {
+    let mut buffer = [0u8; 256];
+    // SAFETY: buffer is a valid writable array of the length we pass.
+    let rc = unsafe { libc::gethostname(buffer.as_mut_ptr() as *mut libc::c_char, buffer.len()) };
+    if rc != 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|byte| *byte == 0).unwrap_or(buffer.len());
+    let text = String::from_utf8_lossy(&buffer[..end]).trim().to_string();
+    if text.is_empty() { None } else { Some(text) }
+}
+
+#[cfg(not(unix))]
+fn hostname() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok().filter(|name| !name.is_empty())
 }

@@ -94,6 +94,10 @@ pub struct HeartbeatRuntime {
     executable_sha256: Value,
     #[serde(default)]
     pair_maintenance: Value,
+    /// Stable per-machine identifier reported by newer Workers (SHA-256 of
+    /// machine-id + hostname). Optional: older Workers omit it.
+    #[serde(default)]
+    host_id: Value,
 }
 
 #[derive(Clone,Serialize,Deserialize,Debug,PartialEq,Eq)]
@@ -137,6 +141,9 @@ pub struct RuntimeReport {
     pub connection_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pair_maintenance: Option<PairMaintenance>,
+    /// Grouping hint only: never authorization or proof of authenticity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -207,10 +214,14 @@ pub fn runtime_report(runtime: &HeartbeatRuntime, now: DateTime<Utc>) -> Option<
         _ => (None, None),
     };
     let pair_maintenance=serde_json::from_value::<PairMaintenance>(runtime.pair_maintenance.clone()).ok().filter(PairMaintenance::valid);
+    // host_id is a grouping hint only: bounded hex digest, never a credential.
+    let host_id = runtime.host_id.as_str()
+        .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_owned);
     let report = RuntimeReport {
         pair_maintenance,
         version, commit, platform, uptime_seconds, update_check_supported,
-        process_id, executable_sha256, connection_id: None,
+        process_id, executable_sha256, connection_id: None, host_id,
         reported_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
     };
 

@@ -40,6 +40,8 @@ export interface WorkerRuntimeReport {
   uptime_seconds: number | null;
   update_check_supported: boolean;
   reported_at: string;
+  /** SHA-256 of machine-id + hostname. Grouping hint only, never authorization. */
+  host_id?: string | null;
 }
 export interface Worker {
   id: string;

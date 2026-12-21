@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Activity, Ban, CircleCheck, Copy, KeyRound, Pencil, Plus, RefreshCw, ScanSearch, Server, ShieldCheck, ShieldX, Trash2 } from 'lucide-react';
+import { Activity, Ban, ChevronDown, ChevronRight, CircleCheck, Copy, KeyRound, Pencil, Plus, RefreshCw, ScanSearch, Server, ShieldCheck, ShieldX, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { WorkerInstallGuide } from '@/components/worker-install-guide';
 import { RowActions } from '@/components/row-actions';
@@ -99,6 +99,172 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
   const base = personal ? '/account' : '/admin';
   const releaseApproved = state?.data.release?.productionDistributionApproved === true;
   const canEnroll = !personal || (state?.data.personalEnrollmentEnabled ?? false);
+
+  // Workers on the same machine share one group. host_id comes from the
+  // Worker's own heartbeat (SHA-256 of machine-id + hostname); when a Worker
+  // has not reported it yet (offline, older build) fall back to the '-b'
+  // naming convention so both Workers still land in the same group.
+  const [expandedHosts, setExpandedHosts] = useState<Record<string, boolean>>({});
+  const baseName = (name: string) => name.replace(/-b$/i, '');
+  const knownHostByBase = new Map<string, string>();
+  for (const worker of workers) {
+    const hostId = worker.runtime_report?.host_id;
+    if (hostId) knownHostByBase.set(baseName(worker.name), hostId);
+  }
+  const hostKeyOf = (worker: (typeof workers)[number]) => {
+    const hostId = worker.runtime_report?.host_id || knownHostByBase.get(baseName(worker.name));
+    return hostId ? 'host:' + hostId : 'name:' + baseName(worker.name);
+  };
+  const hostGroups = (() => {
+    const groups = new Map<string, { key: string; label: string; workers: typeof visible }>();
+    for (const worker of visible) {
+      const key = hostKeyOf(worker);
+      const existing = groups.get(key);
+      if (existing) {
+        existing.workers.push(worker);
+        if (worker.name.length < existing.label.length) existing.label = worker.name;
+      } else {
+        groups.set(key, { key, label: worker.name, workers: [worker] });
+      }
+    }
+    return [...groups.values()];
+  })();
+  const renderWorkerRow = (worker: (typeof visible)[number]) => (
+<TableRow key={worker.id}>
+                        <TableCell>
+                          <div className="flex items-center gap-2">
+                            <div className="grid size-8 shrink-0 place-items-center rounded-md border">
+                              <Server className="size-4 text-muted-foreground" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="break-words text-sm font-medium">{worker.name}</p>
+                              <button
+                                type="button"
+                                title={worker.id}
+                                aria-label={'Copy Worker ID for ' + worker.name}
+                                className="flex max-w-full md:max-w-52 items-center gap-1 text-left font-mono text-[11px] text-muted-foreground hover:text-foreground"
+                                onClick={() => {
+                                  void navigator.clipboard.writeText(worker.id)
+                                    .then(() => toast.success('Worker ID copied'))
+                                    .catch(() => toast.error('Copy failed'));
+                                }}
+                              >
+                                <span className="min-w-0 truncate">{worker.id}</span>
+                                <Copy className="size-3 shrink-0" />
+                              </button>
+                            </div>
+                          </div>
+                        </TableCell>
+                        <TableCell data-label="Status">
+                          <StatusBadge status={worker.connected ? 'online' : 'offline'} />
+                          {!worker.enabled && (
+                            <Badge variant="outline" className="ms-1">
+                              Disabled
+                            </Badge>
+                          )}
+                        </TableCell>
+                        <TableCell data-label="Version / build" data-worker-runtime>
+                          {worker.connected && worker.runtime_report ? (
+                            <div className="min-w-28 space-y-1">
+                              <p className="text-sm font-medium">{worker.runtime_report.version ? 'v' + worker.runtime_report.version : 'Unknown version'}</p>
+                              <p className="text-xs text-muted-foreground">{worker.runtime_report.platform || 'Unknown platform'}</p>
+                              <p className="font-mono text-[11px] text-muted-foreground" title={worker.runtime_report.commit || undefined}>
+                                {worker.runtime_report.commit?.slice(0, 12) || 'Build not reported'}
+                              </p>
+                              {worker.runtime_report.uptime_seconds != null && (
+                                <p className="text-[11px] text-muted-foreground">Uptime {Math.floor(worker.runtime_report.uptime_seconds / 60)} min</p>
+                              )}
+                              <p className="sr-only">Reported by Worker</p>
+                            </div>
+                          ) : <span className="text-xs text-muted-foreground">{worker.connected ? 'Awaiting runtime report' : 'Unknown (offline)'}</span>}
+                        </TableCell>
+                        {!personal && (
+                          <TableCell data-label="Update" data-worker-update>
+                            <div className="min-w-36 max-w-52 space-y-2 whitespace-normal">
+                              <p className="text-xs text-muted-foreground">
+                                {!worker.connected ? 'Offline' : !worker.runtime_report?.update_check_supported ? 'Legacy / check unsupported' : 'No approved update'}
+                              </p>
+                              <div className="flex flex-wrap gap-1">
+                                <Button size="sm" variant="outline" disabled={!worker.enabled || !worker.connected || checkingUpdate !== null} onClick={() => void checkUpdate(worker.id)}>
+                                  {checkingUpdate === worker.id ? 'Checking…' : 'Check update'}
+                                </Button>
+                                <Button size="sm" disabled title="Verified update package and native migration are not approved">Update</Button>
+                              </div>
+                              {updateChecks[worker.id] && <p className="text-[11px] text-muted-foreground">Last check: {updateChecks[worker.id]}</p>}
+                            </div>
+                          </TableCell>
+                        )}
+                        <TableCell data-label="Isolation">
+                          <StatusBadge status={worker.execution_mode === 'hosted' ? 'Retired' : worker.execution_mode === 'personal' ? 'Personal' : 'Legacy'} />
+                        </TableCell>
+                        <TableCell data-label="Last seen" className="text-xs text-muted-foreground">
+                          {worker.last_seen_at
+                            ? new Date(worker.last_seen_at).toLocaleString()
+                            : 'Never'}
+                        </TableCell>
+                        <TableCell>
+                          <div className="grid grid-cols-2 gap-2 md:block">
+                          <Button className="min-w-0 md:hidden" variant="outline" disabled={working !== null || !worker.enabled} onClick={() => void probe(worker.id)}>
+                            <ScanSearch className="size-4" />{working === worker.id ? 'Checking…' : 'Check connection'}
+                          </Button>
+                          <RowActions
+                            resource={worker.name}
+                            actions={[
+                              {
+                                kind: 'callback',
+                                label: working === worker.id ? 'Checking…' : 'Probe',
+                                icon: ScanSearch,
+                                disabled: working === worker.id,
+                                onSelect: () => { void probe(worker.id); },
+                              },
+                              {
+                                kind: 'form',
+                                label: 'Rename',
+                                icon: Pencil,
+                                title: 'Rename Worker',
+                                action: base + '/workers/' + encodeURIComponent(worker.id) + '/edit',
+                                children: (
+                                  <Field label="Worker name">
+                                    <Input
+                                      name="name"
+                                      defaultValue={worker.name}
+                                      required
+                                      maxLength={100}
+                                    />
+                                  </Field>
+                                ),
+                              },
+                              {
+                                kind: 'confirm',
+                                label: worker.enabled ? 'Disable' : 'Enable',
+                                icon: worker.enabled ? Ban : CircleCheck,
+                                action: base + '/workers/' + encodeURIComponent(worker.id) + '/' +
+                                  (worker.enabled ? 'disable' : 'enable'),
+                              },
+                              {
+                                kind: 'confirm',
+                                label: 'Remove',
+                                icon: Trash2,
+                                action: base + '/workers/' + encodeURIComponent(worker.id) + '/remove',
+                                title: 'Uninstall and remove Worker?',
+                                description: 'The Worker must be online to safely uninstall itself.',
+                                destructive: true,
+                              },
+                              {
+                                kind: 'confirm',
+                                label: 'Force remove',
+                                icon: ShieldX,
+                                action: base + '/workers/' + encodeURIComponent(worker.id) + '/force-remove',
+                                title: 'Force delete Worker record?',
+                                description: 'Remote files may remain on the Worker machine.',
+                                destructive: true,
+                              },
+                            ]}
+                          />
+                          </div>
+                        </TableCell>
+                      </TableRow>
+  );
 
   // Presence polling uses the existing read-only status endpoint, not UI state:
   // refreshing the latter would consume one-time enrollment tokens and flash data.
@@ -292,142 +458,31 @@ export function WorkersPage({ personal = false }: { personal?: boolean }) {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {visible.map((worker) => (
-                      <TableRow key={worker.id}>
-                        <TableCell>
-                          <div className="flex items-center gap-2">
-                            <div className="grid size-8 shrink-0 place-items-center rounded-md border">
-                              <Server className="size-4 text-muted-foreground" />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="break-words text-sm font-medium">{worker.name}</p>
-                              <button
-                                type="button"
-                                title={worker.id}
-                                aria-label={'Copy Worker ID for ' + worker.name}
-                                className="flex max-w-full md:max-w-52 items-center gap-1 text-left font-mono text-[11px] text-muted-foreground hover:text-foreground"
-                                onClick={() => {
-                                  void navigator.clipboard.writeText(worker.id)
-                                    .then(() => toast.success('Worker ID copied'))
-                                    .catch(() => toast.error('Copy failed'));
-                                }}
-                              >
-                                <span className="min-w-0 truncate">{worker.id}</span>
-                                <Copy className="size-3 shrink-0" />
-                              </button>
-                            </div>
-                          </div>
-                        </TableCell>
-                        <TableCell data-label="Status">
-                          <StatusBadge status={worker.connected ? 'online' : 'offline'} />
-                          {!worker.enabled && (
-                            <Badge variant="outline" className="ms-1">
-                              Disabled
-                            </Badge>
-                          )}
-                        </TableCell>
-                        <TableCell data-label="Version / build" data-worker-runtime>
-                          {worker.connected && worker.runtime_report ? (
-                            <div className="min-w-28 space-y-1">
-                              <p className="text-sm font-medium">{worker.runtime_report.version ? 'v' + worker.runtime_report.version : 'Unknown version'}</p>
-                              <p className="text-xs text-muted-foreground">{worker.runtime_report.platform || 'Unknown platform'}</p>
-                              <p className="font-mono text-[11px] text-muted-foreground" title={worker.runtime_report.commit || undefined}>
-                                {worker.runtime_report.commit?.slice(0, 12) || 'Build not reported'}
-                              </p>
-                              {worker.runtime_report.uptime_seconds != null && (
-                                <p className="text-[11px] text-muted-foreground">Uptime {Math.floor(worker.runtime_report.uptime_seconds / 60)} min</p>
-                              )}
-                              <p className="sr-only">Reported by Worker</p>
-                            </div>
-                          ) : <span className="text-xs text-muted-foreground">{worker.connected ? 'Awaiting runtime report' : 'Unknown (offline)'}</span>}
-                        </TableCell>
-                        {!personal && (
-                          <TableCell data-label="Update" data-worker-update>
-                            <div className="min-w-36 max-w-52 space-y-2 whitespace-normal">
-                              <p className="text-xs text-muted-foreground">
-                                {!worker.connected ? 'Offline' : !worker.runtime_report?.update_check_supported ? 'Legacy / check unsupported' : 'No approved update'}
-                              </p>
-                              <div className="flex flex-wrap gap-1">
-                                <Button size="sm" variant="outline" disabled={!worker.enabled || !worker.connected || checkingUpdate !== null} onClick={() => void checkUpdate(worker.id)}>
-                                  {checkingUpdate === worker.id ? 'Checking…' : 'Check update'}
-                                </Button>
-                                <Button size="sm" disabled title="Verified update package and native migration are not approved">Update</Button>
+                    {hostGroups.map((group) => {
+                      const open = expandedHosts[group.key] === true;
+                      const connectedCount = group.workers.filter(worker => worker.connected).length;
+                      return (
+                        <Fragment key={group.key}>
+                          <TableRow
+                            className="cursor-pointer bg-muted/30 hover:bg-muted/50"
+                            onClick={() => setExpandedHosts(prev => ({ ...prev, [group.key]: !open }))}
+                            aria-expanded={open}
+                          >
+                            <TableCell colSpan={personal ? 6 : 7}>
+                              <div className="flex items-center gap-2">
+                                {open ? <ChevronDown className="size-4 text-muted-foreground" /> : <ChevronRight className="size-4 text-muted-foreground" />}
+                                <span className="text-sm font-medium">{group.label}</span>
+                                <Badge variant="outline">{group.workers.length} Worker{group.workers.length === 1 ? '' : 's'}</Badge>
+                                <span className="text-xs text-muted-foreground">
+                                  {connectedCount}/{group.workers.length} connected
+                                </span>
                               </div>
-                              {updateChecks[worker.id] && <p className="text-[11px] text-muted-foreground">Last check: {updateChecks[worker.id]}</p>}
-                            </div>
-                          </TableCell>
-                        )}
-                        <TableCell data-label="Isolation">
-                          <StatusBadge status={worker.execution_mode === 'hosted' ? 'Retired' : worker.execution_mode === 'personal' ? 'Personal' : 'Legacy'} />
-                        </TableCell>
-                        <TableCell data-label="Last seen" className="text-xs text-muted-foreground">
-                          {worker.last_seen_at
-                            ? new Date(worker.last_seen_at).toLocaleString()
-                            : 'Never'}
-                        </TableCell>
-                        <TableCell>
-                          <div className="grid grid-cols-2 gap-2 md:block">
-                          <Button className="min-w-0 md:hidden" variant="outline" disabled={working !== null || !worker.enabled} onClick={() => void probe(worker.id)}>
-                            <ScanSearch className="size-4" />{working === worker.id ? 'Checking…' : 'Check connection'}
-                          </Button>
-                          <RowActions
-                            resource={worker.name}
-                            actions={[
-                              {
-                                kind: 'callback',
-                                label: working === worker.id ? 'Checking…' : 'Probe',
-                                icon: ScanSearch,
-                                disabled: working === worker.id,
-                                onSelect: () => { void probe(worker.id); },
-                              },
-                              {
-                                kind: 'form',
-                                label: 'Rename',
-                                icon: Pencil,
-                                title: 'Rename Worker',
-                                action: base + '/workers/' + encodeURIComponent(worker.id) + '/edit',
-                                children: (
-                                  <Field label="Worker name">
-                                    <Input
-                                      name="name"
-                                      defaultValue={worker.name}
-                                      required
-                                      maxLength={100}
-                                    />
-                                  </Field>
-                                ),
-                              },
-                              {
-                                kind: 'confirm',
-                                label: worker.enabled ? 'Disable' : 'Enable',
-                                icon: worker.enabled ? Ban : CircleCheck,
-                                action: base + '/workers/' + encodeURIComponent(worker.id) + '/' +
-                                  (worker.enabled ? 'disable' : 'enable'),
-                              },
-                              {
-                                kind: 'confirm',
-                                label: 'Remove',
-                                icon: Trash2,
-                                action: base + '/workers/' + encodeURIComponent(worker.id) + '/remove',
-                                title: 'Uninstall and remove Worker?',
-                                description: 'The Worker must be online to safely uninstall itself.',
-                                destructive: true,
-                              },
-                              {
-                                kind: 'confirm',
-                                label: 'Force remove',
-                                icon: ShieldX,
-                                action: base + '/workers/' + encodeURIComponent(worker.id) + '/force-remove',
-                                title: 'Force delete Worker record?',
-                                description: 'Remote files may remain on the Worker machine.',
-                                destructive: true,
-                              },
-                            ]}
-                          />
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
+                            </TableCell>
+                          </TableRow>
+                          {open && group.workers.map((worker) => renderWorkerRow(worker))}
+                        </Fragment>
+                      );
+                    })}
                   </TableBody>
                 </Table>
               </div>

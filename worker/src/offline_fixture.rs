@@ -97,6 +97,7 @@ impl OfflineConfirmation {
             process_id: None,
             executable_sha256: None,
                 pair_maintenance: None,
+            host_id: None,
             capabilities: Vec::new(),
         };
         encode_worker(&heartbeat)

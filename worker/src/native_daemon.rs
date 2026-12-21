@@ -739,6 +739,7 @@ async fn run_connection(
                 process_id: runtime_image.map(|image|image.pid),
                 executable_sha256: runtime_image.map(|image|image.sha256.clone()),
                 pair_maintenance:maintenance.clone(),
+                host_id: crate::protocol::host_id(),
                 capabilities: if fenced {Vec::new()} else {capabilities.clone()},
             };
             send(

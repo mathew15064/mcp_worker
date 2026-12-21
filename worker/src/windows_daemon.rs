@@ -511,6 +511,7 @@ fn run_owner_session(
                             process_id: None,
                             executable_sha256: None,
                 pair_maintenance: None,
+                            host_id: None,
                             capabilities: if config.allow_shell {
                                 vec!["workspace.exec".into()]
                             } else {
@@ -810,6 +811,7 @@ pub fn probe_fixture(directory: &File, lock_file: File) -> io::Result<()> {
                 process_id: None,
                 executable_sha256: None,
                 pair_maintenance: None,
+                host_id: None,
                 capabilities: Vec::new(),
             };
             let bytes =
