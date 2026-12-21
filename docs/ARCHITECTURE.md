@@ -47,5 +47,5 @@ service. The retired Node runtime is an independent rollback artifact.
 
 Follow AGENTS.md for code style and review. No speculative Batch Execute,
 Smart Context, stronger CAS, automated retention or additional Code Mode features.
-See [Security model](SECURITY_MODEL.md), [Release engineering](RELEASE_ENGINEERING.md)
+See [Security model](SECURITY_MODEL.md), [Release engineering](DEPLOY.md)
 and [current development checkpoint](DEVELOPMENT_PLAN.md).

@@ -20,4 +20,4 @@ target/cleanup-b05-go/ (relative to rust-backend). Final release needs a
 reviewed actual-image SBOM and license/notice inventory, dated vulnerability
 database, selected module graph and explicit finding disposition. No new
 license approval, supply-chain certification or publication is implied.
-See [Release engineering](RELEASE_ENGINEERING.md).
+See [Release engineering](DEPLOY.md).

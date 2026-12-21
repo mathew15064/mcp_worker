@@ -37,7 +37,7 @@ cargo run --locked --offline -- dev-serve /tmp/private-dev-directory
 ```
 
 The private development listener uses loopback HTTPS and remains unready
-for production. Follow [Release engineering](../docs/RELEASE_ENGINEERING.md)
+for production. Follow [Release engineering](../docs/DEPLOY.md)
 for locked regression including ignored fixtures, strict Clippy, real
 HTTPS/Go/browser tests and isolated optimized packaging.
 

@@ -3,7 +3,7 @@
 ## Current Direct Git workflow
 
 Start with the [root README](../README.md) for the exact reviewed Git and
-manifest pins, and [release engineering](RELEASE_ENGINEERING.md) for build
+manifest pins, and [release engineering](DEPLOY.md) for build
 and deployment boundaries. The repository includes the Rust Gateway, React
 UI and native Worker/Updater bundle in `dist/`. The Personal Go bundle is
 separate. The reusable Direct Deploy driver remains a DEV candidate; do not
@@ -25,7 +25,7 @@ the RC2 example below intentionally uses the reviewed historical installer.
 
 This guide retains the qualified historical Gateway RC2 archive-based fresh
 installation procedure. The current owner deployment uses Gateway 4.1.4 and
-Direct Git; see [release engineering](RELEASE_ENGINEERING.md) for current
+Direct Git; see [release engineering](DEPLOY.md) for current
 build and cutover boundaries. Direct Git `dist/` is not a Quick Setup archive
 with a Personal Go bundle. Do not initialize existing data or adopt a new
 cutover without explicit migration and recovery approval.
@@ -40,7 +40,7 @@ once, independently of application releases:
 docker pull --platform linux/amd64 docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ```
 
-Use the [historical immutable Gateway RC2 download instructions](RELEASE_ENGINEERING.md#current-immutable-artifacts).
+Use the [historical immutable Gateway RC2 download instructions](DEPLOY.md).
 The approved RC2 archive is available as Git-tracked files, not a GitHub Release.
 Verify the outer manifest and archive before extraction, extract only the
 reviewed payload into a new owner-controlled version directory, and verify its
@@ -120,6 +120,6 @@ Personal distribution requires authenticated HTTPS and both reviewed bundle pins
 RC2 retains the Personal Worker 2.4.3 bundle. Those pins remain unchanged;
 any bundle change needs separate review. The separate owner-managed Worker 2.4.5
 Linux/Windows amd64 downloads are not a Personal bundle or canonical signed
-release. See [immutable artifacts](RELEASE_ENGINEERING.md#current-immutable-artifacts)
+release. See [immutable artifacts](DEPLOY.md)
 for verification and the owner-managed maintenance boundary.
 Public signed distribution remains fail-closed (HTTP 503).

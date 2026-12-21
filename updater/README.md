@@ -9,7 +9,7 @@ with rollback procedures. It does not run continuously, discover new versions
 automatically or authorize remote activation. Windows native rollout is not
 fully qualified. Keep the existing enrollment, approval and rollback files.
 
-See [current maintenance and immutable pins](../docs/RELEASE_ENGINEERING.md)
+See [current maintenance and immutable pins](../docs/DEPLOY.md)
 and [Rust Worker](../worker/README.md). Signed remote distribution remains
 separate and disabled. The sections below preserve earlier DEV design and
 qualification records; statements about pending implementation describe those

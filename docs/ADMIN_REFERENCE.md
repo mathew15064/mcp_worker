@@ -88,7 +88,7 @@ OAuth uses authorization code with PKCE and exact redirect URIs; access/refresh 
 
 For an isolated developer checkout, use the locked Rust build, regression and
 Clippy gates, npm --prefix web run build/lint, and Go tests described in
-[Release engineering](RELEASE_ENGINEERING.md).
+[Release engineering](DEPLOY.md).
 
 Tests use disposable SQLite databases; any skipped Docker/native Worker/remote integration checks must be reported explicitly. Never run database tests against a real installer volume. A disposable Docker integration test should validate fresh install, restart and core HTTP/OAuth/Worker contracts. No database-import step is required.
 

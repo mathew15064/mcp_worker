@@ -15,4 +15,4 @@ was exposed, revoke/rotate it and notify the affected owner promptly.
 The owner must establish a private reporting channel and disclosure
 process before publication. No response-time or remediation SLA is
 promised. See [security model](docs/SECURITY_MODEL.md) for boundaries and
-[release engineering](docs/RELEASE_ENGINEERING.md) for verification.
+[release engineering](docs/DEPLOY.md) for verification.

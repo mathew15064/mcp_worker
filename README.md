@@ -90,7 +90,7 @@ The owner-managed Direct Git workflow uses an independently reviewed commit and 
 For a fresh archive-based installation, the reviewed historical Quick Setup procedure remains available separately. In the current tree its implementation is consolidated in `scripts/setup.sh`, with manual Compose at `scripts/compose.yml`. Direct Git `dist/` is not a Quick Setup archive; follow the appropriate guide rather than mixing the two workflows.
 
 - [Quickstart](docs/QUICKSTART.md) — prerequisites and installation boundaries.
-- [Release engineering](docs/RELEASE_ENGINEERING.md) — exact artifacts, verification and cutover.
+- [Deploy](docs/DEPLOY.md) — code, test, build, commit, deploy.
 - [Backup and restore](docs/BACKUP_RESTORE.md) — preserve existing data and recovery access.
 
 Never run fresh initialization against an existing volume.
@@ -205,7 +205,7 @@ Develop on DEV using the existing pinned builders and locked offline dependencie
 ./scripts/build.sh auto --verify
 ```
 
-Smart Build rebuilds changed inputs only; native Worker/Updater changes require committed source and higher technical versions. Integrity checks are not release approval. See [Contributing](CONTRIBUTING.md) and [Release engineering](docs/RELEASE_ENGINEERING.md).
+Smart Build rebuilds changed inputs only; native Worker/Updater changes require committed source and higher technical versions. Integrity checks are not release approval. See [Contributing](CONTRIBUTING.md) and [Deploy](docs/DEPLOY.md).
 
 ## Release status
 
@@ -242,7 +242,7 @@ Gateway locked regression passed 253 tests (0 failed, 1 ignored); selected Worke
 
 Canonical signed distribution is separate and remains fail-closed (HTTP 503). Do not grant unsigned artifacts signed trust. Historical packages remain available at their immutable Git commits. The active tree retains legacy fixtures required by regression tests.
 
-See [development evidence](docs/DEVELOPMENT_PLAN.md) and [release engineering](docs/RELEASE_ENGINEERING.md#current-immutable-artifacts) for the exact qualification scope.
+See [Deploy](docs/DEPLOY.md).
 
 ## Documentation
 
@@ -257,8 +257,7 @@ See [development evidence](docs/DEVELOPMENT_PLAN.md) and [release engineering](d
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Diagnose common failures |
 | [Backup & restore](docs/BACKUP_RESTORE.md) | Protect SQLite data and encryption keys |
 | [Architecture](docs/ARCHITECTURE.md) | Runtime design and boundaries |
-| [Release engineering](docs/RELEASE_ENGINEERING.md) | Build, verification and release policy |
-| [Development checkpoint](docs/DEVELOPMENT_PLAN.md) | Current evidence and remaining gates |
+| [Deploy](docs/DEPLOY.md) | code → test → build → commit → deploy |
 | [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) | Contribute and follow changes |
 
 Contributions welcome: integrations, portability tests, documentation, security reviews and developer experience.

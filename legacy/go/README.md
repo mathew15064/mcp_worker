@@ -78,4 +78,4 @@ VERSION=x.y.z COMMIT=FULL_40_CHARACTER_ID ./scripts/build-worker-go.sh
 Replace placeholders with reviewed values; a local candidate source fingerprint
 is not a Git commit. The builder refuses any preexisting legacy/go/bin path.
 Do not reuse a published version for different bytes. See
-[Release engineering](../../docs/RELEASE_ENGINEERING.md).
+[Release engineering](../../docs/DEPLOY.md).

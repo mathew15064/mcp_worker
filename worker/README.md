@@ -28,14 +28,14 @@ A running process alone does not prove successful WSS authentication.
 [Updater](../updater/README.md) is independent of the Worker. The accepted
 maintenance bundle uses 0.1.3; 0.1.4 is a candidate.
 Use the reviewed local maintenance procedure and immutable release pins in
-[release engineering](../docs/RELEASE_ENGINEERING.md). Preserve the existing
+[release engineering](../docs/DEPLOY.md). Preserve the existing
 UUID, configuration, key, approval and previous binary. Stop active workloads
 before changing the selected executable. No automatic update is enabled.
 
 ## Development
 
 Follow [AGENTS.md](../AGENTS.md), [protocol contracts](CONTRACTS.md) and
-[locked build and verification](../docs/REPRODUCIBLE_BUILD.md).
+[locked build and verification](../docs/DEPLOY.md#3-build).
 Use isolated fixtures; never run installer tests against a real enrolled
 Worker or production database. The retained legacy artifacts support native
 regression tests. See [dependency inventory](DEPENDENCIES.md).
