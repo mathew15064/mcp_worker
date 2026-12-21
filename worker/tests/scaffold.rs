@@ -1,6 +1,9 @@
 #[cfg(target_os = "linux")]
 #[test]
-fn go_style_run_requires_independent_approval() {
+fn go_style_run_without_home_reports_missing_enrollment() {
+    // The OS-owner approval gate was removed: `run` no longer requires
+    // MCP_WORKER_OWNER_APPROVAL* and proceeds straight to the enrollment.
+    // With a home that does not exist, that is the failure it reports.
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_worker-rust"))
         .arg("run")
         .env("MCP_WORKER_WORKER_HOME", "/nonexistent-worker-compat-test")
@@ -13,7 +16,7 @@ fn go_style_run_requires_independent_approval() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "WORKER_OWNER_RELEASE_APPROVAL_REQUIRED\n"
+        "No such file or directory (os error 2)\n"
     );
 }
 

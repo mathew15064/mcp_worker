@@ -16,7 +16,7 @@ cd worker
 cargo test --release --offline --locked
 ```
 
-Expect `0 failed`. Current: 125 passed.
+Expect `0 failed`. Current: 160 passed, 2 ignored.
 
 ## 3. Build
 
