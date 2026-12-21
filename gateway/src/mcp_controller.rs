@@ -168,7 +168,27 @@ async fn transport(
         value.get("method").and_then(serde_json::Value::as_str)==Some("tools/call")
             && value.get("params").is_some_and(|params| params.get("task").is_some())
     });
+
+    // Active-active cluster: a tool call that targets a Worker whose socket is
+    // registered on a sibling gateway is replayed there, because only the
+    // owning gateway can reach the live socket. The peer re-verifies the same
+    // bearer token against the shared database and records the audit row, so
+    // the request is audited exactly once. A forwarded request is never
+    // forwarded again, so a stale ownership row cannot ping-pong forever.
+    let already_forwarded = parts.headers.contains_key("x-cluster-hop");
+    let peer = if already_forwarded || method!="POST" {
+        None
+    } else {
+        cluster_peer_for(&context,&principal,parsed.as_ref()).await
+    };
     drop(parsed);
+    if let Some(peer_base) = peer {
+        // The owner gateway verifies the same bearer token and records the
+        // audit row. Drop the local capture so the call is audited once.
+        drop(audit);
+        drop(principal);
+        return forward_to_peer(&context,slot,&parts.headers,&bytes,&token,&peer_base).await;
+    }
     let request = Request::from_parts(parts,Body::from(bytes));
 
     let Ok(base) = Url::parse(&base) else {
@@ -187,6 +207,103 @@ async fn transport(
     };
 
     finish_response(context,principal,audit,token,response,slot).await
+}
+
+/// cluster_peer_for
+///
+/// @description Decide whether this request must be replayed on a sibling
+/// gateway because the target Worker's live socket is registered there. Only
+/// the owner of the socket can dispatch a job, so a mismatch is routed rather
+/// than answered WORKER_OFFLINE. Unknown targets and non-cluster deployments
+/// return None and keep the existing local behaviour.
+async fn cluster_peer_for(
+    context:&McpEndpoint,
+    principal:&oauth_resource_service::AuthenticatedPrincipal,
+    parsed:Option<&serde_json::Value>,
+) -> Option<String> {
+
+    let worker = context.worker.as_ref()?;
+    let cluster = worker.cluster()?;
+    let parsed = parsed?;
+    if parsed.get("method").and_then(serde_json::Value::as_str)!=Some("tools/call") {
+        return None;
+    }
+    let arguments = parsed.pointer("/params/arguments")?.as_object()?;
+    let worker_field = arguments.get("worker").and_then(serde_json::Value::as_str);
+    let profile_field = arguments.get("profile").and_then(serde_json::Value::as_str);
+    if worker_field.is_none() && profile_field.is_none() {
+        return None;
+    }
+    let target = worker_field.or(profile_field)?;
+    let database = context.database.connection()?;
+    let resolved = {
+        let mut connection = database.lock().await;
+        let scope = crate::services::mcp_tool_service::fleet_scope(principal).ok()?;
+        let auth = crate::services::mcp_tool_service::McpToolAuth {
+            token:zeroize::Zeroizing::new(String::new()),
+            resource:context.public_base_url.clone(),
+            strict_worker:false,
+        };
+        crate::services::mcp_tool_service::resolve_mcp_target(&mut connection,&scope,target,&auth).await.ok()?
+    };
+    let owner = cluster.owner_of(&context.database,&resolved.worker_id).await?;
+    if owner==cluster.gateway_id {
+        return None;
+    }
+    cluster.peer_base(&owner).map(str::to_owned)
+}
+
+/// forward_to_peer
+///
+/// @description Replay one authenticated MCP POST on the gateway that owns the
+/// Worker socket. The peer re-validates the same bearer token and writes the
+/// audit row; the response is streamed back unchanged and the local admission
+/// permit is held for the lifetime of that stream.
+async fn forward_to_peer(
+    context:&McpEndpoint,
+    slot:OwnedSemaphorePermit,
+    headers:&HeaderMap,
+    body:&[u8],
+    token:&str,
+    peer_base:&str,
+) -> Response {
+
+    let Ok(base) = current_public_base(context).await else {
+        return status_failure(StatusCode::SERVICE_UNAVAILABLE,"MCP configuration unavailable","MCP_DISABLED");
+    };
+    let Ok(url) = Url::parse(&base) else {
+        return status_failure(StatusCode::SERVICE_UNAVAILABLE,"Invalid MCP configuration","MCP_DISABLED");
+    };
+    let Some(host) = url.host_str() else {
+        return status_failure(StatusCode::SERVICE_UNAVAILABLE,"Invalid MCP configuration","MCP_DISABLED");
+    };
+    let authority = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    let Some(cluster) = context.worker.as_ref().and_then(|worker| worker.cluster().cloned()) else {
+        return status_failure(StatusCode::SERVICE_UNAVAILABLE,"Cluster routing unavailable","CLUSTER_UNAVAILABLE");
+    };
+    let Ok(upstream) = crate::services::cluster_service::forward_mcp(&cluster,peer_base,headers,&authority,token,body).await else {
+        return status_failure(StatusCode::SERVICE_UNAVAILABLE,"Worker gateway unavailable","CLUSTER_PEER_UNAVAILABLE");
+    };
+    let status = upstream.status();
+    let content_type = upstream.headers().get(header::CONTENT_TYPE).cloned();
+    let body = Body::from_stream(stream::unfold((upstream,slot), |(mut upstream,slot)| async move {
+        match upstream.chunk().await {
+            Ok(Some(chunk)) => Some((Ok::<Bytes,std::io::Error>(chunk),(upstream,slot))),
+            Ok(None) => None,
+            Err(_) => Some((Err(std::io::Error::other("peer stream failed")),(upstream,slot))),
+        }
+    }));
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    if let Some(content_type) = content_type {
+        response.headers_mut().insert(header::CONTENT_TYPE,content_type);
+    }
+    response.headers_mut().insert(header::CACHE_CONTROL,HeaderValue::from_static("no-store"));
+
+    response
 }
 
 /// finish_response

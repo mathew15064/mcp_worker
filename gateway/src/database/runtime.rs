@@ -54,6 +54,27 @@ impl DatabaseRuntime {
         Self::open_owned(directory,applied_at,true).await
     }
 
+    /// open_shared_production
+    ///
+    /// @description Active-active member of a gateway cluster. Every member
+    /// takes a shared lease on the same directory, so any number of cooperating
+    /// processes may run against one database while a non-cooperating exclusive
+    /// holder still blocks startup. Per-Worker socket ownership is enforced by
+    /// the worker_gateway table instead of an exclusive process lease.
+    pub(crate) async fn open_shared_production(directory:&Path,applied_at:&str) -> Result<Self,ConnectionError> {
+
+        if !directory.is_absolute() || directory==Path::new("/") {
+            return Err(ConnectionError::InvalidDirectory);
+        }
+        let lease = Self::acquire_shared_lease(directory)?;
+        let database = match connection::open_existing_fixture(directory,applied_at).await? {
+            DatabaseState::Ready(connection) => Self::DevGateway(OwnedDevDatabase {production:true,connection:Mutex::new(connection),_lease:lease}),
+            DatabaseState::Unconfigured => return Err(ConnectionError::InvalidDatabaseFile),
+        };
+
+        Ok(database)
+    }
+
     /// is_production
     ///
     /// @description Distinguish an explicitly activated production gateway from test and dev runtimes.
@@ -130,6 +151,28 @@ impl DatabaseRuntime {
         }
         let lease = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(&lease_path)?;
         lease.try_lock().map_err(|_| ConnectionError::GatewayLeaseUnavailable)?;
+        Ok(lease)
+    }
+
+    /// acquire_shared_lease
+    ///
+    /// @description Shared variant used by an active-active cluster member.
+    /// It validates the same private lease file, then takes a shared lock so
+    /// sibling members may join while an exclusive holder is still refused.
+    fn acquire_shared_lease(directory:&Path) -> Result<File,ConnectionError> {
+
+        connection::validate_directory(directory)?;
+        let lease_path = directory.join("gateway.lock");
+        match std::fs::symlink_metadata(&lease_path) {
+            Ok(metadata) if !metadata.is_file() || metadata.nlink()!=1 || metadata.permissions().mode()&0o077!=0 => {
+                return Err(ConnectionError::InvalidDirectory);
+            }
+            Ok(_) => {}
+            Err(error) if error.kind()==std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(ConnectionError::Filesystem(error)),
+        }
+        let lease = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(&lease_path)?;
+        lease.try_lock_shared().map_err(|_| ConnectionError::GatewayLeaseUnavailable)?;
         Ok(lease)
     }
 
@@ -264,8 +307,32 @@ mod fresh_initialization_tests {
         }
         let directory = private_directory();
         let _lease = DatabaseRuntime::acquire_lease(directory.path()).unwrap();
+        assert!(matches!(DatabaseRuntime::acquire_shared_lease(directory.path()),
+            Err(ConnectionError::GatewayLeaseUnavailable)),"a shared lease must still respect an exclusive holder");
         assert!(matches!(DatabaseRuntime::initialize_fresh_production(directory.path(),USERNAME,PASSWORD,APPLIED_AT).await,
             Err(ConnectionError::GatewayLeaseUnavailable)));
         assert!(!directory.path().join("mcp_worker.sqlite").exists());
+    }
+
+    #[tokio::test]
+    async fn cluster_members_share_the_lease_and_block_an_exclusive_owner() {
+
+        let directory = private_directory();
+        DatabaseRuntime::initialize_fresh_production(directory.path(),USERNAME,PASSWORD,APPLIED_AT).await.unwrap();
+
+        let first = DatabaseRuntime::open_shared_production(directory.path(),APPLIED_AT).await
+            .expect("first cluster member starts");
+        let second = DatabaseRuntime::open_shared_production(directory.path(),APPLIED_AT).await
+            .expect("second cluster member starts on the same directory");
+        assert_eq!(first.label(),"production-owned");
+        assert_eq!(second.label(),"production-owned");
+        assert!(matches!(DatabaseRuntime::open_owned_production(directory.path(),APPLIED_AT).await,
+            Err(ConnectionError::GatewayLeaseUnavailable)),
+            "an exclusive owner must be refused while cluster members hold the lease");
+
+        drop(first);
+        drop(second);
+        DatabaseRuntime::open_owned_production(directory.path(),APPLIED_AT).await
+            .expect("exclusive ownership is possible again once every member stopped");
     }
 }

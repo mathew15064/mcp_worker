@@ -7,6 +7,14 @@ Worker identities within a trust boundary you control.
 - The default web listener is loopback-only, with SQLite held in a single
   app-data persistent volume and no database service or exposed SQL port. External access requires an explicit TLS
   proxy configuration, secure cookies and an accurate public origin.
+- An active-active pair runs two gateway processes on **one host** sharing that
+  local SQLite volume. Peer URLs are loopback/host-private HTTP, never public,
+  and carry the same client bearer token only between processes on that host;
+  the peer re-validates the token against the shared database like any other
+  request. Peer URLs come from deployment environment only and are parsed as
+  plain origins (no credentials, query, path or redirect following). Cluster
+  configuration is absent by default, and setting only one of the two cluster
+  variables refuses startup.
 - Admin is infrastructure authority. Database users own separate OAuth
   clients and Worker profiles. The server checks client ownership, scopes,
   profile ownership, token state and disabled accounts on protected calls.

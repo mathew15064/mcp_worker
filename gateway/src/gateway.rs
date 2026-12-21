@@ -147,6 +147,7 @@ async fn serve(directory:&Path) -> Result<(),&'static str> {
     run_gateway(database,config,listener,GatewaySettings {
         tls:Some(tls),origin,public_dir:directory.join("public"),dev_directory:Some(directory),
         local_http_cookie:false,max_sessions:None,login_policy:None,trusted_proxy:None,personal_bundle:None,
+        cluster:None,
     }).await
 }
 
@@ -232,8 +233,12 @@ async fn serve_production() -> Result<(),&'static str> {
     laravel_core::tls::install_crypto_provider();
     let listener = TcpListener::bind(config.address).await.map_err(|_| "production bind failed")?;
     let now = DateTime::<Utc>::from(SystemTime::now()).to_rfc3339();
-    let database = DatabaseRuntime::open_owned_production(&config.directory,&now).await
-        .map_err(|_| "database startup or exclusive ownership refused")?;
+    let database = match &config.cluster {
+        Some(_) => DatabaseRuntime::open_shared_production(&config.directory,&now).await
+            .map_err(|_| "database startup or cluster lease refused")?,
+        None => DatabaseRuntime::open_owned_production(&config.directory,&now).await
+            .map_err(|_| "database startup or exclusive ownership refused")?,
+    };
     {
         let mut connection = database.connection().ok_or("database unavailable")?.lock().await;
         admin_settings_service::seed_production_mcp_defaults(&mut connection,&config.mcp_defaults,DateTime::<Utc>::from(SystemTime::now())).await
@@ -253,6 +258,7 @@ async fn serve_production() -> Result<(),&'static str> {
         local_http_cookie:config.local_http_cookie,max_sessions:config.max_sessions,
         login_policy:Some((config.login_limit,Duration::from_millis(config.login_window_ms))),
         trusted_proxy:config.trusted_proxy,personal_bundle:config.personal_bundle,
+        cluster:config.cluster,
     }).await
 }
 
@@ -266,13 +272,14 @@ struct GatewaySettings<'a> {
     login_policy:Option<(u32,Duration)>,
     trusted_proxy:Option<IpAddr>,
     personal_bundle:Option<PersonalWorkerBundle>,
+    cluster:Option<Arc<crate::services::cluster_service::ClusterConfig>>,
 }
 
 async fn run_gateway(database:DatabaseRuntime,mut config:DevConfig,listener:TcpListener,
     settings:GatewaySettings<'_>) -> Result<(),&'static str> {
 
     let GatewaySettings {tls,origin,public_dir,dev_directory,local_http_cookie,max_sessions,
-        login_policy,trusted_proxy,personal_bundle}=settings;
+        login_policy,trusted_proxy,personal_bundle,cluster}=settings;
 
     let signer = SessionSigner::new(&config.session_secret).map_err(|_| "invalid session configuration")?;
     let bindings = PasskeyBindings::new(&config.session_secret).map_err(|_| "invalid identity configuration")?;
@@ -285,7 +292,7 @@ async fn run_gateway(database:DatabaseRuntime,mut config:DevConfig,listener:TcpL
             .map_err(|_| "invalid application key")?;
     }
 
-    let worker = WorkerEndpoint::new_with_application_key(database,config.application_key.clone()).await.ok_or("Worker startup refused")?;
+    let worker = WorkerEndpoint::new_with_cluster(database,config.application_key.clone(),cluster).await.ok_or("Worker startup refused")?;
     // Optional, explicitly provisioned one-shot maintenance listener. It
     // is never mounted on the canonical router or enabled in production.
     let pair_listener = if let Some(pair)=config.pair_trial.take() {

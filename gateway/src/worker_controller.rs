@@ -8,7 +8,9 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use tokio::sync::{Mutex, watch, mpsc, oneshot, Semaphore, OwnedSemaphorePermit};
 
 use crate::database::runtime::DatabaseRuntime;
+use crate::repositories::gateway_ownership_repository;
 use crate::repositories::worker_repository::{self, WorkerScope};
+use crate::services::cluster_service::ClusterConfig;
 use crate::services::worker_execution_service::{self, ExecutionError, PinnedApproval};
 use crate::services::worker_action_service::{RemoteUninstallAuthorization,AuthorizedMutationError,WorkerActionError};
 use crate::services::mcp_tool_service::{self as mcp_tools,McpToolAuth,ToolFailure,McpJobRequest,FileMutationRequest,McpJobKind,ResolvedTarget};
@@ -503,6 +505,7 @@ pub struct WorkerEndpoint {
     socket_tasks: Arc<Semaphore>,
     alert_slots: Arc<Semaphore>,
     alert_application_key: Option<zeroize::Zeroizing<String>>,
+    cluster: Option<Arc<ClusterConfig>>,
 }
 
 impl WorkerEndpoint {
@@ -518,6 +521,17 @@ impl WorkerEndpoint {
 
     pub(crate) async fn new_with_application_key(database:DatabaseRuntime,application_key:Option<String>) -> Option<Arc<Self>> {
 
+        Self::new_with_cluster(database,application_key,None).await
+    }
+
+    /// new_with_cluster
+    ///
+    /// @description Construct the transport as a member of an active-active
+    /// cluster. In cluster mode stale presence is not cleared at startup: a
+    /// sibling gateway may legitimately own live Workers, and expired rows are
+    /// pruned individually instead.
+    pub(crate) async fn new_with_cluster(database:DatabaseRuntime,application_key:Option<String>,cluster:Option<Arc<ClusterConfig>>) -> Option<Arc<Self>> {
+
         if !database.accepts_gateway() {
             return None;
         }
@@ -525,7 +539,11 @@ impl WorkerEndpoint {
         let mut state=TransportState::default();
         {
             let mut connection = database.connection()?.lock().await;
-            worker_repository::reset_stale_presence(&mut connection,&wall_time()).await.ok()?;
+            if cluster.is_some() {
+                gateway_ownership_repository::prune_expired(&mut connection,&wall_time()).await.ok()?;
+            } else {
+                worker_repository::reset_stale_presence(&mut connection,&wall_time()).await.ok()?;
+            }
             if matches!(database.label(),"dev-owned"|"test-sqlite")
                 && let Some(mut fence)=SignedFence::active(&mut connection).await.ok()? {
                 fence.mark_unknown(&mut connection).await.ok()?;
@@ -534,9 +552,18 @@ impl WorkerEndpoint {
             }
         }
 
-        let context = Arc::new(Self { database:Arc::new(database), state: Mutex::new(state), outbound_budget: Arc::new(Semaphore::new(OUTBOUND_GLOBAL_BYTES)), stream_output_budget: Arc::new(Semaphore::new(STREAM_OUTPUT_GLOBAL_BYTES)), control_budget: Arc::new(Semaphore::new(CONTROL_GLOBAL_BYTES)), socket_tasks: Arc::new(Semaphore::new(MAX_SOCKET_TASKS as usize)), alert_slots:Arc::new(Semaphore::new(MAX_ALERT_DELIVERIES)),alert_application_key:application_key.map(zeroize::Zeroizing::new) });
+        let context = Arc::new(Self { database:Arc::new(database), state: Mutex::new(state), outbound_budget: Arc::new(Semaphore::new(OUTBOUND_GLOBAL_BYTES)), stream_output_budget: Arc::new(Semaphore::new(STREAM_OUTPUT_GLOBAL_BYTES)), control_budget: Arc::new(Semaphore::new(CONTROL_GLOBAL_BYTES)), socket_tasks: Arc::new(Semaphore::new(MAX_SOCKET_TASKS as usize)), alert_slots:Arc::new(Semaphore::new(MAX_ALERT_DELIVERIES)),alert_application_key:application_key.map(zeroize::Zeroizing::new), cluster });
 
         Some(context)
+    }
+
+    /// cluster
+    ///
+    /// @description Cluster identity of this process, or None for a standalone
+    /// gateway. Routing decisions use this; it never grants authority.
+    pub(crate) fn cluster(&self) -> Option<&Arc<ClusterConfig>> {
+
+        self.cluster.as_ref()
     }
 
     pub fn router(self: &Arc<Self>) -> Router {
@@ -563,6 +590,15 @@ impl WorkerEndpoint {
         for (worker_id,live) in live_connections {
             let _ = live.stop.send(SocketClose::SHUTDOWN);
             state.broker.disconnect(&live.handle);
+            // Cluster mode: release ownership immediately so a sibling gateway
+            // can accept this Worker's reconnect as soon as it arrives, without
+            // waiting for the ownership TTL to expire.
+            if let Some(cluster) = self.cluster()
+                && let Some(database) = self.database.connection()
+            {
+                let mut connection = database.lock().await;
+                let _ = gateway_ownership_repository::release(&mut connection,&worker_id,&cluster.gateway_id,&live.handle.generation_id()).await;
+            }
             state.presence_repairs.insert(worker_id);
         }
         state.broker = WorkerConnectionBroker::default();
@@ -690,6 +726,27 @@ impl WorkerEndpoint {
 
         let state = self.state.lock().await;
         !state.closed && state.broker.is_online(worker_id, Instant::now())
+    }
+
+    /// worker_connected_anywhere
+    ///
+    /// @description Read-only deployment presence for list views in an
+    /// active-active cluster: true when this process or a sibling gateway holds
+    /// a live generation for the Worker. It never authorizes dispatch; local
+    /// operations must still use the local generation checks.
+    pub async fn worker_connected_anywhere(&self, worker_id: &str) -> bool {
+
+        if self.worker_online(worker_id).await {
+            return true;
+        }
+        if self.cluster.is_none() {
+            return false;
+        }
+        let Some(database) = self.database.connection() else {
+            return false;
+        };
+        let mut connection = database.lock().await;
+        gateway_ownership_repository::owner(&mut connection, worker_id).await.ok().flatten().is_some()
     }
 
     /// runtime_report
@@ -2021,8 +2078,19 @@ async fn register(context: &Arc<WorkerEndpoint>, proof: AuthenticatedWorker) -> 
     }
 
     state.presence_repairs.insert(handle.worker_id().to_owned());
+    // Cluster mode: publish socket ownership before presence so a sibling
+    // gateway routes this Worker here. A reconnect generation simply replaces
+    // the previous row; the old generation's later release is a no-op.
+    if let Some(cluster) = context.cluster()
+        && gateway_ownership_repository::claim(&mut connection,handle.worker_id(),&cluster.gateway_id,&handle.generation_id(),&wall_time()).await.is_err()
+    {
+        return Err(SocketClose::UNAVAILABLE);
+    }
     let updated = worker_repository::update_worker_presence(&mut connection,handle.worker_id(),true,&wall_time()).await;
     if !matches!(updated,Ok(1)) {
+        if let Some(cluster) = context.cluster() {
+            let _ = gateway_ownership_repository::release(&mut connection,handle.worker_id(),&cluster.gateway_id,&handle.generation_id()).await;
+        }
         return Err(SocketClose::NORMAL);
     }
 
@@ -2208,6 +2276,15 @@ async fn heartbeat(
         return Err(SocketClose::STREAM_FAILURE);
     }
     let timestamp = wall.to_rfc3339_opts(SecondsFormat::Millis, true);
+    if let Some(cluster) = context.cluster()
+        && gateway_ownership_repository::refresh(&mut connection, handle.worker_id(), &cluster.gateway_id, &handle.generation_id(), &timestamp).await
+            .map_err(|_| SocketClose::UNAVAILABLE)? != 1
+    {
+        // Ownership moved to another gateway (or was pruned). This socket is
+        // no longer the routing target, so close it instead of keeping a
+        // duplicate generation alive against the shared database.
+        return Err(SocketClose::NORMAL);
+    }
     let updated = worker_repository::update_worker_presence(&mut connection, handle.worker_id(), true, &timestamp).await
         .map_err(|_| SocketClose::UNAVAILABLE)?;
     if updated != 1 {
@@ -2296,6 +2373,15 @@ async fn disconnect_locked(context: &WorkerEndpoint,state: &mut TransportState,h
 
     if state.live.get(handle.worker_id()).is_some_and(|live| &live.handle==handle) {
         state.live.remove(handle.worker_id());
+    }
+    // Cluster mode: drop ownership for this exact generation before the
+    // offline presence write, so a sibling gateway cannot route here after the
+    // socket is gone. A replaced generation leaves the newer row intact.
+    if let Some(cluster) = context.cluster()
+        && let Some(database) = context.database.connection()
+    {
+        let mut connection = database.lock().await;
+        let _ = gateway_ownership_repository::release(&mut connection,handle.worker_id(),&cluster.gateway_id,&handle.generation_id()).await;
     }
     state.presence_repairs.insert(handle.worker_id().to_owned());
     repair_presence(context,state).await;
@@ -2689,6 +2775,7 @@ mod tests {
             control_budget: Arc::new(Semaphore::new(CONTROL_GLOBAL_BYTES)),
             socket_tasks: Arc::new(Semaphore::new(MAX_SOCKET_TASKS as usize)),
             alert_slots:Arc::new(Semaphore::new(MAX_ALERT_DELIVERIES)),alert_application_key:None,
+            cluster:None,
         };
         // The same authenticated generation can resolve the baseline
         // notification configuration. Invalid synthetic credentials fail
@@ -2932,6 +3019,7 @@ mod tests {
             control_budget:Arc::new(Semaphore::new(CONTROL_GLOBAL_BYTES)),
             socket_tasks: Arc::new(Semaphore::new(MAX_SOCKET_TASKS as usize)),
             alert_slots:Arc::new(Semaphore::new(MAX_ALERT_DELIVERIES)),alert_application_key:None,
+            cluster:None,
         };
 
         assert!(!context.worker_online(worker_id).await,"the fixture generation is expired");

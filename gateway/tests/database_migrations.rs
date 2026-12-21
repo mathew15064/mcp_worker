@@ -53,7 +53,7 @@ async fn fresh_schema_matches_node_fixture_and_can_restart() {
         actual_schema.push(SchemaObject { object_type, name, tbl_name, sql });
     }
 
-    assert_eq!(actual_schema.len(), 40);
+    assert_eq!(actual_schema.len(), 42);
     assert_eq!(actual_schema, fixture.schema);
 }
 

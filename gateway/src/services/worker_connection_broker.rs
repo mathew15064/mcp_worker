@@ -42,6 +42,16 @@ impl ConnectionHandle {
 
         self.worker_id.as_str()
     }
+
+    /// generation_id
+    ///
+    /// @description Opaque identity of this exact signed socket generation.
+    /// Used only as the ownership token in the shared database; it is never
+    /// derived from or exposed to the remote Worker.
+    pub fn generation_id(&self) -> String {
+
+        self.generation.to_string()
+    }
 }
 
 struct Connection {

@@ -74,6 +74,17 @@ CREATE TABLE IF NOT EXISTS workers (
 );
 CREATE INDEX IF NOT EXISTS idx_workers_status ON workers(status);
 
+-- Active-active gateway ownership. One row per Worker that currently holds a
+-- registered socket generation on exactly one gateway process. The generation
+-- column prevents a stale process from clearing or stealing a newer socket.
+CREATE TABLE IF NOT EXISTS worker_gateway (
+  worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE,
+  gateway_id TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_worker_gateway_gateway ON worker_gateway(gateway_id);
+
 CREATE TABLE IF NOT EXISTS worker_enrollment_tokens (
   id TEXT PRIMARY KEY,
   token_hash TEXT NOT NULL UNIQUE,

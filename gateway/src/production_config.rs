@@ -19,6 +19,7 @@ pub(crate) struct ProductionConfig {
     pub trusted_proxy:Option<IpAddr>,
     pub personal_bundle:Option<crate::services::personal_worker_bundle::PersonalWorkerBundle>,
     pub mcp_defaults:crate::services::admin_settings_service::McpSettingsView,
+    pub cluster:Option<std::sync::Arc<crate::services::cluster_service::ClusterConfig>>,
 }
 
 /// read
@@ -106,9 +107,17 @@ pub(crate) fn read() -> Result<ProductionConfig,&'static str> {
         }
         _ => return Err("personal Worker distribution requires HTTPS and both bundle pins"),
     };
+    let cluster = match (std::env::var("MCP_WORKER_CLUSTER_ID"),std::env::var("MCP_WORKER_CLUSTER_PEERS")) {
+        (Err(std::env::VarError::NotPresent),Err(std::env::VarError::NotPresent)) => None,
+        (Ok(id),Ok(peers)) => Some(std::sync::Arc::new(
+            crate::services::cluster_service::ClusterConfig::parse(&id,&peers)
+                .map_err(|_| "invalid cluster configuration")?,
+        )),
+        _ => return Err("cluster mode requires both MCP_WORKER_CLUSTER_ID and MCP_WORKER_CLUSTER_PEERS"),
+    };
     let config = ProductionConfig {
         address,directory,origin,admin_username,admin_password,session_secret,application_key,
-        passkeys_enabled,local_http_cookie:local_http,max_sessions,login_limit,login_window_ms,trusted_proxy,mcp_defaults,personal_bundle,
+        passkeys_enabled,local_http_cookie:local_http,max_sessions,login_limit,login_window_ms,trusted_proxy,mcp_defaults,personal_bundle,cluster,
     };
 
     Ok(config)

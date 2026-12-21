@@ -29,3 +29,5 @@ pub(crate) mod passkey_service;
 pub(crate) mod worker_resource_alert_service;
 
 pub mod code_mode_service;
+
+pub mod cluster_service;

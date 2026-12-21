@@ -341,14 +341,21 @@ async fn fleet_data(connection:&mut SqliteConnection,broker:&WorkerConnectionBro
     let scope = if identity.role=="admin" {WorkerScope::Admin} else {WorkerScope::Owner(&identity.id)};
     let workers = worker_repository::list_workers_with_owner(connection,&scope).await.map_err(|_| UiError::Database)?;
     let now = Instant::now();
+    // Active-active cluster: a Worker whose socket is registered on a sibling
+    // gateway is still connected to the deployment, even though this process
+    // holds no local generation. The ownership row is advisory presence only;
+    // capability and authority decisions still use the local broker.
+    let remote_owned = crate::repositories::gateway_ownership_repository::live_owners(connection)
+        .await.map_err(|_| UiError::Database)?;
     let mut views = Vec::new();
     for entry in workers {
         let worker = entry.worker;
         // Pass the real persisted owner status so the broker rejects a
         // Worker whose owner was disabled; never assume the owner is active.
         let handle = broker.current_handle(&worker.id);
-        let connected = worker.enabled && handle.is_some_and(|handle|
+        let local = handle.is_some_and(|handle|
             broker.verify_current_identity(handle,&worker,entry.owner_status.as_deref(),now).is_ok());
+        let connected = worker.enabled && (local || remote_owned.contains(&worker.id));
         let runtime = if connected {handle.and_then(|handle| broker.runtime_report(handle,now))} else {None};
         views.push(json!({"id":worker.id,"name":worker.name,"owner_user_id":worker.owner_user_id,
             "owner_username":entry.owner_username,"enabled":worker.enabled,"status":worker.status,
@@ -380,12 +387,15 @@ async fn admin_overview_data(connection:&mut SqliteConnection,broker:&WorkerConn
 
     let workers = worker_repository::list_workers_with_owner(connection,&WorkerScope::Admin).await.map_err(|_| UiError::Database)?;
     let now = Instant::now();
+    let remote_owned = crate::repositories::gateway_ownership_repository::live_owners(connection)
+        .await.map_err(|_| UiError::Database)?;
     let mut worker_views = Vec::new();
     for entry in workers {
         let worker = entry.worker;
         let handle = broker.current_handle(&worker.id);
-        let connected = worker.enabled && handle.is_some_and(|handle|
+        let local = handle.is_some_and(|handle|
             broker.verify_current_identity(handle,&worker,entry.owner_status.as_deref(),now).is_ok());
+        let connected = worker.enabled && (local || remote_owned.contains(&worker.id));
         worker_views.push(json!({"id":worker.id,"name":worker.name,"enabled":worker.enabled,
             "status":worker.status,"last_seen_at":worker.last_seen_at,"connected":connected}));
     }
@@ -414,12 +424,15 @@ async fn admin_onboarding_data(connection:&mut SqliteConnection,broker:&WorkerCo
 
     let workers = worker_repository::list_workers_with_owner(connection,&WorkerScope::Admin).await.map_err(|_| UiError::Database)?;
     let now = Instant::now();
+    let remote_owned = crate::repositories::gateway_ownership_repository::live_owners(connection)
+        .await.map_err(|_| UiError::Database)?;
     let mut connected_ids = std::collections::HashSet::new();
     for entry in &workers {
         let worker = &entry.worker;
         let handle = broker.current_handle(&worker.id);
-        if worker.enabled && handle.is_some_and(|handle|
-            broker.verify_current_identity(handle,worker,entry.owner_status.as_deref(),now).is_ok())
+        let local = handle.is_some_and(|handle|
+            broker.verify_current_identity(handle,worker,entry.owner_status.as_deref(),now).is_ok());
+        if worker.enabled && (local || remote_owned.contains(&worker.id))
         {
             connected_ids.insert(worker.id.clone());
         }

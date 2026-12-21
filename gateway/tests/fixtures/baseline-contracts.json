@@ -1026,6 +1026,12 @@
         },
         {
             "type": "index",
+            "name": "idx_worker_gateway_gateway",
+            "tbl_name": "worker_gateway",
+            "sql": "CREATE INDEX idx_worker_gateway_gateway ON worker_gateway(gateway_id)"
+        },
+        {
+            "type": "index",
             "name": "idx_worker_profiles_name_nocase",
             "tbl_name": "worker_profiles",
             "sql": "CREATE UNIQUE INDEX idx_worker_profiles_name_nocase ON worker_profiles(name COLLATE NOCASE)"
@@ -1137,6 +1143,12 @@
             "name": "worker_enrollment_tokens",
             "tbl_name": "worker_enrollment_tokens",
             "sql": "CREATE TABLE worker_enrollment_tokens (\n  id TEXT PRIMARY KEY,\n  token_hash TEXT NOT NULL UNIQUE,\n  owner_user_id TEXT,\n  enrollment_type TEXT NOT NULL DEFAULT 'legacy' CHECK(enrollment_type IN ('legacy', 'personal', 'hosted')),\n  expires_at TEXT NOT NULL,\n  used_at TEXT,\n  created_at TEXT NOT NULL\n)"
+        },
+        {
+            "type": "table",
+            "name": "worker_gateway",
+            "tbl_name": "worker_gateway",
+            "sql": "CREATE TABLE worker_gateway (\n  worker_id TEXT PRIMARY KEY REFERENCES workers(id) ON DELETE CASCADE,\n  gateway_id TEXT NOT NULL,\n  generation TEXT NOT NULL,\n  updated_at TEXT NOT NULL\n)"
         },
         {
             "type": "table",
