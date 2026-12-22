@@ -184,9 +184,22 @@ pub async fn verify_access_token(
         // issuance. This raw-owner requirement is defence in depth: the
         // owned-client equality check below also denies a NULL raw owner whose
         // client gained an owner, so the wire outcome is unchanged.
-        if grant.stored_owner_user_id.is_none()
-            || grant.owner_role.as_deref() != Some("user")
-            || grant.owner_principal_id.as_deref() != Some(grant.principal_id.as_str())
+        // Admin-consented operator public clients issue unowned grants with the
+        // client's synthetic principal (mirroring unowned admin confidential
+        // clients). Accept exactly that shape: current client still an
+        // unowned operator public client, grant unowned, principal identical to
+        // the client principal. A legacy null-owner human grant (user-shaped
+        // principal) or a client that gained an owner never matches.
+        let admin_public_grant = grant.stored_owner_user_id.is_none()
+            && grant.client_owner_user_id.is_none()
+            && grant.principal_id == grant.client_principal_id
+            && grant.profile_id.starts_with("prof_")
+            && is_operator_public_client(
+                &grant.client_id,true,None,&grant.client_principal_id,&grant.profile_id,
+            );        if !admin_public_grant
+            && (grant.stored_owner_user_id.is_none()
+                || grant.owner_role.as_deref() != Some("user")
+                || grant.owner_principal_id.as_deref() != Some(grant.principal_id.as_str()))
         {
             return Err(AuthenticationError::InvalidPrincipal);
         }
@@ -354,6 +367,24 @@ pub async fn verify_access_token(
     };
 
     Ok(principal)
+}
+
+/// is_operator_public_client
+///
+/// @description Identify an admin-created (operator) public client that is not
+/// owned by any database user: `is_public`, unowned, carrying its own synthetic
+/// `principal:public:<client_id>` identity, and an admin-generated `prof_`
+/// profile id. Dynamic registration writes `profile:public:<id>` and
+/// owner-bound account clients carry an owner, so neither matches. This is the
+/// only public client shape an admin identity may consent to; every other
+/// public client still requires its own human owner.
+pub(crate) fn is_operator_public_client(
+    client_id:&str,is_public:bool,owner_user_id:Option<&str>,principal_id:&str,profile_id:&str,
+) -> bool {
+
+    is_public && owner_user_id.is_none() && !client_id.is_empty()
+        && principal_id == format!("principal:public:{client_id}")
+        && profile_id.starts_with("prof_")
 }
 
 /// hash_token

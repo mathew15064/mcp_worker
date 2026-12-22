@@ -522,10 +522,21 @@ async fn validate_authorization(
             (user.id,principal.to_owned())
         }
         None => {
-            // Only an opaque admin proof can enter this branch. A public
-            // or personally owned client always requires its own user.
-            if client.owner_user_id.is_some() || client.is_public || client.principal_id.is_empty()
+            // Only an opaque admin proof can enter this branch. A personally
+            // owned client always requires its own user. An admin-created
+            // public client (unowned, synthetic principal:public:<id>,
+            // admin prof_ profile) is consented by the same operator and
+            // issues an unowned grant with that client principal, exactly
+            // like an admin-created confidential client. Dynamically
+            // registered public clients (profile:public:<id>) still require
+            // a real user.
+            let operator_public = oauth_resource_service::is_operator_public_client(
+                &client.client_id,client.is_public,client.owner_user_id.as_deref(),
+                &client.principal_id,&client.profile_id,
+            );
+            if client.owner_user_id.is_some() || client.principal_id.is_empty()
                 || client.principal_id.starts_with("principal:user:")
+                || (client.is_public && !operator_public)
             {
                 return Err(ConsentError::Forbidden);
             }

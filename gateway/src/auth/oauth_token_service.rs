@@ -231,9 +231,20 @@ async fn exchange_code_in_transaction(
     validate_scopes(&client, &code.scopes)?;
 
     let (principal_id, owner_id) = if client.is_public {
-        validate_public_owner(transaction, &code.user_id, &code.principal_id).await?;
-        validate_owned_public_client(&client,&code.user_id,&code.principal_id)?;
-        (code.principal_id.as_str(), Some(code.user_id.as_str()))
+        let operator_public = is_operator_public(&client);
+        if operator_public
+            && code.user_id == crate::auth::admin_identity_service::ADMIN_ID
+            && code.principal_id == client.principal_id
+        {
+            // An admin-consented operator public client behaves like an
+            // unowned admin confidential client: no owner row exists for
+            // env-admin, and none may be inferred.
+            (client.principal_id.as_str(), None)
+        } else {
+            validate_public_owner(transaction, &code.user_id, &code.principal_id).await?;
+            validate_owned_public_client(&client,&code.user_id,&code.principal_id)?;
+            (code.principal_id.as_str(), Some(code.user_id.as_str()))
+        }
     } else {
         // An authorization code is not consent for a different principal or
         // owner after a client metadata change.
@@ -316,10 +327,19 @@ async fn exchange_refresh_in_transaction(
     }
 
     let (principal_id, owner_id) = if client.is_public {
-        let owner_id = refresh.stored_owner_user_id.as_deref().ok_or(TokenError::InvalidOwner)?;
-        validate_public_owner(transaction, owner_id, &refresh.principal_id).await?;
-        validate_owned_public_client(&client,owner_id,&refresh.principal_id)?;
-        (refresh.principal_id.as_str(), Some(owner_id))
+        if is_operator_public(&client)
+            && refresh.stored_owner_user_id.is_none()
+            && refresh.principal_id == client.principal_id
+        {
+            // Unowned admin grant for an operator public client stays
+            // unowned; an owned grant cannot be rebound here.
+            (refresh.principal_id.as_str(), None)
+        } else {
+            let owner_id = refresh.stored_owner_user_id.as_deref().ok_or(TokenError::InvalidOwner)?;
+            validate_public_owner(transaction, owner_id, &refresh.principal_id).await?;
+            validate_owned_public_client(&client,owner_id,&refresh.principal_id)?;
+            (refresh.principal_id.as_str(), Some(owner_id))
+        }
     } else {
         if refresh.principal_id!=client.principal_id || refresh.stored_owner_user_id!=client.owner_user_id {
             return Err(TokenError::InvalidGrant);
@@ -413,6 +433,14 @@ async fn validate_public_owner(
     }
 
     Ok(())
+}
+
+fn is_operator_public(client:&OAuthClient) -> bool {
+
+    oauth_resource_service::is_operator_public_client(
+        &client.client_id,client.is_public,client.owner_user_id.as_deref(),
+        &client.principal_id,&client.profile_id,
+    )
 }
 
 fn validate_owned_public_client(client:&OAuthClient,owner_id:&str,principal_id:&str) -> Result<(),TokenError> {

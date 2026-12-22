@@ -1143,3 +1143,111 @@ async fn combined_admin_consent_only_authorizes_unowned_confidential_clients() {
     assert_eq!(response.status(),StatusCode::FORBIDDEN);
     assert_eq!(worker.shutdown().await,Ok(()));
 }
+
+#[tokio::test]
+async fn admin_consents_operator_public_client_and_reaches_admin_fleet() {
+
+    use app::auth::admin_identity_service::AdminIdentity;
+    use app::auth::passkey_bindings::PasskeyBindings;
+    use app::worker_controller::WorkerEndpoint;
+    let mut connection = fixture().await;
+    sqlx::raw_sql(
+        "INSERT INTO workers (id,name,public_key,capabilities_json,owner_user_id,execution_mode,enabled,status,created_at,updated_at)
+         VALUES ('w-admin','admin-bot','pk','[]',NULL,'legacy',1,'online','2026-12-04','2026-12-04'),
+                ('w-owner','owner-bot','pk','[]','owner-a','legacy',1,'online','2026-12-04','2026-12-04');",
+    ).execute(&mut connection).await.expect("seed workers");
+    let worker = WorkerEndpoint::new(DatabaseRuntime::for_tests(connection)).await.expect("broker");
+    let shared = Arc::new(FixtureConsentEndpoint::with_worker(&worker,MemorySessionStore::new(None),
+        session_security::SessionSigner::new("synthetic-admin-public-session-key").expect("signer"),
+        "https://example.invalid".to_owned(),300));
+    let bindings = PasskeyBindings::new("synthetic-admin-public-binding-key").expect("bindings");
+    let admin = AdminIdentity::new("fixture-admin","synthetic-admin-password",&bindings).expect("admin");
+    let router = app::browser_auth_controller::fixture_router_with_worker(shared.clone(),Some(admin.clone()),worker.clone()).expect("combined");
+    let admin_router = app::admin_client_controller::router(shared.clone(),admin);
+    let (cookie,csrf) = anonymous_login(&router,"/login").await;
+    let form = serde_urlencoded::to_string([("username","fixture-admin"),("password","synthetic-admin-password"),
+        ("_csrf",&csrf),("returnTo","/admin/clients")]).expect("login form");
+    let response = browser_post(&router,"/login",form,&cookie).await;
+    assert_eq!(response.status(),StatusCode::OK);
+    let cookie = cookie_from_response(&response);
+    let (status,_,state) = ui_state(&router,"/admin/clients",Some(&cookie)).await;
+    assert_eq!(status,StatusCode::OK);
+    let csrf = state["csrfToken"].as_str().expect("admin CSRF");
+    let create = serde_urlencoded::to_string([("display_name","Operator Public"),("redirect_uris",REDIRECT),
+        ("client_type","public"),("scopes","mcp_worker.read"),("scopes","mcp_worker.terminal"),
+        ("scopes","offline_access"),("_csrf",csrf)]).expect("create form");
+    let request = Request::builder().method("POST").uri("/admin/clients")
+        .header(header::CONTENT_TYPE,"application/x-www-form-urlencoded").header(header::COOKIE,&cookie)
+        .body(Body::from(create)).expect("create request");
+    let response = admin_router.clone().oneshot(request).await.expect("create public");
+    assert_eq!(response.status(),StatusCode::CREATED);
+    let created = fixture_json_response(response).await;
+    let client_id = created["client"]["client_id"].as_str().expect("client id").to_owned();
+    assert!(created["client"]["is_public"].as_bool().expect("public flag"));
+    assert!(created.get("client_secret").is_none());
+
+    // Admin previews and consents to the operator public client.
+    let view = consent_view(&client_id,CHALLENGE,RESOURCE);
+    let (status,_,preview) = ui_state(&router,&view,Some(&cookie)).await;
+    assert_eq!(status,StatusCode::OK);
+    let csrf = preview["csrfToken"].as_str().expect("consent CSRF");
+    let form = serde_urlencoded::to_string([("client_id",client_id.as_str()),("redirect_uri",REDIRECT),
+        ("resource",RESOURCE),("scope","mcp_worker.read mcp_worker.terminal offline_access"),
+        ("state","fixture state"),("code_challenge",CHALLENGE),("code_challenge_method","S256"),
+        ("action","allow"),("_csrf",csrf)]).expect("consent form");
+    let response = browser_post(&router,"/oauth/authorize",form,&cookie).await;
+    assert_eq!(response.status(),StatusCode::FOUND);
+    let redirect = Url::parse(response.headers()[header::LOCATION].to_str().expect("redirect")).expect("safe redirect");
+    let code = redirect.query_pairs().find(|(key,_)| key=="code").expect("issued code").1.into_owned();
+
+    let exchange = serde_urlencoded::to_string([("grant_type","authorization_code"),("client_id",client_id.as_str()),
+        ("code",code.as_str()),("redirect_uri",REDIRECT),("resource",RESOURCE),("code_verifier",VERIFIER)])
+        .expect("exchange form");
+    let response = browser_post(&router,"/oauth/token",exchange,"").await;
+    assert_eq!(response.status(),StatusCode::OK);
+    let tokens = fixture_json_response(response).await;
+    assert_eq!(tokens["scope"],"mcp_worker.read mcp_worker.terminal offline_access");
+    let access = tokens["access_token"].as_str().expect("access token").to_owned();
+    let refresh = tokens["refresh_token"].as_str().expect("refresh token").to_owned();
+
+    // Admin fleet scope: terminal_list sees the unowned worker only.
+    let request = Request::builder().method("POST").uri("/mcp")
+        .header(header::HOST,"example.invalid")
+        .header(header::AUTHORIZATION,format!("Bearer {access}"))
+        .header(header::CONTENT_TYPE,"application/json")
+        .header(header::ACCEPT,"application/json, text/event-stream")
+        .header("mcp-protocol-version","2025-03-26")
+        .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"terminal_list","arguments":{}}}"#))
+        .expect("MCP request");
+    let response = router.clone().oneshot(request).await.expect("terminal_list");
+    assert_eq!(response.status(),StatusCode::OK);
+    let result = fixture_sse_response(response).await;
+    let terminals = result["result"]["structuredContent"]["terminals"].as_array().expect("terminals");
+    assert!(terminals.iter().any(|item| item["name"]=="admin-bot"), "{terminals:?}");
+    assert!(!terminals.iter().any(|item| item["name"]=="owner-bot"), "{terminals:?}");
+
+    let refresh_form = serde_urlencoded::to_string([("grant_type","refresh_token"),("client_id",client_id.as_str()),
+        ("refresh_token",refresh.as_str()),("resource",RESOURCE)]).expect("refresh form");
+    let response = browser_post(&router,"/oauth/token",refresh_form,"").await;
+    assert_eq!(response.status(),StatusCode::OK);
+    let rotated = fixture_json_response(response).await;
+    assert_ne!(rotated["access_token"],serde_json::Value::String(access));
+    let rotated_access = rotated["access_token"].as_str().expect("rotated access").to_owned();
+    let principal = {
+        let mut connection = worker.database().connection().expect("fixture DB").lock().await;
+        oauth_resource_service::verify_access_token(&mut connection,&rotated_access,RESOURCE,DateTime::<Utc>::from(SystemTime::now()))
+            .await.expect("operator public grant verifies")
+    };
+    assert_eq!(principal.owner_user_id,None);
+    assert_eq!(principal.principal_id,format!("principal:public:{client_id}"));
+    assert_eq!(principal.client_id,client_id);
+
+    // Dynamic-registration public client (profile:public:<id>) still needs a user.
+    let registered = oauth_consent_service::register_public_client(
+        &mut *worker.database().connection().expect("fixture DB").lock().await,&registration(),now(),
+    ).await.expect("register DCR public client");
+    let (status,_,denied) = ui_state(&router,&consent_view(&registered.client_id,CHALLENGE,RESOURCE),Some(&cookie)).await;
+    assert_eq!(status,StatusCode::FORBIDDEN);
+    assert_eq!(denied["code"],"access_denied");
+    assert_eq!(worker.shutdown().await,Ok(()));
+}
