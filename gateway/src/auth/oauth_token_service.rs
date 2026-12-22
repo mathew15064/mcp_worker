@@ -15,7 +15,6 @@ use crate::repositories::mcp_oauth_repository::{
 
 const ACTIVE_STATUS: &str = "active";
 const OFFLINE_SCOPE: &str = "offline_access";
-const READ_SCOPE: &str = "mcp_worker.read";
 const TOKEN_BYTES: usize = 32;
 
 pub struct TokenPolicy<'a> {
@@ -429,12 +428,12 @@ fn validate_owned_public_client(client:&OAuthClient,owner_id:&str,principal_id:&
 
 fn validate_scopes(client: &OAuthClient, scopes: &[String]) -> Result<(), TokenError> {
 
+    // Public and confidential clients share one scope policy: every scope must
+    // be in the client's persisted allowlist. Public registration only allows
+    // mcp_worker.read and offline_access; admin/account-created public clients
+    // may carry any scope the operator explicitly chose for them.
     for scope in scopes {
         if !client.allowed_scopes.contains(scope) {
-            return Err(TokenError::InvalidScope);
-        }
-
-        if client.is_public && !matches!(scope.as_str(), READ_SCOPE | OFFLINE_SCOPE) {
             return Err(TokenError::InvalidScope);
         }
     }

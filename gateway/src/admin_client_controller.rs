@@ -40,6 +40,9 @@ struct ClientCreateForm {
     redirect_uris: String,
     scopes: Vec<String>,
     csrf: Option<String>,
+    /// `confidential` (default) or `public`. Empty is confidential so older
+    /// forms keep working unchanged.
+    client_type: String,
 }
 
 impl ClientCreateForm {
@@ -50,12 +53,14 @@ impl ClientCreateForm {
         let mut redirect_uris = String::new();
         let mut scopes = Vec::new();
         let mut csrf = None;
+        let mut client_type = String::new();
 
         for (key, value) in pairs {
             match key.as_str() {
                 "display_name" => display_name = value,
                 "redirect_uris" => redirect_uris = value,
                 "_csrf" => csrf = Some(value),
+                "client_type" => client_type = value,
                 "scopes" => {
                     // A repeated field and a whitespace/comma separated value
                     // are both accepted, matching the baseline formList helper.
@@ -69,7 +74,34 @@ impl ClientCreateForm {
             }
         }
 
-        Self { display_name, redirect_uris, scopes, csrf }
+        Self { display_name, redirect_uris, scopes, csrf, client_type }
+    }
+}
+
+/// ClientType
+///
+/// @description Typed create-form client type. Public clients authenticate
+/// with `token_endpoint_auth_method: none` and PKCE S256.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClientType {
+    Confidential,
+    Public,
+}
+
+impl ClientType {
+
+    fn parse(value: &str) -> Option<Self> {
+
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "confidential" => Some(Self::Confidential),
+            "public" => Some(Self::Public),
+            _ => None,
+        }
+    }
+
+    fn is_public(self) -> bool {
+
+        matches!(self, Self::Public)
     }
 }
 
@@ -88,7 +120,9 @@ struct ClientListResponse {
 struct CreatedClientResponse {
     client: PublicClient,
     // Shown once immediately after creation; never persisted or returned again.
-    client_secret: String,
+    // Absent for public clients, which have no secret.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_secret: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -228,6 +262,9 @@ async fn run_create_client(context: &ClientAdminContext, request: Request) -> Re
         Err(response) => return response,
     };
 
+    let Some(client_type) = ClientType::parse(&form.client_type) else {
+        return failure(StatusCode::BAD_REQUEST, "INVALID_CLIENT_TYPE");
+    };
     let display_name = form.display_name;
     let redirect_uris = split_redirect_lines(&form.redirect_uris);
     let allowed_scopes = form.scopes;
@@ -236,6 +273,7 @@ async fn run_create_client(context: &ClientAdminContext, request: Request) -> Re
         principal_id: None,
         redirect_uris,
         allowed_scopes,
+        is_public: client_type.is_public(),
     };
 
     let now = current_time();
@@ -264,10 +302,16 @@ async fn run_create_client(context: &ClientAdminContext, request: Request) -> Re
 
     if browser_handoff {
         let payload=guard.payload_mut();
-        payload.insert("oauthOneTimeSecret".into(),serde_json::json!({
-            "clientId":created.public.client_id,"clientSecret":created.raw_secret
+        if let Some(raw_secret) = &created.raw_secret {
+            payload.insert("oauthOneTimeSecret".into(),serde_json::json!({
+                "clientId":created.public.client_id,"clientSecret":raw_secret
+            }));
+        }
+        payload.insert("flashSuccess".into(),serde_json::json!(if created.public.is_public {
+            "OAuth public client created. No client secret is issued."
+        } else {
+            "OAuth client created."
         }));
-        payload.insert("flashSuccess".into(),serde_json::json!("OAuth client created."));
         return browser_handoff_response(&mut guard);
     }
     let body = CreatedClientResponse {
@@ -561,6 +605,7 @@ fn admin_error_response(error: AdminClientError) -> Response {
             failure(StatusCode::BAD_REQUEST, "UNAUTHORIZED_CLIENT_IDENTITY")
         }
         AdminClientError::ClientNotFound => failure(StatusCode::NOT_FOUND, "CLIENT_NOT_FOUND"),
+        AdminClientError::UnsupportedClientAction => failure(StatusCode::BAD_REQUEST, "UNSUPPORTED_CLIENT_ACTION"),
         AdminClientError::Conflict => failure(StatusCode::CONFLICT, "CLIENT_CONFLICT"),
         AdminClientError::Rollback { original, rollback } => {
             let _ = (original, rollback);

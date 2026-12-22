@@ -210,11 +210,9 @@ pub async fn verify_access_token(
             }
         }
 
-        for scope in &grant.scopes {
-            if !matches!(scope.as_str(), READ_SCOPE | "offline_access") {
-                return Err(AuthenticationError::InsufficientScope);
-            }
-        }
+        // Scope policy is the persisted client allowlist below; a public
+        // client created by an operator may hold any scope in its allowlist,
+        // while dynamic registration only ever writes read and offline_access.
 
         // Honor a narrowed public-client allowlist too. Public clients are
         // registered with an explicit scope list, so a later restriction must

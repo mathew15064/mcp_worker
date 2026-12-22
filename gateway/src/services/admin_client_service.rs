@@ -41,6 +41,10 @@ pub(crate) struct NewConfidentialClient<'a> {
     pub principal_id: Option<&'a str>,
     pub redirect_uris: Vec<String>,
     pub allowed_scopes: Vec<String>,
+    /// When true the client is created as an OAuth public client
+    /// (`token_endpoint_auth_method: none`, PKCE S256 required) and no client
+    /// secret is generated or returned. Defaults to confidential.
+    pub is_public: bool,
 }
 
 /// CreatedClient
@@ -49,7 +53,8 @@ pub(crate) struct NewConfidentialClient<'a> {
 /// projection; `raw_secret` is shown once and never stored.
 pub(crate) struct CreatedClient {
     pub public: PublicClient,
-    pub raw_secret: String,
+    /// Present only for confidential clients; public clients get no secret.
+    pub raw_secret: Option<String>,
 }
 
 /// NewOwnedConfidentialClient
@@ -65,6 +70,9 @@ pub(crate) struct NewOwnedConfidentialClient<'a> {
     pub profile_id: &'a str,
     pub redirect_uris: Vec<String>,
     pub allowed_scopes: Vec<String>,
+    /// When true create an OAuth public client owned by the user, with no
+    /// client secret. Defaults to confidential.
+    pub is_public: bool,
 }
 
 /// ClientAction
@@ -134,6 +142,8 @@ pub(crate) enum AdminClientError {
     InvalidPrincipal,
     ClientNotFound,
     Conflict,
+    /// Rotate is meaningless for a public client, which has no secret.
+    UnsupportedClientAction,
     Randomness,
     Serialization(serde_json::Error),
     Database(sqlx::Error),
@@ -191,13 +201,20 @@ pub(crate) async fn create_confidential_client(
 
     let redirect_uris = validate_redirect_uris(&input.redirect_uris)?;
     let allowed_scopes = resolve_allowed_scopes(&input.allowed_scopes);
-    let raw_secret = generate_raw_secret()?;
-    let client_secret_hash = oauth_resource_service::hash_token(&raw_secret);
-    let client_id = generate_client_id()?;
+    // Public clients have no secret: store an unreturned random placeholder
+    // hash so the NOT NULL column stays valid and no secret can be derived.
+    let raw_secret = if input.is_public { None } else { Some(generate_raw_secret()?) };
+    let secret_hash = match &raw_secret {
+        Some(secret) => oauth_resource_service::hash_token(secret),
+        None => oauth_resource_service::hash_token(&generate_placeholder_secret()?),
+    };
+    let client_secret_hash = secret_hash.as_str();
+    let client_id = if input.is_public { generate_public_client_id()? } else { generate_client_id()? };
     let record_id = format!("client_{}", Uuid::new_v4());
     let profile_id = generate_profile_id()?;
     let principal_id = match explicit_principal {
         Some(principal) => principal.to_owned(),
+        None if input.is_public => format!("principal:public:{client_id}"),
         None => format!("principal:client:{client_id}"),
     };
     let created_at = format_time(now);
@@ -209,8 +226,8 @@ pub(crate) async fn create_confidential_client(
     let new_client = NewClient {
         id: &record_id,
         client_id: &client_id,
-        client_secret_hash: &client_secret_hash,
-        is_public: false,
+        client_secret_hash,
+        is_public: input.is_public,
         display_name,
         principal_id: &principal_id,
         profile_id: &profile_id,
@@ -285,9 +302,13 @@ pub(crate) async fn create_owned_confidential_client(
 
     let redirect_uris = validate_redirect_uris(&input.redirect_uris)?;
     let allowed_scopes = resolve_allowed_scopes(&input.allowed_scopes);
-    let raw_secret = generate_raw_secret()?;
-    let client_secret_hash = oauth_resource_service::hash_token(&raw_secret);
-    let client_id = generate_client_id()?;
+    let raw_secret = if input.is_public { None } else { Some(generate_raw_secret()?) };
+    let secret_hash = match &raw_secret {
+        Some(secret) => oauth_resource_service::hash_token(secret),
+        None => oauth_resource_service::hash_token(&generate_placeholder_secret()?),
+    };
+    let client_secret_hash = secret_hash.as_str();
+    let client_id = if input.is_public { generate_public_client_id()? } else { generate_client_id()? };
     let record_id = format!("client_{}", Uuid::new_v4());
     let created_at = format_time(now);
     let redirect_uris_json = serde_json::to_string(&redirect_uris)
@@ -298,8 +319,8 @@ pub(crate) async fn create_owned_confidential_client(
     let new_client = NewClient {
         id: &record_id,
         client_id: &client_id,
-        client_secret_hash: &client_secret_hash,
-        is_public: false,
+        client_secret_hash,
+        is_public: input.is_public,
         display_name,
         principal_id,
         profile_id: &profile_id,
@@ -349,6 +370,10 @@ pub(crate) async fn apply_client_action(
 
     let outcome = match action {
         ClientAction::Rotate => {
+            // Public clients have no secret to rotate.
+            if existing.is_public {
+                return Err(AdminClientError::UnsupportedClientAction);
+            }
             let raw_secret = generate_raw_secret()?;
             let secret_hash = oauth_resource_service::hash_token(&raw_secret);
 
@@ -625,6 +650,32 @@ fn generate_client_id() -> Result<String, AdminClientError> {
     Ok(client_id)
 }
 
+/// generate_public_client_id
+///
+/// @description Public clients use the same `br_public_` prefix as dynamic
+/// registration so their class is visible in the client ID alone.
+fn generate_public_client_id() -> Result<String, AdminClientError> {
+
+    let mut bytes = [0_u8; CLIENT_ID_BYTES];
+    SystemRandom::new().fill(&mut bytes).map_err(|_| AdminClientError::Randomness)?;
+    let client_id = format!("br_public_{}", hex::encode(bytes));
+
+    Ok(client_id)
+}
+
+/// generate_placeholder_secret
+///
+/// @description Random unreturned value hashed into client_secret_hash for a
+/// public client, which never authenticates with a secret. Mirrors dynamic
+/// public registration.
+fn generate_placeholder_secret() -> Result<String, AdminClientError> {
+
+    let mut bytes = [0_u8; CLIENT_SECRET_BYTES];
+    SystemRandom::new().fill(&mut bytes).map_err(|_| AdminClientError::Randomness)?;
+
+    Ok(format!("{CLIENT_SECRET_PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes)))
+}
+
 fn generate_raw_secret() -> Result<String, AdminClientError> {
 
     let mut bytes = [0_u8; CLIENT_SECRET_BYTES];
@@ -715,6 +766,7 @@ mod tests {
             principal_id,
             redirect_uris: vec!["https://client.example.invalid/callback".into()],
             allowed_scopes: vec!["mcp_worker.read".into()],
+            is_public: false,
         }
     }
 
@@ -753,7 +805,7 @@ mod tests {
         assert_eq!(created.public.principal_id, format!("principal:client:{}", created.public.client_id));
         assert_eq!(created.public.allowed_scopes, vec!["mcp_worker.read"]);
         assert!(!created.public.is_public);
-        assert!(created.raw_secret.starts_with("br_sec_"));
+        assert!(created.raw_secret.expect("secret").starts_with("br_sec_"));
     }
 
     #[test]
@@ -826,6 +878,7 @@ mod tests {
             profile_id: "profile:user:owner-a",
             redirect_uris: vec!["https://client.example.invalid/callback".into()],
             allowed_scopes: vec!["mcp_worker.read".into()],
+            is_public: false,
         }
     }
 
@@ -859,7 +912,7 @@ mod tests {
         assert_eq!(created.public.owner_user_id.as_deref(), Some("owner-a"));
         assert_eq!(created.public.principal_id, "principal:user:owner-a");
         assert!(!created.public.is_public);
-        assert!(created.raw_secret.starts_with("br_sec_"));
+        assert!(created.raw_secret.expect("secret").starts_with("br_sec_"));
         assert_eq!(client_count(&mut connection).await, 1);
     }
 

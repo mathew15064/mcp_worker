@@ -40,6 +40,7 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
       client.client_id,
       client.principal_id,
       client.status,
+      client.is_public ? 'public' : 'confidential',
       ...client.allowed_scopes,
       ...client.redirect_uris,
     ]
@@ -59,7 +60,7 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
         action={
           <FormDialog
             title="New OAuth Client"
-            description="Create a scoped OAuth client. The secret will be shown only once."
+            description="Create a scoped OAuth client. Confidential clients receive a secret shown only once; public clients use PKCE and no secret."
             action={base + '/clients'}
             trigger={
               <Button>
@@ -75,6 +76,20 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
             </div>
             <Field label="Display name">
               <Input name="display_name" placeholder="My AI Client" required maxLength={100} />
+            </Field>
+            <Field
+              label="Client type"
+              description="Public clients authenticate with the client ID only (token_endpoint_auth_method: none) and require PKCE S256. No secret is created or required."
+            >
+              <select
+                name="client_type"
+                aria-label="Client type"
+                defaultValue="confidential"
+                className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm"
+              >
+                <option value="confidential">Confidential (client ID + secret)</option>
+                <option value="public">Public (client ID only, PKCE S256, no secret)</option>
+              </select>
             </Field>
             <Field
               label="Redirect URI(s)"
@@ -172,7 +187,15 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
                 {visible.map((client) => (
                   <TableRow key={client.id}>
                     <TableCell className="min-w-0">
-                      <p className="truncate font-medium" title={client.display_name}>{client.display_name}</p>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <p className="truncate font-medium" title={client.display_name}>{client.display_name}</p>
+                        <Badge
+                          variant="outline"
+                          className={client.is_public ? 'shrink-0 font-medium' : 'shrink-0 font-medium text-muted-foreground'}
+                        >
+                          {client.is_public ? 'Public' : 'Confidential'}
+                        </Badge>
+                      </div>
                       <button
                         className="mt-1 flex max-w-full items-center gap-1 overflow-hidden text-left font-mono text-[11px] text-muted-foreground hover:text-foreground"
                         onClick={() => {
@@ -232,14 +255,16 @@ export function ClientsPage({ personal = false }: { personal?: boolean }) {
                                 to: '/admin/audit?client_id=' + encodeURIComponent(client.client_id),
                               }]
                             : []),
-                          {
-                            kind: 'confirm',
-                            label: 'Rotate',
-                            icon: RefreshCw,
-                            action: base + '/clients/' + encodeURIComponent(client.id) + '/rotate',
-                            title: 'Rotate client secret?',
-                            description: 'The old secret immediately stops working.',
-                          },
+                          ...(!client.is_public
+                            ? [{
+                                kind: 'confirm' as const,
+                                label: 'Rotate',
+                                icon: RefreshCw,
+                                action: base + '/clients/' + encodeURIComponent(client.id) + '/rotate',
+                                title: 'Rotate client secret?',
+                                description: 'The old secret immediately stops working.',
+                              }]
+                            : []),
                           {
                             kind: 'confirm',
                             label: client.status === 'active' ? 'Disable' : 'Enable',

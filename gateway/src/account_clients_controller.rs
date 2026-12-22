@@ -47,6 +47,7 @@ const ACCOUNT_CLIENTS_PATH: &str = "/account/clients";
 const USER_ROLE: &str = "user";
 const CSRF_FAILURE_MESSAGE: &str = "Invalid or missing CSRF token. Reload the page and try again.";
 const CREATE_SUCCESS_MESSAGE: &str = "OAuth client created.";
+const CREATE_PUBLIC_SUCCESS_MESSAGE: &str = "OAuth public client created. No client secret is issued.";
 const ROTATE_SUCCESS_MESSAGE: &str = "Client secret rotated.";
 const ENABLE_SUCCESS_MESSAGE: &str = "OAuth client enable completed.";
 const DISABLE_SUCCESS_MESSAGE: &str = "OAuth client disable completed.";
@@ -86,6 +87,8 @@ struct ClientCreateForm {
     redirect_uris: String,
     scopes: Vec<String>,
     csrf: Option<String>,
+    /// `confidential` (default) or `public`; empty means confidential.
+    client_type: String,
 }
 
 impl ClientCreateForm {
@@ -96,12 +99,14 @@ impl ClientCreateForm {
         let mut redirect_uris = String::new();
         let mut scopes = Vec::new();
         let mut csrf = None;
+        let mut client_type = String::new();
 
         for (key, value) in pairs {
             match key.as_str() {
                 "display_name" => display_name = value,
                 "redirect_uris" => redirect_uris = value,
                 "_csrf" => csrf = Some(value),
+                "client_type" => client_type = value,
                 "scopes" => {
                     // A repeated field and a whitespace/comma separated value
                     // are both accepted, matching the baseline formList helper.
@@ -116,7 +121,7 @@ impl ClientCreateForm {
             }
         }
 
-        Self { display_name, redirect_uris, scopes, csrf }
+        Self { display_name, redirect_uris, scopes, csrf, client_type }
     }
 }
 
@@ -353,6 +358,11 @@ async fn run_create_client(context: &FixtureConsentEndpoint, request: Request) -
     };
     let profile_id = user.profile_id.as_deref().unwrap_or("");
 
+    let is_public = match form.client_type.trim().to_ascii_lowercase().as_str() {
+        "" | "confidential" => false,
+        "public" => true,
+        _ => return failure(StatusCode::BAD_REQUEST, INVALID_REQUEST_MESSAGE),
+    };
     let redirect_uris = split_redirect_lines(&form.redirect_uris);
     let allowed_scopes = account_scopes(&form.scopes);
     let input = NewOwnedConfidentialClient {
@@ -362,6 +372,7 @@ async fn run_create_client(context: &FixtureConsentEndpoint, request: Request) -
         profile_id,
         redirect_uris,
         allowed_scopes,
+        is_public,
     };
 
     if let Err(error) = guard.ensure_live() {
@@ -375,8 +386,14 @@ async fn run_create_client(context: &FixtureConsentEndpoint, request: Request) -
     let payload = guard.payload_mut();
     match created {
         Ok(created) => {
-            store_one_time_secret(payload, created.public.client_id, created.raw_secret);
-            payload.insert(FLASH_SUCCESS_KEY.into(), Value::String(CREATE_SUCCESS_MESSAGE.into()));
+            if let Some(raw_secret) = created.raw_secret {
+                store_one_time_secret(payload, created.public.client_id, raw_secret);
+            }
+            payload.insert(FLASH_SUCCESS_KEY.into(), Value::String(if created.public.is_public {
+                CREATE_PUBLIC_SUCCESS_MESSAGE.into()
+            } else {
+                CREATE_SUCCESS_MESSAGE.into()
+            }));
         }
         Err(error) => {
             let message = create_error_message(error);

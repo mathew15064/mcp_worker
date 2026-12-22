@@ -494,9 +494,12 @@ async fn validate_authorization(
     let mut scopes = Vec::new();
 
     for scope in requested.split_whitespace() {
-        if client.allowed_scopes.iter().any(|allowed| allowed == scope)
-            && (!client.is_public || matches!(scope, READ_SCOPE | OFFLINE_SCOPE))
-        {
+        // Public clients (admin- or owner-created) and confidential clients
+        // share one scope policy: a requested scope must be in the client's
+        // persisted allowlist. Dynamic public registration still only allows
+        // mcp_worker.read and offline_access at registration time, so the
+        // trusted admin/account path is the only way to grant terminal scope.
+        if client.allowed_scopes.iter().any(|allowed| allowed == scope) {
             scopes.push(scope.to_owned());
         }
     }
