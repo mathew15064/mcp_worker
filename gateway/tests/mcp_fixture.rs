@@ -126,7 +126,7 @@ async fn authenticated_sdk_initialize_list_and_call_are_request_scoped() {
     let (status, _, json) = invoke(&router,"POST","/mcp",Some(&terminal),LIST).await;
     assert_eq!(status,StatusCode::OK);
     let tools = json["result"]["tools"].as_array().expect("catalog");
-    assert_eq!(tools.len(),25);
+    assert_eq!(tools.len(),27);
     assert!(tools.iter().any(|tool| tool["name"]=="runtime_info"));
     assert!(tools.iter().any(|tool| tool["name"]=="workspace_exec"));
 
@@ -136,7 +136,7 @@ async fn authenticated_sdk_initialize_list_and_call_are_request_scoped() {
     let (status, _, allowed) = invoke(&router,"POST","/mcp",Some(&read),CALL).await;
     assert_eq!(status,StatusCode::OK);
     assert_eq!(allowed["result"]["structuredContent"]["backend"],"rust");
-    assert_eq!(allowed["result"]["structuredContent"]["tool_count"],25);
+    assert_eq!(allowed["result"]["structuredContent"]["tool_count"],27);
     assert_eq!(allowed["result"]["structuredContent"]["pid"],std::process::id());
 
     let (_, _, denied_again) = invoke(&router,"POST","/mcp",Some(&terminal),CALL).await;
@@ -392,7 +392,7 @@ async fn integrated_catalog_preserves_implemented_baseline_schemas_and_owner_lis
     assert_eq!(status,StatusCode::OK);
     let actual = list["result"]["tools"].as_array().expect("catalog");
     let fixture: serde_json::Value = serde_json::from_str(include_str!("fixtures/baseline-contracts.json")).expect("baseline");
-    assert_eq!(actual.len(),25);
+    assert_eq!(actual.len(),27);
     for (index,name) in ["runtime_info","terminal_list","workspace_exec","artifact_collect","file_read","file_write","file_patch","process_start","process_status","process_stop","process_logs","repo_snapshot","git_diff","code_search","check_run"].into_iter().enumerate() {
         let mut expected = fixture["tools"].as_array().expect("baseline").iter().find(|tool| tool["name"]==name).expect("baseline tool").clone();
         if ["file_read","file_write","file_patch","process_start","repo_snapshot","git_diff","code_search","check_run"].contains(&name) {
@@ -425,10 +425,10 @@ async fn integrated_catalog_preserves_implemented_baseline_schemas_and_owner_lis
         }
     }
 
-    for (offset,name) in ["batch_patch","patch_undo","patch_history","diagnostics","repo_profile","image_read","file_glob","code_outline","process_wait"].into_iter().enumerate() {
+    for (offset,name) in ["batch_patch","patch_undo","patch_history","diagnostics","repo_profile","image_read","file_glob","code_outline","process_wait","code_intel","file_read_multi"].into_iter().enumerate() {
         assert_eq!(actual[15 + offset]["name"],name);
     }
-    let code_mode = &actual[24];
+    let code_mode = &actual[26];
     assert_eq!(code_mode["name"],"code_mode");
     assert_eq!(code_mode["inputSchema"],serde_json::json!({"type":"object","properties":{"worker":{"type":"string","format":"uuid"},"code":{"type":"string","minLength":1,"maxLength":32768},"timeout_ms":{"type":"integer","minimum":100,"maximum":120000,"default":30000},"cross_update":{"type":"string","format":"uuid","description":"One preprovisioned DEV transaction UUID; no code or timeout"}},"required":["worker"],"oneOf":[{"required":["code"],"not":{"required":["cross_update"]}},{"required":["cross_update"],"not":{"anyOf":[{"required":["code"]},{"required":["timeout_ms"]}]}}],"additionalProperties":false}));
     assert_eq!(code_mode["annotations"],serde_json::json!({"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true}));
@@ -581,7 +581,7 @@ async fn integrated_runtime_info_identifies_compiled_fixture_and_requires_read_s
     assert_eq!(identity["app_version"],env!("CARGO_PKG_VERSION"));
     assert_eq!(identity["backend"],"rust");
     assert_eq!(identity["pid"],std::process::id());
-    assert_eq!(identity["tool_count"],25);
+    assert_eq!(identity["tool_count"],27);
     assert_eq!(identity["source_fingerprint"],env!("MCP_V4_SOURCE_FINGERPRINT"));
     assert_eq!(identity["source_fingerprint"].as_str().expect("fingerprint").len(),64);
     assert_eq!(identity["git_sha"],serde_json::Value::Null);

@@ -8,11 +8,11 @@ const ALLOWED_PLATFORMS: [&str; 8] = [
     "linux/amd64", "linux/arm64", "linux/386", "linux/arm",
     "darwin/amd64", "darwin/arm64", "windows/amd64", "windows/arm64",
 ];
-const ALLOWED_CAPABILITIES: [&str; 20] = [
+const ALLOWED_CAPABILITIES: [&str; 21] = [
     "tmux.inspect", "tmux.send", "tmux.read", "tmux.interrupt",
     "shell.inspect", "shell.send", "shell.read", "shell.interrupt", "shell.attach",
     "workspace.exec", "artifact.collect", "file.write", "file.batch_patch", "file.undo",
-    "file.history", "diagnostics.check", "process.start", "process.status", "process.logs", "process.stop",
+    "file.history", "diagnostics.check", "code_intel.query", "process.start", "process.status", "process.logs", "process.stop",
 ];
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
@@ -294,7 +294,7 @@ pub fn available_capabilities(
     capabilities.retain(|capability| {
         authorized.contains(capability)
             || (has_file_rw && matches!(capability.as_str(), "file.batch_patch" | "file.undo" | "file.history"))
-            || (has_exec && capability == "diagnostics.check")
+            || (has_exec && matches!(capability.as_str(), "diagnostics.check" | "code_intel.query"))
     });
 
     capabilities

@@ -213,10 +213,18 @@ impl CheckpointStore {
             let entry = prepared_map.get_mut(&key).expect("present");
             let count = entry.updated.matches(edit.old_text.as_str()).count();
             if count != edit.expected_count {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "PATCH_CONTEXT_MISMATCH",
-                ));
+                let hint = closest_line_hint(&entry.updated, edit.old_text.as_str());
+                let msg = match hint {
+                    Some((ln, snippet)) => format!(
+                        "PATCH_CONTEXT_MISMATCH: {} (expected {}, found {}; closest line {}: {})",
+                        key, edit.expected_count, count, ln, snippet
+                    ),
+                    None => format!(
+                        "PATCH_CONTEXT_MISMATCH: {} (expected {}, found {})",
+                        key, edit.expected_count, count
+                    ),
+                };
+                return Err(io::Error::new(io::ErrorKind::InvalidData, msg));
             }
             let unchanged = entry.updated.len() - edit.old_text.len() * count;
             let next_len = unchanged + edit.new_text.len() * count;
@@ -488,6 +496,30 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+fn closest_line_hint(content: &str, old_text: &str) -> Option<(usize, String)> {
+    let needle = old_text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let mut best: Option<(usize, usize, &str)> = None;
+    for (idx, raw) in content.lines().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == needle {
+            return Some((idx + 1, trimmed.chars().take(120).collect()));
+        }
+        if trimmed.contains(needle) || needle.contains(trimmed) {
+            let score = trimmed.len().min(needle.len());
+            if best.is_none_or(|(_, best_score, _)| score > best_score) {
+                best = Some((idx + 1, score, trimmed));
+            }
+        }
+    }
+    best.map(|(ln, _, text)| (ln, text.chars().take(120).collect()))
 }
 
 fn compact_diff_preview(original: &str, updated: &str) -> String {

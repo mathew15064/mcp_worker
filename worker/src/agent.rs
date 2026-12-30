@@ -686,6 +686,26 @@ impl SyntheticSupervisor {
                     &job_cancel,
                 )
                 .and_then(|res| serde_json::to_value(res).map_err(io::Error::other)),
+            Action::CodeIntel {
+                cwd,
+                path,
+                line,
+                column,
+                action,
+                timeout_ms,
+            } => self
+                .workloads
+                .query_code_intel(
+                    &cwd,
+                    &path,
+                    line,
+                    column,
+                    &action,
+                    Duration::from_millis(timeout_ms),
+                    snapshot,
+                    &job_cancel,
+                )
+                .and_then(|res| serde_json::to_value(res).map_err(io::Error::other)),
             Action::Collect {
                 path,
                 max_bytes,

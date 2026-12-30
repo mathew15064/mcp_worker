@@ -112,6 +112,7 @@ pub(crate) enum McpJobKind {
     PatchUndo { _checkpoint_id:String },
     PatchHistory,
     Diagnostics { _cwd:Option<String> },
+    CodeIntel { _cwd:Option<String> },
     ProcessStart { cwd:Option<String> },
     ProcessStatus { process_id:String },
     ProcessStop { process_id:String },
@@ -130,6 +131,7 @@ impl McpJobKind {
             Self::PatchUndo {..} => "file.undo",
             Self::PatchHistory => "file.history",
             Self::Diagnostics {..} => "diagnostics.check",
+            Self::CodeIntel {..} => "code_intel.query",
             Self::ProcessStart {..} => "process.start",
             Self::ProcessStatus {..} => "process.status",
             Self::ProcessStop {..} => "process.stop",
@@ -157,6 +159,7 @@ impl McpJobKind {
             Self::PatchUndo {..} => "MCP_PATCH_UNDO",
             Self::PatchHistory => "MCP_PATCH_HISTORY",
             Self::Diagnostics {..} => "MCP_DIAGNOSTICS",
+            Self::CodeIntel {..} => "MCP_CODE_INTEL",
             Self::ProcessStart {..} => "MCP_PROCESS_START",
             Self::ProcessStatus {..} => "MCP_PROCESS_STATUS",
             Self::ProcessStop {..} => "MCP_PROCESS_STOP",
@@ -468,6 +471,67 @@ struct DiagnosticsArguments {
 
 fn default_diagnostics_timeout() -> u64 {
     10000
+}
+
+#[derive(Deserialize)]
+struct CodeIntelArguments {
+    #[serde(flatten)]
+    target: TargetArguments,
+    cwd: Option<String>,
+    path: String,
+    line: u64,
+    column: u64,
+    action: String,
+    #[serde(default="default_diagnostics_timeout")]
+    timeout_ms: u64,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FileReadMultiItem {
+    pub(crate) path: String,
+    pub(crate) start_line: Option<u64>,
+    pub(crate) end_line: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FileReadMultiArguments {
+    #[serde(flatten)]
+    pub(crate) target: TargetArguments,
+    pub(crate) files: Vec<FileReadMultiItem>,
+    #[serde(default="default_file_read_multi_bytes")]
+    pub(crate) max_bytes_per_file: u64,
+}
+
+fn default_file_read_multi_bytes() -> u64 {
+    262144
+}
+
+pub(crate) fn validate_file_read_multi(
+    arguments: Map<String, Value>,
+) -> Result<FileReadMultiArguments, ToolFailure> {
+    let args: FileReadMultiArguments = serde_json::from_value(Value::Object(arguments))
+        .map_err(|_| ToolFailure("INVALID_ARGUMENTS"))?;
+    let _ = args.target.validate()?;
+    if args.files.is_empty() || args.files.len() > 10 || !(1..=1048576).contains(&args.max_bytes_per_file) {
+        return Err(ToolFailure("INVALID_ARGUMENTS"));
+    }
+    for item in &args.files {
+        if item.path.trim().is_empty()
+            || item.path.encode_utf16().count() > 2000
+            || item.path.chars().any(|c| c < '\u{20}' || c == '\u{7f}')
+        {
+            return Err(ToolFailure("INVALID_ARGUMENTS"));
+        }
+        if item.start_line.is_some_and(|v| v == 0) || item.end_line.is_some_and(|v| v == 0) {
+            return Err(ToolFailure("INVALID_ARGUMENTS"));
+        }
+        if let (Some(s), Some(e)) = (item.start_line, item.end_line) {
+            if s > e {
+                return Err(ToolFailure("INVALID_ARGUMENTS"));
+            }
+        }
+    }
+    Ok(args)
 }
 
 #[derive(Deserialize)]
@@ -931,6 +995,30 @@ pub(crate) fn validate_direct_job(name: &str,arguments: Map<String,Value>) -> Re
                 "timeout_ms": args.timeout_ms,
             });
             (target,McpJobKind::Diagnostics {_cwd:cwd},payload,args.timeout_ms + 5000)
+        }
+        "code_intel" => {
+            let args: CodeIntelArguments = serde_json::from_value(value).map_err(|_| ToolFailure("INVALID_ARGUMENTS"))?;
+            let target = args.target.validate()?;
+            let cwd = validated_cwd(args.cwd)?;
+            if args.path.trim().is_empty()
+                || args.path.encode_utf16().count() > 2000
+                || args.path.chars().any(|c| c < '\u{20}' || c == '\u{7f}')
+                || args.line == 0
+                || args.column == 0
+                || !matches!(args.action.as_str(), "definition" | "references" | "hover")
+                || !(500..=30000).contains(&args.timeout_ms)
+            {
+                return Err(ToolFailure("INVALID_ARGUMENTS"));
+            }
+            let payload = json!({
+                "cwd": cwd,
+                "path": args.path,
+                "line": args.line,
+                "column": args.column,
+                "action": args.action,
+                "timeout_ms": args.timeout_ms,
+            });
+            (target,McpJobKind::CodeIntel {_cwd:cwd},payload,args.timeout_ms + 5000)
         }
         "repo_profile" => {
             let args: RepoProfileArguments = serde_json::from_value(value).map_err(|_| ToolFailure("INVALID_ARGUMENTS"))?;
@@ -1423,7 +1511,7 @@ pub(crate) fn job_result(kind: &McpJobKind,target: &ResolvedTarget,result: Value
             let result = serde_json::from_value(result).map_err(|_| ToolFailure("WORKER_INVALID_RESULT"))?;
             crate::services::coding_result_service::search_result(result,cwd,query,*limit,*context_lines)?
         }
-        McpJobKind::BatchPatch {..} | McpJobKind::PatchUndo {..} | McpJobKind::PatchHistory | McpJobKind::Diagnostics {..} => {
+        McpJobKind::BatchPatch {..} | McpJobKind::PatchUndo {..} | McpJobKind::PatchHistory | McpJobKind::Diagnostics {..} | McpJobKind::CodeIntel {..} => {
             result
         }
         McpJobKind::Artifact {max_bytes} => {
@@ -1590,6 +1678,7 @@ pub(crate) async fn audit_job(
             McpJobKind::PatchUndo {..} => format!("UNDONE_{}",value["restored_files"].as_array().map_or(0,Vec::len)),
             McpJobKind::PatchHistory => format!("HISTORY_{}",value["count"].as_u64().unwrap_or(0)),
             McpJobKind::Diagnostics {..} => format!("DIAGS_{}",value["diagnostics"].as_array().map_or(0,Vec::len)),
+            McpJobKind::CodeIntel {..} => format!("INTEL_{}",value["locations"].as_array().map_or(0,Vec::len)),
             McpJobKind::ProcessStart {..} => value["process_id"].as_str().unwrap_or("UNKNOWN").to_owned(),
             McpJobKind::ProcessStatus {..} => value["state"].as_str().unwrap_or("UNKNOWN").to_owned(),
             McpJobKind::ProcessStop {..} => if value["forced"]==true { "FORCED".to_owned() } else { "GRACEFUL".to_owned() },

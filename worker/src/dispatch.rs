@@ -21,6 +21,7 @@ pub enum Operation {
     FileUndo,
     FileHistory,
     DiagnosticsCheck,
+    CodeIntelQuery,
     ArtifactCollect,
     ShellInspect,
     ShellSend,
@@ -46,6 +47,7 @@ impl Operation {
             "file.undo" => Some(Self::FileUndo),
             "file.history" => Some(Self::FileHistory),
             "diagnostics.check" => Some(Self::DiagnosticsCheck),
+            "code_intel.query" => Some(Self::CodeIntelQuery),
             "artifact.collect" => Some(Self::ArtifactCollect),
             "shell.inspect" => Some(Self::ShellInspect),
             "shell.send" => Some(Self::ShellSend),
@@ -318,6 +320,28 @@ impl Policy {
                     timeout_ms: payload.timeout_ms.unwrap_or(10_000).clamp(500, 30_000) as u64,
                 }
             }
+            Operation::CodeIntelQuery => {
+                let payload: CodeIntelPayload = decode(payload)?;
+                let cwd = payload.cwd.as_deref().unwrap_or(".");
+                if cwd.len() > 4096 || cwd.contains('\0') {
+                    return Err(Rejection::InvalidPayload);
+                }
+                validate_path(&payload.path)?;
+                if !matches!(payload.action.as_str(), "definition" | "references" | "hover")
+                    || payload.line == 0
+                    || payload.column == 0
+                {
+                    return Err(Rejection::InvalidPayload);
+                }
+                Action::CodeIntel {
+                    cwd: PathBuf::from(if cwd.is_empty() { "." } else { cwd }),
+                    path: PathBuf::from(payload.path),
+                    line: payload.line,
+                    column: payload.column,
+                    action: payload.action,
+                    timeout_ms: payload.timeout_ms.unwrap_or(10_000).clamp(500, 30_000) as u64,
+                }
+            }
             Operation::ArtifactCollect => {
                 let payload: ArtifactPayload = decode(payload)?;
                 validate_path(&payload.path)?;
@@ -513,6 +537,16 @@ struct DiagnosticsPayload {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CodeIntelPayload {
+    cwd: Option<String>,
+    path: String,
+    line: u64,
+    column: u64,
+    action: String,
+    timeout_ms: Option<i64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StatusPayload {
     process_id: String,
     lines: Option<i64>,
@@ -560,6 +594,14 @@ pub(crate) enum Action {
         cwd: PathBuf,
         paths: Vec<PathBuf>,
         include_warnings: bool,
+        timeout_ms: u64,
+    },
+    CodeIntel {
+        cwd: PathBuf,
+        path: PathBuf,
+        line: u64,
+        column: u64,
+        action: String,
         timeout_ms: u64,
     },
     Collect {

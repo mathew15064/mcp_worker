@@ -35,6 +35,34 @@ pub struct DiagnosticItem {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct CodeIntelLocation {
+    pub file: String,
+    pub line: u64,
+    pub column: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_definition: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CodeIntelResult {
+    pub available: bool,
+    pub engine: String,
+    pub action: String,
+    pub warm: bool,
+    pub duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hover: Option<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub locations: Vec<CodeIntelLocation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct DiagnosticsResult {
     pub available: bool,
     pub engine: String,
@@ -477,6 +505,189 @@ impl DiagnosticsManager {
             warning_count,
             truncated,
             diagnostics: items,
+            note: None,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_intel(
+        &mut self,
+        roots: &Roots,
+        cwd: &Path,
+        path: &Path,
+        line: u64,
+        column: u64,
+        action: &str,
+        timeout: Duration,
+        snapshot: Option<MemorySnapshot>,
+        cancel: &Cancellation,
+    ) -> io::Result<CodeIntelResult> {
+        let started = Instant::now();
+        cancel.check()?;
+        self.reap(snapshot);
+
+        let (_, _, resolved_cwd) = roots.resolve(cwd)?;
+        let candidate = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            resolved_cwd.join(path)
+        };
+        let (_, _, real_path) = roots.resolve(&candidate)?;
+        if !is_ts_js_file(&real_path) {
+            return Ok(CodeIntelResult {
+                available: false,
+                engine: "tsserver".into(),
+                action: action.to_owned(),
+                warm: false,
+                duration_ms: started.elapsed().as_millis() as u64,
+                hover: None,
+                locations: Vec::new(),
+                note: Some("code_intel currently supports TypeScript/JavaScript files via warm tsserver.".into()),
+            });
+        }
+
+        let project_root = find_ts_project_root(&resolved_cwd)
+            .or_else(|| real_path.parent().and_then(find_ts_project_root))
+            .unwrap_or_else(|| resolved_cwd.clone());
+
+        let was_warm = self
+            .sessions
+            .get_mut(&project_root)
+            .is_some_and(TsServerSession::is_alive);
+
+        if !was_warm {
+            if !can_spawn_under_ram(snapshot) {
+                return Ok(CodeIntelResult {
+                    available: false,
+                    engine: "tsserver".into(),
+                    action: action.to_owned(),
+                    warm: false,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    hover: None,
+                    locations: Vec::new(),
+                    note: Some("Skipped spawning tsserver due to low available RAM.".into()),
+                });
+            }
+            let Some(tsserver_js) = find_tsserver_js(&project_root) else {
+                return Ok(CodeIntelResult {
+                    available: false,
+                    engine: "tsserver".into(),
+                    action: action.to_owned(),
+                    warm: false,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    hover: None,
+                    locations: Vec::new(),
+                    note: Some("typescript/lib/tsserver.js not found.".into()),
+                });
+            };
+            if self.sessions.len() >= MAX_WARM_SESSIONS
+                && let Some(oldest_key) = self
+                    .sessions
+                    .iter()
+                    .min_by_key(|(_, s)| s.last_used)
+                    .map(|(k, _)| k.clone())
+                && let Some(mut evicted) = self.sessions.remove(&oldest_key)
+            {
+                evicted.shutdown();
+            }
+            let session = TsServerSession::spawn(&project_root, &tsserver_js)?;
+            self.sessions.insert(project_root.clone(), session);
+        }
+
+        let deadline = started + timeout.clamp(Duration::from_millis(500), Duration::from_secs(30));
+        let session = self
+            .sessions
+            .get_mut(&project_root)
+            .ok_or_else(|| io::Error::other("DIAGNOSTICS_UNAVAILABLE"))?;
+
+        let file_str = real_path.to_string_lossy().into_owned();
+        let content = std::fs::read_to_string(&real_path)?;
+        let ts_cmd = match action {
+            "definition" => "definition",
+            "references" => "references",
+            "hover" => "quickinfo",
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "INVALID_PAYLOAD",
+                ));
+            }
+        };
+
+        let query_res: io::Result<Value> = (|| {
+            let _ = session.send_request(
+                "open",
+                json!({ "file": file_str, "fileContent": content }),
+            )?;
+            let seq = session.send_request(
+                ts_cmd,
+                json!({ "file": file_str, "line": line, "offset": column }),
+            )?;
+            session.read_response(seq, deadline)
+        })();
+
+        let response = match query_res {
+            Ok(resp) => resp,
+            Err(err) => {
+                if let Some(mut broken) = self.sessions.remove(&project_root) {
+                    broken.shutdown();
+                }
+                return Err(err);
+            }
+        };
+
+        let body = response.get("body");
+        let mut hover = None;
+        let mut locations = Vec::new();
+        match action {
+            "hover" => {
+                if let Some(b) = body {
+                    hover = Some(json!({
+                        "kind": b.get("kind").and_then(Value::as_str).unwrap_or(""),
+                        "display": b.get("displayString").and_then(Value::as_str).unwrap_or(""),
+                        "documentation": b.get("documentation").and_then(Value::as_str).unwrap_or(""),
+                    }));
+                }
+            }
+            "definition" => {
+                if let Some(arr) = body.and_then(Value::as_array) {
+                    for entry in arr.iter().take(20) {
+                        locations.push(CodeIntelLocation {
+                            file: entry.get("file").and_then(Value::as_str).unwrap_or("").to_owned(),
+                            line: entry.pointer("/start/line").and_then(Value::as_u64).unwrap_or(1),
+                            column: entry.pointer("/start/offset").and_then(Value::as_u64).unwrap_or(1),
+                            end_line: entry.pointer("/end/line").and_then(Value::as_u64),
+                            line_text: None,
+                            is_definition: Some(true),
+                        });
+                    }
+                }
+            }
+            "references" => {
+                if let Some(arr) = body.and_then(|b| b.get("refs")).and_then(Value::as_array) {
+                    for entry in arr.iter().take(50) {
+                        locations.push(CodeIntelLocation {
+                            file: entry.get("file").and_then(Value::as_str).unwrap_or("").to_owned(),
+                            line: entry.pointer("/start/line").and_then(Value::as_u64).unwrap_or(1),
+                            column: entry.pointer("/start/offset").and_then(Value::as_u64).unwrap_or(1),
+                            end_line: entry.pointer("/end/line").and_then(Value::as_u64),
+                            line_text: entry.get("lineText").and_then(Value::as_str).map(|s| s.trim().chars().take(160).collect()),
+                            is_definition: entry.get("isDefinition").and_then(Value::as_bool),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        Ok(CodeIntelResult {
+            available: true,
+            engine: "tsserver".into(),
+            action: action.to_owned(),
+            warm: was_warm,
+            duration_ms: started.elapsed().as_millis() as u64,
+            hover,
+            locations,
             note: None,
         })
     }

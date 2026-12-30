@@ -17,8 +17,8 @@ use crate::worker_controller::WorkerEndpoint;
 
 const SERVER_INSTRUCTIONS: &str = "mcp_worker is a self-hosted MCP gateway for software development, testing, and system administration on enrolled Workers. Calls use the authenticated client scope, enrolled Worker identity, and existing Worker OS account. Shell and managed-process commands can modify the target system or interact with external services; enrollment does not confer unrestricted authorization.\n\nUse runtime_info to verify runtime identity, repo_snapshot near the start of a repository task, git_diff for bounded review, code_search before broad file reads, and file_read for bounded source inspection. Use check_run for finite checks, managed process tools for long-running tasks, artifact_collect for evidence, terminal_list for enrolled Worker targets, and workspace_exec only as the generic fallback.\n\nUse direct tools for isolated tasks and prefer code_mode for multi-step workflows (4-20 related calls) on one Worker. Group independent work where it fits and reuse verified results instead of re-reading files, repeating checks or adding unnecessary inference. A code_mode script is the body of a synchronous JavaScript function: do not use await or async, omit worker and profile from nested tool calls, and return only the compact fields you need. Sequential nested calls still save round trips, for example: const a = tools.workspace_exec({command: \"uname -n\"}); const b = tools.workspace_exec({command: \"uptime\"}); return {hostname: a.stdout, uptime: b.stdout};. tools.parallel([{name,arguments}]) accepts only these read-only tools: runtime_info, terminal_list, file_read, code_search, repo_snapshot, git_diff, artifact_collect, process_status, process_logs (at most four calls per batch, two in flight, counted toward the 20-call budget, results in input order). Call workspace_exec, file_write, file_patch, process_start, process_stop and check_run sequentially. Stop on backpressure; never retry automatically. Preserve authorization, audit, approvals and resource limits. Never retry uncertain mutations.\n\nThe @su prefix in a direct user request indicates administrative intent for that specific task. It is not a plugin, authentication token, privilege grant, sudo implementation or standing approval. Resolve the exact Worker UUID, resource, operation and authorized scope. Use supported administrative interfaces and existing permissions. Preserve authentication, authorization, audit, client approvals and OS safeguards. For credential changes, require a supported secure input mechanism; never retrieve or expose existing passwords, hashes or secrets. If authorization or a secure mechanism is unavailable, report the blocker without bypassing controls.\n\nUse file_write for intentional full replacements and file_patch for exact localized edits. expected_sha256 is an advisory read/check/write guard, not atomic compare-and-swap. If a mutation result is uncertain, read back the file; never retry blindly. Review actual changes and run relevant checks before claiming task completion. Keep execution deterministic and bounded. Worker operations execute as the existing local OS account; run_as is a deprecated unsupported field. Do not supply it. Do not invent file references, credentials, deployment state, or test results.";
 
-pub(crate) const LEGACY_TOOLS: [&str;24] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","image_read","file_read","file_write","file_patch","batch_patch","patch_undo","patch_history","diagnostics","repo_profile","file_glob","code_outline","process_start","process_status","process_stop","process_logs","process_wait","repo_snapshot","git_diff","code_search","check_run"];
-pub(crate) const IMPLEMENTED_TOOLS: [&str;25] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","image_read","file_read","file_write","file_patch","batch_patch","patch_undo","patch_history","diagnostics","repo_profile","file_glob","code_outline","process_start","process_status","process_stop","process_logs","process_wait","repo_snapshot","git_diff","code_search","check_run","code_mode"];
+pub(crate) const LEGACY_TOOLS: [&str;26] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","image_read","file_read","file_read_multi","file_write","file_patch","batch_patch","patch_undo","patch_history","diagnostics","code_intel","repo_profile","file_glob","code_outline","process_start","process_status","process_stop","process_logs","process_wait","repo_snapshot","git_diff","code_search","check_run"];
+pub(crate) const IMPLEMENTED_TOOLS: [&str;27] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","image_read","file_read","file_read_multi","file_write","file_patch","batch_patch","patch_undo","patch_history","diagnostics","code_intel","repo_profile","file_glob","code_outline","process_start","process_status","process_stop","process_logs","process_wait","repo_snapshot","git_diff","code_search","check_run","code_mode"];
 
 #[derive(Deserialize)]
 struct BaselineCatalog {
@@ -198,6 +198,7 @@ impl McpTools {
                 }
             }
             "process_wait" => self.execute_process_wait(arguments).await,
+            "file_read_multi" => self.execute_file_read_multi(arguments).await,
             name @ ("file_write"|"file_patch") => {
                 match mcp_tool_service::validate_file_mutation(name,arguments) {
                     Ok(mutation) => self.worker.execute_file_mutation(self.auth.clone(),mutation).await,
@@ -313,6 +314,71 @@ impl McpTools {
             tokio::time::sleep(sleep_for).await;
             backoff_ms = (backoff_ms + 125).min(500);
         }
+    }
+
+    async fn execute_file_read_multi(
+        &self,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<serde_json::Value, ToolFailure> {
+        let args = mcp_tool_service::validate_file_read_multi(arguments)?;
+        let mut target_map = serde_json::Map::new();
+        if let Some(ref w) = args.target.worker {
+            target_map.insert("worker".to_owned(), serde_json::Value::String(w.clone()));
+        }
+        if let Some(ref p) = args.target.profile {
+            target_map.insert("profile".to_owned(), serde_json::Value::String(p.clone()));
+        }
+
+        let mut results: Vec<serde_json::Value> = Vec::with_capacity(args.files.len());
+        let mut ok_count = 0usize;
+        for chunk in args.files.chunks(crate::worker_controller::OUTBOUND_QUEUE_SLOTS) {
+            let futs = chunk.iter().map(|item| {
+                let mut read_args = target_map.clone();
+                read_args.insert("path".to_owned(), serde_json::Value::String(item.path.clone()));
+                read_args.insert("max_bytes".to_owned(), serde_json::json!(args.max_bytes_per_file));
+                if let Some(s) = item.start_line {
+                    read_args.insert("start_line".to_owned(), serde_json::json!(s));
+                }
+                if let Some(e) = item.end_line {
+                    read_args.insert("end_line".to_owned(), serde_json::json!(e));
+                }
+                let path = item.path.clone();
+                async move {
+                    let outcome = match mcp_tool_service::validate_direct_job("file_read", read_args) {
+                        Ok(job) => self.worker.execute_mcp_job(self.auth.clone(), job).await,
+                        Err(err) => Err(err),
+                    };
+                    match outcome {
+                        Ok(mut val) => {
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert("ok".to_owned(), serde_json::Value::Bool(true));
+                            }
+                            (true, val)
+                        }
+                        Err(err) => (
+                            false,
+                            serde_json::json!({
+                                "path": path,
+                                "ok": false,
+                                "error": err.code(),
+                            }),
+                        ),
+                    }
+                }
+            });
+            for (ok, entry) in futures_util::future::join_all(futs).await {
+                if ok {
+                    ok_count += 1;
+                }
+                results.push(entry);
+            }
+        }
+
+        Ok(serde_json::json!({
+            "count": results.len(),
+            "ok_count": ok_count,
+            "files": results,
+        }))
     }
 }
 
@@ -655,7 +721,59 @@ fn build_catalog(dev_pair:bool) -> Option<Vec<Tool>> {
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
         "execution":{"taskSupport":"forbidden"}
     });
-    for extra in [batch_patch,patch_undo,patch_history,diagnostics,repo_profile,image_read,file_glob,code_outline,process_wait] {
+    let code_intel = serde_json::json!({
+        "name":"code_intel",
+        "description":"Query IDE-grade code intelligence (go-to-definition, find references, or type hover) for TypeScript/JavaScript using the Worker's warm tsserver pool.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "worker":target_props["worker"],
+                "profile":target_props["profile"],
+                "cwd":{"type":"string","minLength":1,"maxLength":2000,"description":"Optional project root directory"},
+                "path":{"type":"string","minLength":1,"maxLength":2000,"description":"Source file path"},
+                "line":{"type":"integer","minimum":1,"description":"1-based line number"},
+                "column":{"type":"integer","minimum":1,"description":"1-based column/offset number"},
+                "action":{"type":"string","enum":["definition","references","hover"],"description":"Code intelligence query kind"},
+                "timeout_ms":{"type":"integer","minimum":500,"maximum":30000,"default":10000}
+            },
+            "required":["path","line","column","action"],
+            "additionalProperties":false
+        },
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+        "execution":{"taskSupport":"forbidden"}
+    });
+    let file_read_multi = serde_json::json!({
+        "name":"file_read_multi",
+        "description":"Read up to 10 UTF-8 text files (or line ranges) in a single MCP round-trip, returning SHA-256 metadata and content per file in input order.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "worker":target_props["worker"],
+                "profile":target_props["profile"],
+                "files":{
+                    "type":"array",
+                    "minItems":1,
+                    "maxItems":10,
+                    "items":{
+                        "type":"object",
+                        "properties":{
+                            "path":{"type":"string","minLength":1,"maxLength":2000},
+                            "start_line":{"type":"integer","minimum":1},
+                            "end_line":{"type":"integer","minimum":1}
+                        },
+                        "required":["path"],
+                        "additionalProperties":false
+                    }
+                },
+                "max_bytes_per_file":{"type":"integer","minimum":1,"maximum":1048576,"default":262144}
+            },
+            "required":["files"],
+            "additionalProperties":false
+        },
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+        "execution":{"taskSupport":"forbidden"}
+    });
+    for extra in [batch_patch,patch_undo,patch_history,diagnostics,repo_profile,image_read,file_glob,code_outline,process_wait,code_intel,file_read_multi] {
         catalog.push(serde_json::from_value(extra).ok()?);
     }
     let mut code_mode=serde_json::json!({

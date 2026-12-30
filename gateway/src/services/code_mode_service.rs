@@ -18,8 +18,8 @@ const MAX_CALLS:usize=20;
 const HEAP_BYTES:usize=16*1024*1024;
 const STACK_BYTES:usize=512*1024;
 const MAX_RUNNERS:usize=4;
-const MAX_PARALLEL_CALLS:usize=4;
-const PARALLEL_READ_TOOLS:[&str;14]=["runtime_info","terminal_list","file_read","code_search","file_glob","code_outline","repo_snapshot","git_diff","artifact_collect","process_status","process_logs","diagnostics","repo_profile","patch_history"];
+const MAX_PARALLEL_CALLS:usize=8;
+const PARALLEL_READ_TOOLS:[&str;16]=["runtime_info","terminal_list","file_read","file_read_multi","code_search","file_glob","code_outline","repo_snapshot","git_diff","artifact_collect","process_status","process_logs","diagnostics","code_intel","repo_profile","patch_history"];
 static RUNNERS:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(MAX_RUNNERS);
 
 #[derive(Deserialize)]
@@ -245,7 +245,7 @@ fn child_main()->Result<(),Box<dyn std::error::Error>> {
                     const call = globalThis.__call;
                     const parse = JSON.parse;
                     const stringify = JSON.stringify;
-                    const names = ["runtime_info","terminal_list","workspace_exec","artifact_collect","image_read","file_read","file_write","file_patch","batch_patch","patch_undo","patch_history","diagnostics","repo_profile","file_glob","code_outline","process_start","process_status","process_stop","process_logs","process_wait","repo_snapshot","git_diff","code_search","check_run"];
+                    const names = ["runtime_info","terminal_list","workspace_exec","artifact_collect","image_read","file_read","file_read_multi","file_write","file_patch","batch_patch","patch_undo","patch_history","diagnostics","code_intel","repo_profile","file_glob","code_outline","process_start","process_status","process_stop","process_logs","process_wait","repo_snapshot","git_diff","code_search","check_run"];
                     const api = Object.create(null);
                     for (const name of names) api[name] = (args = {}) => parse(call(name, stringify(args)));
                     api.parallel = (calls) => parse(call("__parallel", stringify(calls)));

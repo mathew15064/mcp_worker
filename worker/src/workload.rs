@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::{
     checkpoint::{BatchEdit, BatchPatchResult, CheckpointStore, PatchHistoryResult, UndoResult},
     containment::DelegatedScopes,
-    diagnostics::{DiagnosticsManager, DiagnosticsResult},
+    diagnostics::{CodeIntelResult, DiagnosticsManager, DiagnosticsResult},
     execution::{ExecutionResult, ManagedProcess, StartRequest},
     files::Roots,
     lifecycle::{Connection, DISABLE_CLEANUP_TIMEOUT_MS, Disconnect, Phase},
@@ -783,6 +783,31 @@ impl Workloads {
             timeout,
             snapshot,
             false,
+            cancellation,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn query_code_intel(
+        &mut self,
+        cwd: &std::path::Path,
+        path: &std::path::Path,
+        line: u64,
+        column: u64,
+        action: &str,
+        timeout: Duration,
+        snapshot: Option<MemorySnapshot>,
+        cancellation: &Cancellation,
+    ) -> io::Result<CodeIntelResult> {
+        self.diagnostics.query_intel(
+            &self.roots,
+            cwd,
+            path,
+            line,
+            column,
+            action,
+            timeout,
+            snapshot,
             cancellation,
         )
     }

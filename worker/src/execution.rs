@@ -189,6 +189,9 @@ impl ManagedProcess {
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout_writer))
             .process_group(0);
+        if let Some(path_env) = enriched_shell_path() {
+            command.env("PATH", path_env);
+        }
         // SAFETY: child hook performs only async-signal-safe fchdir and errno handling.
         // The owned descriptor stays alive in the closure through fork/exec.
         unsafe {
@@ -408,6 +411,31 @@ impl ManagedProcess {
             std::thread::sleep(Duration::from_millis(10));
         }
         Ok(())
+    }
+}
+
+fn enriched_shell_path() -> Option<std::ffi::OsString> {
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let mut entries: Vec<std::path::PathBuf> = std::env::split_paths(&current).collect();
+    let mut extra: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = std::path::PathBuf::from(home);
+        for rel in [".cargo/bin", ".local/bin", ".nvm/current/bin", ".bun/bin"] {
+            extra.push(home.join(rel));
+        }
+    }
+    extra.push(std::path::PathBuf::from("/usr/local/bin"));
+    let mut changed = false;
+    for dir in extra {
+        if dir.is_dir() && !entries.iter().any(|existing| existing == &dir) {
+            entries.push(dir);
+            changed = true;
+        }
+    }
+    if changed {
+        std::env::join_paths(entries).ok()
+    } else {
+        None
     }
 }
 
