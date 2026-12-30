@@ -17,8 +17,8 @@ use crate::worker_controller::WorkerEndpoint;
 
 const SERVER_INSTRUCTIONS: &str = "mcp_worker is a self-hosted MCP gateway for software development, testing, and system administration on enrolled Workers. Calls use the authenticated client scope, enrolled Worker identity, and existing Worker OS account. Shell and managed-process commands can modify the target system or interact with external services; enrollment does not confer unrestricted authorization.\n\nUse runtime_info to verify runtime identity, repo_snapshot near the start of a repository task, git_diff for bounded review, code_search before broad file reads, and file_read for bounded source inspection. Use check_run for finite checks, managed process tools for long-running tasks, artifact_collect for evidence, terminal_list for enrolled Worker targets, and workspace_exec only as the generic fallback.\n\nUse direct tools for isolated tasks and prefer code_mode for multi-step workflows (4-20 related calls) on one Worker. Group independent work where it fits and reuse verified results instead of re-reading files, repeating checks or adding unnecessary inference. A code_mode script is the body of a synchronous JavaScript function: do not use await or async, omit worker and profile from nested tool calls, and return only the compact fields you need. Sequential nested calls still save round trips, for example: const a = tools.workspace_exec({command: \"uname -n\"}); const b = tools.workspace_exec({command: \"uptime\"}); return {hostname: a.stdout, uptime: b.stdout};. tools.parallel([{name,arguments}]) accepts only these read-only tools: runtime_info, terminal_list, file_read, code_search, repo_snapshot, git_diff, artifact_collect, process_status, process_logs (at most four calls per batch, two in flight, counted toward the 20-call budget, results in input order). Call workspace_exec, file_write, file_patch, process_start, process_stop and check_run sequentially. Stop on backpressure; never retry automatically. Preserve authorization, audit, approvals and resource limits. Never retry uncertain mutations.\n\nThe @su prefix in a direct user request indicates administrative intent for that specific task. It is not a plugin, authentication token, privilege grant, sudo implementation or standing approval. Resolve the exact Worker UUID, resource, operation and authorized scope. Use supported administrative interfaces and existing permissions. Preserve authentication, authorization, audit, client approvals and OS safeguards. For credential changes, require a supported secure input mechanism; never retrieve or expose existing passwords, hashes or secrets. If authorization or a secure mechanism is unavailable, report the blocker without bypassing controls.\n\nUse file_write for intentional full replacements and file_patch for exact localized edits. expected_sha256 is an advisory read/check/write guard, not atomic compare-and-swap. If a mutation result is uncertain, read back the file; never retry blindly. Review actual changes and run relevant checks before claiming task completion. Keep execution deterministic and bounded. Worker operations execute as the existing local OS account; run_as is a deprecated unsupported field. Do not supply it. Do not invent file references, credentials, deployment state, or test results.";
 
-pub(crate) const LEGACY_TOOLS: [&str;19] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","file_read","file_write","file_patch","batch_patch","patch_undo","diagnostics","repo_profile","process_start","process_status","process_stop","process_logs","repo_snapshot","git_diff","code_search","check_run"];
-pub(crate) const IMPLEMENTED_TOOLS: [&str;20] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","file_read","file_write","file_patch","batch_patch","patch_undo","diagnostics","repo_profile","process_start","process_status","process_stop","process_logs","repo_snapshot","git_diff","code_search","check_run","code_mode"];
+pub(crate) const LEGACY_TOOLS: [&str;24] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","image_read","file_read","file_write","file_patch","batch_patch","patch_undo","patch_history","diagnostics","repo_profile","file_glob","code_outline","process_start","process_status","process_stop","process_logs","process_wait","repo_snapshot","git_diff","code_search","check_run"];
+pub(crate) const IMPLEMENTED_TOOLS: [&str;25] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","image_read","file_read","file_write","file_patch","batch_patch","patch_undo","patch_history","diagnostics","repo_profile","file_glob","code_outline","process_start","process_status","process_stop","process_logs","process_wait","repo_snapshot","git_diff","code_search","check_run","code_mode"];
 
 #[derive(Deserialize)]
 struct BaselineCatalog {
@@ -110,16 +110,31 @@ impl ServerHandler for McpTools {
                 Err(error)=>Err(error),
             }
         } else if LEGACY_TOOLS.contains(&request.name.as_ref()) {
-            self.dispatch_existing(request.name.as_ref(),arguments).await
+            tokio::select! {
+                biased;
+                _ = context.ct.cancelled() => Err(ToolFailure("WORKER_JOB_TIMEOUT")),
+                res = self.dispatch_existing(request.name.as_ref(),arguments) => res,
+            }
         } else {
             return Err(ErrorData::invalid_params("Unknown or unavailable tool",None));
         };
 
         let response = match result {
-            Ok(value) => {
+            Ok(mut value) => {
+                let image_block = value
+                    .as_object_mut()
+                    .and_then(|obj| {
+                        let b64 = obj.remove("__mcp_image_base64").and_then(|v| v.as_str().map(str::to_owned))?;
+                        let mime = obj.get("mime_type").and_then(|v| v.as_str()).map(str::to_owned)?;
+                        Some(ContentBlock::image(b64, mime))
+                    });
                 let mut response = CallToolResult::structured(value.clone());
                 let text = serde_json::to_string_pretty(&value).map_err(|_| ErrorData::internal_error("Serialization failed",None))?;
-                response.content = vec![ContentBlock::text(text)];
+                let mut blocks = vec![ContentBlock::text(text)];
+                if let Some(img) = image_block {
+                    blocks.push(img);
+                }
+                response.content = blocks;
                 response
             }
             Err(error) => tool_error(error),
@@ -182,6 +197,7 @@ impl McpTools {
                     Err(error) => Err(error),
                 }
             }
+            "process_wait" => self.execute_process_wait(arguments).await,
             name @ ("file_write"|"file_patch") => {
                 match mcp_tool_service::validate_file_mutation(name,arguments) {
                     Ok(mutation) => self.worker.execute_file_mutation(self.auth.clone(),mutation).await,
@@ -197,6 +213,106 @@ impl McpTools {
             _ => Err(ToolFailure("CODE_MODE_TOOL_DENIED")),
         }
 
+    }
+
+    async fn execute_process_wait(
+        &self,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<serde_json::Value, ToolFailure> {
+        let (args, pattern) = mcp_tool_service::validate_process_wait(arguments)?;
+        let started = tokio::time::Instant::now();
+        let deadline = started + std::time::Duration::from_millis(args.timeout_ms);
+        let mut cursor = args.cursor;
+        let mut backoff_ms = 250_u64;
+        let mut target_map = serde_json::Map::new();
+        if let Some(ref w) = args.target.worker {
+            target_map.insert("worker".to_owned(), serde_json::Value::String(w.clone()));
+        }
+        if let Some(ref p) = args.target.profile {
+            target_map.insert("profile".to_owned(), serde_json::Value::String(p.clone()));
+        }
+
+        let mut last_profile = String::new();
+        let mut last_state = "RUNNING".to_owned();
+
+        loop {
+            if let Some(ref re) = pattern {
+                let mut log_args = target_map.clone();
+                log_args.insert("process_id".to_owned(), serde_json::Value::String(args.process_id.clone()));
+                log_args.insert("cursor".to_owned(), serde_json::json!(cursor));
+                log_args.insert("max_bytes".to_owned(), serde_json::json!(65536));
+                let job = mcp_tool_service::validate_direct_job("process_logs", log_args)?;
+                let logs = self.worker.execute_mcp_job(self.auth.clone(), job).await?;
+                if let Some(p) = logs["profile"].as_str() {
+                    last_profile = p.to_owned();
+                }
+                let next_cursor = logs["next_cursor"].as_u64().unwrap_or(cursor);
+                let text = logs["text"].as_str().unwrap_or("");
+                cursor = next_cursor;
+                if let Some(matched_line) = text.lines().find(|line| re.is_match(line)) {
+                    return Ok(serde_json::json!({
+                        "process_id": args.process_id,
+                        "profile": last_profile,
+                        "matched": true,
+                        "exited": false,
+                        "timed_out": false,
+                        "matched_line": matched_line.chars().take(500).collect::<String>(),
+                        "state": last_state,
+                        "cursor": cursor,
+                        "waited_ms": started.elapsed().as_millis() as u64,
+                    }));
+                }
+            }
+
+            let mut status_args = target_map.clone();
+            status_args.insert("process_id".to_owned(), serde_json::Value::String(args.process_id.clone()));
+            status_args.insert("lines".to_owned(), serde_json::json!(80));
+            let status_job = mcp_tool_service::validate_direct_job("process_status", status_args)?;
+            let status = self.worker.execute_mcp_job(self.auth.clone(), status_job).await?;
+            if let Some(p) = status["profile"].as_str() {
+                last_profile = p.to_owned();
+            }
+            last_state = status["state"].as_str().unwrap_or("RUNNING").to_owned();
+            let last_exit_code = status["exit_code"].as_i64();
+            let last_signal = status["signal"].as_str().map(str::to_owned);
+            let last_tail = status["output_tail"].as_str().unwrap_or("").to_owned();
+
+            if last_state == "EXITED" {
+                return Ok(serde_json::json!({
+                    "process_id": args.process_id,
+                    "profile": last_profile,
+                    "matched": false,
+                    "exited": true,
+                    "timed_out": false,
+                    "state": last_state,
+                    "exit_code": last_exit_code,
+                    "signal": last_signal,
+                    "cursor": cursor,
+                    "waited_ms": started.elapsed().as_millis() as u64,
+                    "output_tail": last_tail,
+                }));
+            }
+
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Ok(serde_json::json!({
+                    "process_id": args.process_id,
+                    "profile": last_profile,
+                    "matched": false,
+                    "exited": false,
+                    "timed_out": true,
+                    "state": last_state,
+                    "exit_code": last_exit_code,
+                    "cursor": cursor,
+                    "waited_ms": started.elapsed().as_millis() as u64,
+                    "output_tail": last_tail,
+                }));
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let sleep_for = std::time::Duration::from_millis(backoff_ms).min(remaining);
+            tokio::time::sleep(sleep_for).await;
+            backoff_ms = (backoff_ms + 125).min(500);
+        }
     }
 }
 
@@ -247,7 +363,9 @@ fn tool_error(error: ToolFailure) -> CallToolResult {
         "FILE_CHANGED" => "File SHA-256 does not match expected_sha256.",
         "INVALID_PATCH" => "Invalid exact-text patch arguments.",
         "PATCH_CONTEXT_MISMATCH" => "Exact replacement count does not match expected_count.",
-        "BINARY_FILE_UNSUPPORTED" => "file_patch supports text files only.",
+        "BINARY_FILE_UNSUPPORTED" => "This tool supports text files only.",
+        "UNSUPPORTED_IMAGE_TYPE" => "image_read supports PNG, JPEG, WebP, and GIF images only.",
+        "INVALID_REGEX" => "Invalid or overly complex regular expression pattern.",
         "FILE_MUTATION_OUTCOME_UNKNOWN" => "Write may have committed. Read the file before deciding whether to retry.",
         "FILE_MUTATION_READBACK_MISMATCH" => "Write was acknowledged but readback did not match. Do not retry blindly.",
         _ => "MCP tool request failed.",
@@ -385,7 +503,8 @@ fn build_catalog(dev_pair:bool) -> Option<Vec<Tool>> {
                     }
                 },
                 "max_bytes":{"type":"integer","minimum":1,"maximum":2097152,"default":2097152},
-                "include_diagnostics":{"type":"boolean","default":false,"description":"When true, also return best-effort warm diagnostics for touched TS/JS files if available."}
+                "include_diagnostics":{"type":"boolean","default":false,"description":"When true, also return best-effort warm diagnostics for touched TS/JS files if available."},
+                "dry_run":{"type":"boolean","default":false,"description":"When true, validate all edits and return compact diff previews without modifying files or creating a checkpoint."}
             },
             "required":["edits"],
             "additionalProperties":false
@@ -410,9 +529,24 @@ fn build_catalog(dev_pair:bool) -> Option<Vec<Tool>> {
         "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false},
         "execution":{"taskSupport":"forbidden"}
     });
+    let patch_history = serde_json::json!({
+        "name":"patch_history",
+        "description":"List recent shadow checkpoints created by batch_patch on an enrolled Worker (newest first, up to 20) for audit or rollback via patch_undo.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "worker":target_props["worker"],
+                "profile":target_props["profile"],
+                "limit":{"type":"integer","minimum":1,"maximum":20,"default":20}
+            },
+            "additionalProperties":false
+        },
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+        "execution":{"taskSupport":"forbidden"}
+    });
     let diagnostics = serde_json::json!({
         "name":"diagnostics",
-        "description":"Query warm LSP-style TypeScript/JavaScript diagnostics (semantic and syntax errors) for specific file paths on an enrolled Worker without running a full repo tsc build.",
+        "description":"Query language diagnostics (semantic, type, and syntax errors) for specific file paths on an enrolled Worker: warm tsserver for TypeScript/JavaScript, cargo check JSON for Rust, php -l / phpstan for PHP, and ruff / py_compile for Python.",
         "inputSchema":{
             "type":"object",
             "properties":{
@@ -447,7 +581,81 @@ fn build_catalog(dev_pair:bool) -> Option<Vec<Tool>> {
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
         "execution":{"taskSupport":"forbidden"}
     });
-    for extra in [batch_patch,patch_undo,diagnostics,repo_profile] {
+    let image_read = serde_json::json!({
+        "name":"image_read",
+        "description":"Read an image file (PNG, JPEG, WebP, or GIF, up to 2.5 MiB) from an enrolled Worker and return native multimodal image content plus dimensions, MIME type, and SHA-256 metadata for visual inspection.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "worker":target_props["worker"],
+                "profile":target_props["profile"],
+                "path":{"type":"string","minLength":1,"maxLength":2000,"description":"Path to the image file on the Worker"},
+                "max_bytes":{"type":"integer","minimum":1,"maximum":2500000,"default":2500000}
+            },
+            "required":["path"],
+            "additionalProperties":false
+        },
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+        "execution":{"taskSupport":"forbidden"}
+    });
+    let file_glob = serde_json::json!({
+        "name":"file_glob",
+        "description":"List files under a directory on an enrolled Worker using ripgrep (--files, respecting .gitignore), optionally filtered by a glob pattern and max_depth.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "worker":target_props["worker"],
+                "profile":target_props["profile"],
+                "cwd":{"type":"string","minLength":1,"maxLength":2000,"description":"Directory path on the Worker"},
+                "pattern":{"type":"string","minLength":1,"maxLength":1000,"description":"Optional ripgrep glob filter (e.g. '*.rs', 'src/**/*.ts')"},
+                "max_depth":{"type":"integer","minimum":1,"maximum":32},
+                "max_results":{"type":"integer","minimum":1,"maximum":1000,"default":200},
+                "hidden":{"type":"boolean","default":false}
+            },
+            "required":["cwd"],
+            "additionalProperties":false
+        },
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+        "execution":{"taskSupport":"forbidden"}
+    });
+    let code_outline = serde_json::json!({
+        "name":"code_outline",
+        "description":"Extract a compact structural symbol outline (classes, structs, functions, methods, interfaces, traits, types with line numbers) from a source file without reading the entire file body.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "worker":target_props["worker"],
+                "profile":target_props["profile"],
+                "path":{"type":"string","minLength":1,"maxLength":2000,"description":"Path to the source file on the Worker"},
+                "max_symbols":{"type":"integer","minimum":1,"maximum":500,"default":200},
+                "max_bytes":{"type":"integer","minimum":1,"maximum":2097152,"default":524288}
+            },
+            "required":["path"],
+            "additionalProperties":false
+        },
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+        "execution":{"taskSupport":"forbidden"}
+    });
+    let process_wait = serde_json::json!({
+        "name":"process_wait",
+        "description":"Wait for a managed background process (from process_start or detached workspace_exec/check_run) to exit or emit a log line matching until_pattern regex, bounded by timeout_ms.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "worker":target_props["worker"],
+                "profile":target_props["profile"],
+                "process_id":{"type":"string","pattern":"^brproc-[a-f0-9]{16}$"},
+                "timeout_ms":{"type":"integer","minimum":1000,"maximum":30000,"default":15000},
+                "until_pattern":{"type":"string","minLength":1,"maxLength":500,"description":"Optional regex pattern; returns immediately when a new log line matches"},
+                "cursor":{"type":"integer","minimum":0,"default":0,"description":"Starting log byte cursor when matching until_pattern"}
+            },
+            "required":["process_id"],
+            "additionalProperties":false
+        },
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+        "execution":{"taskSupport":"forbidden"}
+    });
+    for extra in [batch_patch,patch_undo,patch_history,diagnostics,repo_profile,image_read,file_glob,code_outline,process_wait] {
         catalog.push(serde_json::from_value(extra).ok()?);
     }
     let mut code_mode=serde_json::json!({

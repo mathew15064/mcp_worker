@@ -34,7 +34,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 const ALERT_DRAIN_GRACE: Duration = Duration::from_millis(crate::resource::MEMORY_SAMPLE_MS);
 // Match the Go default: private tmux has no native provisioning entrypoint
 // yet. Do not advertise operations that cannot reach an owned session.
-const CAPABILITIES: [&str; 15] = [
+const CAPABILITIES: [&str; 16] = [
     "shell.inspect",
     "shell.send",
     "shell.read",
@@ -45,6 +45,7 @@ const CAPABILITIES: [&str; 15] = [
     "file.write",
     "file.batch_patch",
     "file.undo",
+    "file.history",
     "diagnostics.check",
     "process.start",
     "process.status",

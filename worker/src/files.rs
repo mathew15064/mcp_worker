@@ -808,15 +808,59 @@ impl Roots {
         max_bytes: usize,
         cancellation: &Cancellation,
     ) -> io::Result<Artifact> {
+        self.collect_with_options(path, max_bytes, false, cancellation)
+    }
+
+    pub fn collect_with_options(
+        &self,
+        path: &Path,
+        max_bytes: usize,
+        include_base64: bool,
+        cancellation: &Cancellation,
+    ) -> io::Result<Artifact> {
+        const MAX_IMAGE_BASE64_BYTES: usize = 2_500_000;
+        let effective_max = if include_base64 {
+            max_bytes.min(MAX_IMAGE_BASE64_BYTES)
+        } else {
+            max_bytes
+        };
         let (root, relative, absolute) = self.resolve(path)?;
-        let bytes = root.collect(&relative, max_bytes, cancellation)?;
+        let bytes = root.collect(&relative, effective_max, cancellation)?;
         let mime_type = artifact_mime(path, &bytes);
-        let is_text = mime_type.starts_with("text/")
-            || ["json", "javascript", "xml"]
-                .iter()
-                .any(|kind| mime_type.contains(kind))
-            || !bytes.contains(&0);
+        if include_base64 {
+            if !is_supported_image_mime(&mime_type) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "UNSUPPORTED_IMAGE_TYPE",
+                ));
+            }
+            if bytes.len() > MAX_IMAGE_BASE64_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "ARTIFACT_TOO_LARGE",
+                ));
+            }
+        }
+        let is_text = !include_base64
+            && (mime_type.starts_with("text/")
+                || ["json", "javascript", "xml"]
+                    .iter()
+                    .any(|kind| mime_type.contains(kind))
+                || !bytes.contains(&0));
         let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+        let (width, height) = if include_base64 {
+            parse_image_dimensions(&mime_type, &bytes)
+                .map(|(w, h)| (Some(w), Some(h)))
+                .unwrap_or((None, None))
+        } else {
+            (None, None)
+        };
+        let encoded_base64 = if include_base64 {
+            use base64::Engine as _;
+            Some(base64::engine::general_purpose::STANDARD.encode(&bytes))
+        } else {
+            None
+        };
         let artifact = Artifact {
             path: path.to_string_lossy().into_owned(),
             real_path: absolute.to_string_lossy().into_owned(),
@@ -833,6 +877,9 @@ impl Roots {
             } else {
                 None
             },
+            base64: encoded_base64,
+            width,
+            height,
         };
         cancellation.check()?;
         // Reject results that cannot fit the current transport; do not silently truncate.
@@ -856,9 +903,125 @@ pub struct Artifact {
     pub sha256: String,
     pub is_text: bool,
     pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+fn is_supported_image_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    )
+}
+
+pub(crate) fn parse_image_dimensions(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
+    match mime {
+        "image/png" => {
+            if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+                let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+                return Some((w, h));
+            }
+            None
+        }
+        "image/gif" => {
+            if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+                let w = u16::from_le_bytes([bytes[6], bytes[7]]) as u32;
+                let h = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
+                return Some((w, h));
+            }
+            None
+        }
+        "image/jpeg" => {
+            if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+                return None;
+            }
+            let mut i = 2;
+            while i + 4 < bytes.len() {
+                if bytes[i] != 0xFF {
+                    i += 1;
+                    continue;
+                }
+                while i < bytes.len() && bytes[i] == 0xFF {
+                    i += 1;
+                }
+                if i >= bytes.len() {
+                    break;
+                }
+                let marker = bytes[i];
+                i += 1;
+                if marker == 0xD9 || marker == 0xDA {
+                    break;
+                }
+                if matches!(marker, 0x01 | 0xD0..=0xD8) {
+                    continue;
+                }
+                if i + 2 > bytes.len() {
+                    break;
+                }
+                let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+                if seg_len < 2 || i + seg_len > bytes.len() {
+                    break;
+                }
+                if matches!(
+                    marker,
+                    0xC0 | 0xC1 | 0xC2 | 0xC3 | 0xC5 | 0xC6 | 0xC7 | 0xC9 | 0xCA | 0xCB | 0xCD | 0xCE | 0xCF
+                ) && seg_len >= 7
+                {
+                    let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
+                    let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+                    return Some((w, h));
+                }
+                i += seg_len;
+            }
+            None
+        }
+        "image/webp" => {
+            if bytes.len() < 30 || !bytes.starts_with(b"RIFF") || &bytes[8..12] != b"WEBP" {
+                return None;
+            }
+            match &bytes[12..16] {
+                b"VP8 " if bytes.len() >= 30 => {
+                    let w = (u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF) as u32;
+                    let h = (u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF) as u32;
+                    Some((w, h))
+                }
+                b"VP8L" if bytes.len() >= 25 => {
+                    let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+                    let w = (bits & 0x3FFF) + 1;
+                    let h = ((bits >> 14) & 0x3FFF) + 1;
+                    Some((w, h))
+                }
+                b"VP8X" if bytes.len() >= 30 => {
+                    let w = (u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0])) + 1;
+                    let h = (u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0])) + 1;
+                    Some((w, h))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 fn artifact_mime(path: &Path, bytes: &[u8]) -> String {
+    // Check image magic bytes first so extensionless or renamed images are detected accurately.
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return "image/png".to_owned();
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return "image/jpeg".to_owned();
+    }
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        return "image/webp".to_owned();
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return "image/gif".to_owned();
+    }
     let extension = path
         .extension()
         .and_then(OsStr::to_str)
@@ -874,8 +1037,9 @@ fn artifact_mime(path: &Path, bytes: &[u8]) -> String {
         "csv" => "text/csv; charset=utf-8",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
         "pdf" => "application/pdf",
-        _ if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "image/png",
         _ if bytes.starts_with(b"%PDF-") => "application/pdf",
         _ if bytes
             .iter()

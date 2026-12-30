@@ -43,6 +43,8 @@ pub struct BatchEditSummary {
     pub before_sha256: String,
     pub after_sha256: String,
     pub size: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff_preview: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -50,7 +52,23 @@ pub struct BatchPatchResult {
     pub success: bool,
     pub checkpoint_id: String,
     pub files_modified: usize,
+    #[serde(default)]
+    pub dry_run: bool,
     pub edits: Vec<BatchEditSummary>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CheckpointSummary {
+    pub checkpoint_id: String,
+    pub created_at_ms: u64,
+    pub file_count: usize,
+    pub files: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PatchHistoryResult {
+    pub count: usize,
+    pub checkpoints: Vec<CheckpointSummary>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -114,6 +132,17 @@ impl CheckpointStore {
         roots: &Roots,
         edits: &[BatchEdit],
         max_bytes: usize,
+        cancel: &Cancellation,
+    ) -> io::Result<BatchPatchResult> {
+        self.apply_batch_patch_with_options(roots, edits, max_bytes, false, cancel)
+    }
+
+    pub fn apply_batch_patch_with_options(
+        &self,
+        roots: &Roots,
+        edits: &[BatchEdit],
+        max_bytes: usize,
+        dry_run: bool,
         cancel: &Cancellation,
     ) -> io::Result<BatchPatchResult> {
         cancel.check()?;
@@ -209,6 +238,27 @@ impl CheckpointStore {
             .filter_map(|key| prepared_map.remove(&key))
             .collect();
 
+        if dry_run {
+            let summaries: Vec<BatchEditSummary> = files
+                .iter()
+                .map(|file| BatchEditSummary {
+                    path: file.path.clone(),
+                    replacements: file.replacements,
+                    before_sha256: file.before_sha256.clone(),
+                    after_sha256: file.after_sha256.clone(),
+                    size: file.updated.len(),
+                    diff_preview: Some(compact_diff_preview(&file.original, &file.updated)),
+                })
+                .collect();
+            return Ok(BatchPatchResult {
+                success: true,
+                checkpoint_id: String::new(),
+                files_modified: 0,
+                dry_run: true,
+                edits: summaries,
+            });
+        }
+
         // Phase 2: Save private shadow checkpoint before writing any target file.
         let checkpoint_id = self.save_checkpoint(&files)?;
 
@@ -240,6 +290,7 @@ impl CheckpointStore {
                 before_sha256: file.before_sha256.clone(),
                 after_sha256: file.after_sha256.clone(),
                 size: file.updated.len(),
+                diff_preview: None,
             })
             .collect();
 
@@ -247,7 +298,46 @@ impl CheckpointStore {
             success: true,
             checkpoint_id,
             files_modified: summaries.len(),
+            dry_run: false,
             edits: summaries,
+        })
+    }
+
+    pub fn list_checkpoints(&self, limit: usize) -> io::Result<PatchHistoryResult> {
+        let cap = limit.clamp(1, MAX_CHECKPOINTS);
+        if !self.dir.exists() {
+            return Ok(PatchHistoryResult {
+                count: 0,
+                checkpoints: Vec::new(),
+            });
+        }
+        let mut items: Vec<CheckpointSummary> = Vec::new();
+        for entry in fs::read_dir(&self.dir)? {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let manifest_path = path.join("manifest.json");
+            let Ok(bytes) = fs::read(&manifest_path) else {
+                continue;
+            };
+            let Ok(manifest) = serde_json::from_slice::<CheckpointManifest>(&bytes) else {
+                continue;
+            };
+            let files: Vec<String> = manifest.files.into_iter().map(|f| f.path).collect();
+            items.push(CheckpointSummary {
+                checkpoint_id: manifest.checkpoint_id,
+                created_at_ms: manifest.created_at_ms,
+                file_count: files.len(),
+                files,
+            });
+        }
+        items.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
+        items.truncate(cap);
+        Ok(PatchHistoryResult {
+            count: items.len(),
+            checkpoints: items,
         })
     }
 
@@ -400,6 +490,67 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+fn compact_diff_preview(original: &str, updated: &str) -> String {
+    const MAX_PREVIEW_BYTES: usize = 2048;
+    let orig_lines: Vec<&str> = original.lines().collect();
+    let new_lines: Vec<&str> = updated.lines().collect();
+    let mut prefix = 0;
+    while prefix < orig_lines.len()
+        && prefix < new_lines.len()
+        && orig_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix + prefix < orig_lines.len()
+        && suffix + prefix < new_lines.len()
+        && orig_lines[orig_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let mut out = String::new();
+    let start_ctx = prefix.saturating_sub(2);
+    let orig_end = orig_lines.len() - suffix;
+    let new_end = new_lines.len() - suffix;
+    out.push_str(&format!(
+        "@@ -{},{} +{},{} @@\n",
+        start_ctx + 1,
+        (orig_end.saturating_sub(start_ctx)).max(1),
+        start_ctx + 1,
+        (new_end.saturating_sub(start_ctx)).max(1)
+    ));
+    for line in &orig_lines[start_ctx..prefix] {
+        out.push(' ');
+        out.push_str(line);
+        out.push('\n');
+    }
+    for line in &orig_lines[prefix..orig_end] {
+        out.push('-');
+        out.push_str(line);
+        out.push('\n');
+    }
+    for line in &new_lines[prefix..new_end] {
+        out.push('+');
+        out.push_str(line);
+        out.push('\n');
+    }
+    let tail_ctx_end = (orig_end + 2).min(orig_lines.len());
+    for line in &orig_lines[orig_end..tail_ctx_end] {
+        out.push(' ');
+        out.push_str(line);
+        out.push('\n');
+    }
+    if out.len() > MAX_PREVIEW_BYTES {
+        let mut cut = MAX_PREVIEW_BYTES;
+        while cut > 0 && !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.truncate(cut);
+        out.push_str("\n... [diff preview truncated]\n");
+    }
+    out
+}
+
 fn dir_bytes(path: &Path) -> u64 {
     fs::read_dir(path)
         .ok()
@@ -507,6 +658,34 @@ mod tests {
             .undo_checkpoint(&roots, &ok.checkpoint_id, true, &cancel)
             .expect("force undo should restore");
         assert_eq!(undone.restored_files.len(), 2);
+
+        // 5. Dry-run validates and returns diff_preview without mutating files or creating checkpoints.
+        let dry = store
+            .apply_batch_patch_with_options(
+                &roots,
+                &[BatchEdit {
+                    path: a_path.to_string_lossy().into_owned(),
+                    old_text: "hello".into(),
+                    new_text: "preview".into(),
+                    expected_sha256: None,
+                    expected_count: 1,
+                }],
+                MAX_FILE_WRITE,
+                true,
+                &cancel,
+            )
+            .expect("dry_run should succeed");
+        assert!(dry.dry_run);
+        assert_eq!(dry.files_modified, 0);
+        assert!(dry.checkpoint_id.is_empty());
+        assert!(dry.edits[0].diff_preview.as_deref().unwrap_or("").contains("-hello world"));
+        assert_eq!(fs::read_to_string(&a_path).unwrap(), "hello world\n");
+
+        // 6. list_checkpoints returns the saved checkpoint newest-first.
+        let history = store.list_checkpoints(10).expect("list checkpoints");
+        assert_eq!(history.count, 1);
+        assert_eq!(history.checkpoints[0].checkpoint_id, ok.checkpoint_id);
+        assert_eq!(history.checkpoints[0].file_count, 2);
         assert_eq!(fs::read_to_string(&a_path).unwrap(), "hello world\n");
         assert_eq!(fs::read_to_string(&b_path).unwrap(), "foo bar\n");
 

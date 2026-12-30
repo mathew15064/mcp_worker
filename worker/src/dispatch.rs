@@ -19,6 +19,7 @@ pub enum Operation {
     FileWrite,
     FileBatchPatch,
     FileUndo,
+    FileHistory,
     DiagnosticsCheck,
     ArtifactCollect,
     ShellInspect,
@@ -43,6 +44,7 @@ impl Operation {
             "file.write" => Some(Self::FileWrite),
             "file.batch_patch" => Some(Self::FileBatchPatch),
             "file.undo" => Some(Self::FileUndo),
+            "file.history" => Some(Self::FileHistory),
             "diagnostics.check" => Some(Self::DiagnosticsCheck),
             "artifact.collect" => Some(Self::ArtifactCollect),
             "shell.inspect" => Some(Self::ShellInspect),
@@ -278,6 +280,7 @@ impl Policy {
                     edits: payload.edits,
                     max_bytes,
                     include_diagnostics: payload.include_diagnostics.unwrap_or(false),
+                    dry_run: payload.dry_run.unwrap_or(false),
                 }
             }
             Operation::FileUndo => {
@@ -288,6 +291,12 @@ impl Policy {
                 Action::Undo {
                     checkpoint_id: payload.checkpoint_id,
                     force: payload.force.unwrap_or(false),
+                }
+            }
+            Operation::FileHistory => {
+                let payload: HistoryPayload = decode(payload)?;
+                Action::History {
+                    limit: payload.limit.unwrap_or(20).clamp(1, 20) as usize,
                 }
             }
             Operation::DiagnosticsCheck => {
@@ -318,6 +327,7 @@ impl Policy {
                         .max_bytes
                         .unwrap_or(2 * 1024 * 1024)
                         .clamp(1, MAX_ARTIFACT as i64) as usize,
+                    include_base64: payload.include_base64.unwrap_or(false),
                 }
             }
             Operation::ShellInspect
@@ -426,6 +436,8 @@ struct WritePayload {
 struct ArtifactPayload {
     path: String,
     max_bytes: Option<i64>,
+    #[serde(default)]
+    include_base64: Option<bool>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -462,6 +474,8 @@ struct BatchPatchPayload {
     edits: Vec<BatchEditPayload>,
     max_bytes: Option<i64>,
     include_diagnostics: Option<bool>,
+    #[serde(default)]
+    dry_run: Option<bool>,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -482,6 +496,12 @@ fn default_batch_count() -> usize {
 struct UndoPayload {
     checkpoint_id: String,
     force: Option<bool>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryPayload {
+    #[serde(default)]
+    limit: Option<i64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -527,10 +547,14 @@ pub(crate) enum Action {
         edits: Vec<BatchEditPayload>,
         max_bytes: usize,
         include_diagnostics: bool,
+        dry_run: bool,
     },
     Undo {
         checkpoint_id: String,
         force: bool,
+    },
+    History {
+        limit: usize,
     },
     Diagnostics {
         cwd: PathBuf,
@@ -541,6 +565,7 @@ pub(crate) enum Action {
     Collect {
         path: PathBuf,
         max_bytes: usize,
+        include_base64: bool,
     },
     Terminal {
         operation: Operation,

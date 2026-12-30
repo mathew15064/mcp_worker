@@ -101,12 +101,16 @@ pub(crate) enum McpJobKind {
     CodeSearch { cwd:String,query:String,limit:usize,context_lines:usize },
     RepoSnapshot { repo:String,base:Option<String> },
     RepoProfile { repo:String,changed_paths:Vec<String>,refresh:bool },
+    FileGlob { cwd:String,pattern:Option<String>,max_results:usize },
     GitDiff { repo:String,base:String,max_diff_bytes:usize },
     Artifact { max_bytes:u64 },
+    ImageRead { path:String,max_bytes:u64 },
     FileRead { path:String,max_bytes:u64,start_line:Option<u64>,end_line:Option<u64> },
+    CodeOutline { path:String,max_bytes:u64,max_symbols:usize },
     FileMutation { path:String,patch:bool },
     BatchPatch { _edit_count:usize },
     PatchUndo { _checkpoint_id:String },
+    PatchHistory,
     Diagnostics { _cwd:Option<String> },
     ProcessStart { cwd:Option<String> },
     ProcessStatus { process_id:String },
@@ -119,11 +123,12 @@ impl McpJobKind {
     pub(crate) fn operation(&self) -> &'static str {
 
         (match self {
-            Self::Workspace {..}|Self::CheckRun {..}|Self::CodeSearch {..}|Self::RepoSnapshot {..}|Self::RepoProfile {..}|Self::GitDiff {..} => "workspace.exec",
-            Self::Artifact {..}|Self::FileRead {..} => "artifact.collect",
+            Self::Workspace {..}|Self::CheckRun {..}|Self::CodeSearch {..}|Self::FileGlob {..}|Self::RepoSnapshot {..}|Self::RepoProfile {..}|Self::GitDiff {..} => "workspace.exec",
+            Self::Artifact {..}|Self::ImageRead {..}|Self::FileRead {..}|Self::CodeOutline {..} => "artifact.collect",
             Self::FileMutation {..} => "file.write",
             Self::BatchPatch {..} => "file.batch_patch",
             Self::PatchUndo {..} => "file.undo",
+            Self::PatchHistory => "file.history",
             Self::Diagnostics {..} => "diagnostics.check",
             Self::ProcessStart {..} => "process.start",
             Self::ProcessStatus {..} => "process.status",
@@ -140,13 +145,17 @@ impl McpJobKind {
             Self::CodeSearch {..} => "MCP_CODE_SEARCH",
             Self::RepoSnapshot {..} => "MCP_REPO_SNAPSHOT",
             Self::RepoProfile {..} => "MCP_REPO_PROFILE",
+            Self::FileGlob {..} => "MCP_FILE_GLOB",
             Self::GitDiff {..} => "MCP_GIT_DIFF",
             Self::Artifact {..} => "MCP_ARTIFACT_COLLECT",
+            Self::ImageRead {..} => "MCP_IMAGE_READ",
             Self::FileRead {..} => "MCP_FILE_READ",
+            Self::CodeOutline {..} => "MCP_CODE_OUTLINE",
             Self::FileMutation {patch:false,..} => "MCP_FILE_WRITE",
             Self::FileMutation {patch:true,..} => "MCP_FILE_PATCH",
             Self::BatchPatch {..} => "MCP_BATCH_PATCH",
             Self::PatchUndo {..} => "MCP_PATCH_UNDO",
+            Self::PatchHistory => "MCP_PATCH_HISTORY",
             Self::Diagnostics {..} => "MCP_DIAGNOSTICS",
             Self::ProcessStart {..} => "MCP_PROCESS_START",
             Self::ProcessStatus {..} => "MCP_PROCESS_STATUS",
@@ -271,9 +280,9 @@ pub(crate) fn validate_workspace(arguments: Map<String,Value>) -> Result<McpJobR
 }
 
 #[derive(Deserialize)]
-struct TargetArguments {
-    worker: Option<String>,
-    profile: Option<String>,
+pub(crate) struct TargetArguments {
+    pub(crate) worker: Option<String>,
+    pub(crate) profile: Option<String>,
 }
 
 impl TargetArguments {
@@ -331,6 +340,8 @@ struct BatchPatchArguments {
     max_bytes: u64,
     #[serde(default)]
     include_diagnostics: bool,
+    #[serde(default)]
+    dry_run: bool,
 }
 
 fn default_batch_max_bytes() -> u64 {
@@ -344,6 +355,103 @@ struct PatchUndoArguments {
     checkpoint_id: String,
     #[serde(default)]
     force: bool,
+}
+
+#[derive(Deserialize)]
+struct PatchHistoryArguments {
+    #[serde(flatten)]
+    target: TargetArguments,
+    #[serde(default="default_history_limit")]
+    limit: u64,
+}
+
+fn default_history_limit() -> u64 {
+    20
+}
+
+#[derive(Deserialize)]
+struct ImageReadArguments {
+    #[serde(flatten)]
+    target: TargetArguments,
+    path: String,
+    #[serde(default="default_image_max_bytes")]
+    max_bytes: u64,
+}
+
+fn default_image_max_bytes() -> u64 {
+    2_500_000
+}
+
+#[derive(Deserialize)]
+struct FileGlobArguments {
+    #[serde(flatten)]
+    target: TargetArguments,
+    cwd: String,
+    pattern: Option<String>,
+    max_depth: Option<u64>,
+    #[serde(default="default_glob_max_results")]
+    max_results: u64,
+    #[serde(default)]
+    hidden: bool,
+}
+
+fn default_glob_max_results() -> u64 {
+    200
+}
+
+#[derive(Deserialize)]
+struct CodeOutlineArguments {
+    #[serde(flatten)]
+    target: TargetArguments,
+    path: String,
+    #[serde(default="default_outline_max_symbols")]
+    max_symbols: u64,
+    #[serde(default="default_read_bytes")]
+    max_bytes: u64,
+}
+
+fn default_outline_max_symbols() -> u64 {
+    200
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ProcessWaitArguments {
+    #[serde(flatten)]
+    pub(crate) target: TargetArguments,
+    pub(crate) process_id: String,
+    #[serde(default="default_wait_timeout")]
+    pub(crate) timeout_ms: u64,
+    pub(crate) until_pattern: Option<String>,
+    #[serde(default)]
+    pub(crate) cursor: u64,
+}
+
+fn default_wait_timeout() -> u64 {
+    15000
+}
+
+pub(crate) fn validate_process_wait(
+    arguments: Map<String, Value>,
+) -> Result<(ProcessWaitArguments, Option<regex::Regex>), ToolFailure> {
+    let args: ProcessWaitArguments = serde_json::from_value(Value::Object(arguments))
+        .map_err(|_| ToolFailure("INVALID_ARGUMENTS"))?;
+    let _ = args.target.validate()?;
+    if !valid_process_id(&args.process_id) || !(1000..=30000).contains(&args.timeout_ms) {
+        return Err(ToolFailure("INVALID_ARGUMENTS"));
+    }
+    let regex = if let Some(ref pat) = args.until_pattern {
+        if pat.is_empty() || pat.len() > 500 {
+            return Err(ToolFailure("INVALID_REGEX"));
+        }
+        let re = regex::RegexBuilder::new(pat)
+            .size_limit(64 * 1024)
+            .build()
+            .map_err(|_| ToolFailure("INVALID_REGEX"))?;
+        Some(re)
+    } else {
+        None
+    };
+    Ok((args, regex))
 }
 
 #[derive(Deserialize)]
@@ -733,6 +841,7 @@ pub(crate) fn validate_direct_job(name: &str,arguments: Map<String,Value>) -> Re
                 "edits": normalized_edits,
                 "max_bytes": args.max_bytes,
                 "include_diagnostics": args.include_diagnostics,
+                "dry_run": args.dry_run,
             });
             (target,McpJobKind::BatchPatch {_edit_count:edit_count},payload,MUTATION_TIMEOUT_MS)
         }
@@ -746,6 +855,64 @@ pub(crate) fn validate_direct_job(name: &str,arguments: Map<String,Value>) -> Re
             }
             let payload = json!({"checkpoint_id":args.checkpoint_id,"force":args.force});
             (target,McpJobKind::PatchUndo {_checkpoint_id:args.checkpoint_id},payload,MUTATION_TIMEOUT_MS)
+        }
+        "patch_history" => {
+            let args: PatchHistoryArguments = serde_json::from_value(value).map_err(|_| ToolFailure("INVALID_ARGUMENTS"))?;
+            let target = args.target.validate()?;
+            if !(1..=20).contains(&args.limit) {
+                return Err(ToolFailure("INVALID_ARGUMENTS"));
+            }
+            let payload = json!({"limit":args.limit});
+            (target,McpJobKind::PatchHistory,payload,10000)
+        }
+        "image_read" => {
+            let args: ImageReadArguments = serde_json::from_value(value).map_err(|_| ToolFailure("INVALID_ARGUMENTS"))?;
+            let target = args.target.validate()?;
+            if args.path.trim().is_empty() || args.path.encode_utf16().count() > 2000
+                || args.path.chars().any(|c| c < '\u{20}' || c == '\u{7f}')
+                || !(1..=2_500_000).contains(&args.max_bytes)
+            {
+                return Err(ToolFailure("INVALID_ARGUMENTS"));
+            }
+            let norm_path = normalize_cwd(args.path.trim()).ok_or(ToolFailure("INVALID_ARTIFACT_PATH"))?;
+            let payload = json!({
+                "path": norm_path,
+                "max_bytes": args.max_bytes,
+                "include_base64": true,
+            });
+            (target,McpJobKind::ImageRead {path:args.path,max_bytes:args.max_bytes},payload,15000)
+        }
+        "file_glob" => {
+            let args: FileGlobArguments = serde_json::from_value(value).map_err(|_| ToolFailure("INVALID_ARGUMENTS"))?;
+            let target = args.target.validate()?;
+            let cwd = validated_cwd(Some(args.cwd))?.ok_or(ToolFailure("INVALID_CWD"))?;
+            if !(1..=1000).contains(&args.max_results)
+                || args.max_depth.is_some_and(|d| !(1..=32).contains(&d))
+                || args.pattern.as_deref().is_some_and(|p| p.len() > 1000 || p.chars().any(|c| c < '\u{20}' || c == '\u{7f}'))
+            {
+                return Err(ToolFailure("INVALID_ARGUMENTS"));
+            }
+            let command = crate::services::coding_result_service::glob_command(
+                args.pattern.as_deref(),
+                args.max_depth,
+                args.hidden,
+            );
+            let payload = json!({"command":command,"cwd":cwd,"run_as":null,"timeout_ms":15000,"max_output_bytes":512*1024});
+            (target,McpJobKind::FileGlob {cwd,pattern:args.pattern,max_results:args.max_results as usize},payload,15000)
+        }
+        "code_outline" => {
+            let args: CodeOutlineArguments = serde_json::from_value(value).map_err(|_| ToolFailure("INVALID_ARGUMENTS"))?;
+            let target = args.target.validate()?;
+            if args.path.trim().is_empty() || args.path.encode_utf16().count() > 2000
+                || args.path.chars().any(|c| c < '\u{20}' || c == '\u{7f}')
+                || !(1..=500).contains(&args.max_symbols)
+                || !(1..=MAX_FILE_MUTATION_BYTES).contains(&args.max_bytes)
+            {
+                return Err(ToolFailure("INVALID_ARGUMENTS"));
+            }
+            let norm_path = normalize_cwd(args.path.trim()).ok_or(ToolFailure("INVALID_ARTIFACT_PATH"))?;
+            let payload = json!({"path":norm_path,"max_bytes":args.max_bytes});
+            (target,McpJobKind::CodeOutline {path:args.path,max_bytes:args.max_bytes,max_symbols:args.max_symbols as usize},payload,15000)
         }
         "diagnostics" => {
             let args: DiagnosticsArguments = serde_json::from_value(value).map_err(|_| ToolFailure("INVALID_ARGUMENTS"))?;
@@ -1172,6 +1339,12 @@ struct ArtifactResult {
     sha256: String,
     is_text: bool,
     text: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    base64: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    width: Option<u32>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    height: Option<u32>,
 }
 
 #[derive(Deserialize,Serialize)]
@@ -1242,11 +1415,15 @@ pub(crate) fn job_result(kind: &McpJobKind,target: &ResolvedTarget,result: Value
             let result = serde_json::from_value(result).map_err(|_| ToolFailure("WORKER_INVALID_RESULT"))?;
             crate::services::coding_result_service::profile_result(result,&target.worker_id,repo,changed_paths,*refresh)?
         }
+        McpJobKind::FileGlob {cwd,pattern,max_results} => {
+            let result = serde_json::from_value(result).map_err(|_| ToolFailure("WORKER_INVALID_RESULT"))?;
+            crate::services::coding_result_service::glob_result(result,cwd,pattern.as_deref(),*max_results)?
+        }
         McpJobKind::CodeSearch {cwd,query,limit,context_lines} => {
             let result = serde_json::from_value(result).map_err(|_| ToolFailure("WORKER_INVALID_RESULT"))?;
             crate::services::coding_result_service::search_result(result,cwd,query,*limit,*context_lines)?
         }
-        McpJobKind::BatchPatch {..} | McpJobKind::PatchUndo {..} | McpJobKind::Diagnostics {..} => {
+        McpJobKind::BatchPatch {..} | McpJobKind::PatchUndo {..} | McpJobKind::PatchHistory | McpJobKind::Diagnostics {..} => {
             result
         }
         McpJobKind::Artifact {max_bytes} => {
@@ -1254,6 +1431,39 @@ pub(crate) fn job_result(kind: &McpJobKind,target: &ResolvedTarget,result: Value
             let mut response = serde_json::to_value(artifact).map_err(|_| ToolFailure("WORKER_INVALID_RESULT"))?;
             response["success"] = json!(true);
             response
+        }
+        McpJobKind::ImageRead {path,max_bytes} => {
+            let artifact = validate_artifact(result,*max_bytes)?;
+            let Some(b64) = artifact.base64.filter(|s| !s.is_empty()) else {
+                return Err(ToolFailure("UNSUPPORTED_IMAGE_TYPE"));
+            };
+            if !artifact.mime_type.starts_with("image/") {
+                return Err(ToolFailure("UNSUPPORTED_IMAGE_TYPE"));
+            }
+            json!({
+                "path": path,
+                "real_path": artifact.real_path,
+                "mime_type": artifact.mime_type,
+                "size": artifact.size,
+                "sha256": artifact.sha256,
+                "width": artifact.width,
+                "height": artifact.height,
+                "__mcp_image_base64": b64,
+            })
+        }
+        McpJobKind::CodeOutline {path,max_bytes,max_symbols} => {
+            let artifact = validate_artifact(result,*max_bytes)?;
+            if !artifact.is_text {
+                return Err(ToolFailure("BINARY_FILE_UNSUPPORTED"));
+            }
+            let text = artifact.text.as_deref().ok_or(ToolFailure("WORKER_INVALID_RESULT"))?;
+            crate::services::coding_result_service::outline_result(
+                path,
+                &artifact.real_path,
+                &artifact.sha256,
+                text,
+                *max_symbols,
+            )
         }
         McpJobKind::FileRead {path,max_bytes,start_line,end_line} => {
             let artifact = validate_artifact(result,*max_bytes)?;
@@ -1368,13 +1578,17 @@ pub(crate) async fn audit_job(
             McpJobKind::CodeSearch {..} => format!("MATCHES_{}",value["match_count"].as_u64().unwrap_or(0)),
             McpJobKind::RepoSnapshot {..} => if value["dirty"]==true {"DIRTY".to_owned()} else {"CLEAN".to_owned()},
             McpJobKind::RepoProfile {..} => if value["cached"]==true {"CACHED".to_owned()} else {"FRESH".to_owned()},
+            McpJobKind::FileGlob {..} => format!("FILES_{}",value["returned"].as_u64().unwrap_or(0)),
             McpJobKind::GitDiff {..} => format!("FILES_{}",value["file_count"].as_u64().unwrap_or(0)),
             McpJobKind::Artifact {..} => "ARTIFACT_COLLECTED".to_owned(),
+            McpJobKind::ImageRead {..} => "IMAGE_READ".to_owned(),
             McpJobKind::FileRead {..} => "FILE_READ".to_owned(),
+            McpJobKind::CodeOutline {..} => format!("SYMBOLS_{}",value["symbol_count"].as_u64().unwrap_or(0)),
             McpJobKind::FileMutation {patch:false,..} => "FILE_WRITTEN".to_owned(),
             McpJobKind::FileMutation {patch:true,..} => format!("PATCHED_{}",value["replacements"].as_u64().unwrap_or(0)),
-            McpJobKind::BatchPatch {..} => format!("BATCH_PATCHED_{}",value["files"].as_array().map_or(0,Vec::len)),
-            McpJobKind::PatchUndo {..} => format!("UNDONE_{}",value["restored"].as_array().map_or(0,Vec::len)),
+            McpJobKind::BatchPatch {..} => format!("BATCH_PATCHED_{}",value["files_modified"].as_u64().unwrap_or(0)),
+            McpJobKind::PatchUndo {..} => format!("UNDONE_{}",value["restored_files"].as_array().map_or(0,Vec::len)),
+            McpJobKind::PatchHistory => format!("HISTORY_{}",value["count"].as_u64().unwrap_or(0)),
             McpJobKind::Diagnostics {..} => format!("DIAGS_{}",value["diagnostics"].as_array().map_or(0,Vec::len)),
             McpJobKind::ProcessStart {..} => value["process_id"].as_str().unwrap_or("UNKNOWN").to_owned(),
             McpJobKind::ProcessStatus {..} => value["state"].as_str().unwrap_or("UNKNOWN").to_owned(),

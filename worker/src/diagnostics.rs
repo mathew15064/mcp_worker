@@ -217,7 +217,10 @@ impl DiagnosticsManager {
 
         // Resolve cwd and all target files under allowed roots.
         let (_, _, resolved_cwd) = roots.resolve(cwd)?;
-        let mut resolved_files: Vec<PathBuf> = Vec::with_capacity(paths.len());
+        let mut ts_files: Vec<PathBuf> = Vec::new();
+        let mut rust_files: Vec<PathBuf> = Vec::new();
+        let mut php_files: Vec<PathBuf> = Vec::new();
+        let mut py_files: Vec<PathBuf> = Vec::new();
         for path in paths {
             let candidate = if path.is_absolute() {
                 path.clone()
@@ -226,24 +229,76 @@ impl DiagnosticsManager {
             };
             let (_, _, real_path) = roots.resolve(&candidate)?;
             if is_ts_js_file(&real_path) {
-                resolved_files.push(real_path);
+                ts_files.push(real_path);
+            } else if is_ext(&real_path, &["rs"]) {
+                rust_files.push(real_path);
+            } else if is_ext(&real_path, &["php"]) {
+                php_files.push(real_path);
+            } else if is_ext(&real_path, &["py"]) {
+                py_files.push(real_path);
             }
         }
 
-        if resolved_files.is_empty() {
-            return Ok(DiagnosticsResult {
-                available: false,
-                engine: "tsserver".into(),
-                project_root: None,
-                warm: false,
-                duration_ms: started.elapsed().as_millis() as u64,
-                error_count: 0,
-                warning_count: 0,
-                truncated: false,
-                diagnostics: Vec::new(),
-                note: Some("No TypeScript/JavaScript files in requested paths.".into()),
-            });
+        if ts_files.is_empty() {
+            if !rust_files.is_empty() {
+                if warm_only {
+                    return Ok(unavailable_result(
+                        "cargo",
+                        started,
+                        "Skipped cold cargo check during batch_patch; call diagnostics directly.",
+                    ));
+                }
+                return check_rust_diagnostics(
+                    &resolved_cwd,
+                    &rust_files,
+                    include_warnings,
+                    timeout,
+                    started,
+                    cancel,
+                );
+            }
+            if !php_files.is_empty() {
+                if warm_only {
+                    return Ok(unavailable_result(
+                        "php",
+                        started,
+                        "Skipped cold php lint during batch_patch; call diagnostics directly.",
+                    ));
+                }
+                return check_php_diagnostics(
+                    &resolved_cwd,
+                    &php_files,
+                    include_warnings,
+                    timeout,
+                    started,
+                    cancel,
+                );
+            }
+            if !py_files.is_empty() {
+                if warm_only {
+                    return Ok(unavailable_result(
+                        "ruff",
+                        started,
+                        "Skipped cold python lint during batch_patch; call diagnostics directly.",
+                    ));
+                }
+                return check_python_diagnostics(
+                    &resolved_cwd,
+                    &py_files,
+                    include_warnings,
+                    timeout,
+                    started,
+                    cancel,
+                );
+            }
+            return Ok(unavailable_result(
+                "auto",
+                started,
+                "No supported files (.ts/.tsx/.js/.jsx/.rs/.php/.py) in requested paths.",
+            ));
         }
+
+        let resolved_files = ts_files;
 
         let project_root = find_ts_project_root(&resolved_cwd)
             .or_else(|| {
@@ -472,10 +527,542 @@ fn read_tsserver_message<R: BufRead>(reader: &mut R) -> io::Result<Value> {
 }
 
 fn is_ts_js_file(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|e| e.to_str()),
-        Some("ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs")
-    )
+    is_ext(path, &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"])
+}
+
+fn is_ext(path: &Path, exts: &[&str]) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| exts.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)))
+}
+
+fn unavailable_result(engine: &str, started: Instant, note: &str) -> DiagnosticsResult {
+    DiagnosticsResult {
+        available: false,
+        engine: engine.into(),
+        project_root: None,
+        warm: false,
+        duration_ms: started.elapsed().as_millis() as u64,
+        error_count: 0,
+        warning_count: 0,
+        truncated: false,
+        diagnostics: Vec::new(),
+        note: Some(note.into()),
+    }
+}
+
+fn find_ancestor_with(start: &Path, marker: &str) -> Option<PathBuf> {
+    let mut current = if start.is_file() {
+        start.parent()?.to_path_buf()
+    } else {
+        start.to_path_buf()
+    };
+    loop {
+        if current.join(marker).is_file() {
+            return Some(current);
+        }
+        if !current.pop() {
+            return None;
+        }
+    }
+}
+
+fn run_command_bounded(
+    mut cmd: Command,
+    deadline: Instant,
+    cancel: &Cancellation,
+) -> io::Result<(i32, String, String)> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout_pipe {
+            let _ = io::Read::read_to_end(&mut r, &mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe {
+            let _ = io::Read::read_to_end(&mut r, &mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+
+    let status = loop {
+        if cancel.check().is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "CANCELLED"));
+        }
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "DIAGNOSTICS_TIMEOUT",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    let stdout = out_thread.join().unwrap_or_default();
+    let stderr = err_thread.join().unwrap_or_default();
+    Ok((status.code().unwrap_or(-1), stdout, stderr))
+}
+
+fn check_rust_diagnostics(
+    resolved_cwd: &Path,
+    rust_files: &[PathBuf],
+    include_warnings: bool,
+    timeout: Duration,
+    started: Instant,
+    cancel: &Cancellation,
+) -> io::Result<DiagnosticsResult> {
+    let Some(project_root) = rust_files
+        .first()
+        .and_then(|p| find_ancestor_with(p, "Cargo.toml"))
+        .or_else(|| find_ancestor_with(resolved_cwd, "Cargo.toml"))
+    else {
+        return Ok(unavailable_result(
+            "cargo",
+            started,
+            "No Cargo.toml found in ancestor directories.",
+        ));
+    };
+    let deadline = started + timeout.clamp(Duration::from_millis(500), Duration::from_secs(30));
+    let mut cmd = Command::new("cargo");
+    cmd.arg("check")
+        .arg("--message-format=json")
+        .arg("--quiet")
+        .current_dir(&project_root);
+    let (_, stdout, stderr) = match run_command_bounded(cmd, deadline, cancel) {
+        Ok(res) => res,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(unavailable_result(
+                "cargo",
+                started,
+                "cargo binary not found in PATH.",
+            ));
+        }
+        Err(err) => return Err(err),
+    };
+    let (items, error_count, warning_count, truncated) =
+        parse_cargo_diagnostics(&stdout, &project_root, rust_files, include_warnings);
+    let note = if items.is_empty() && !stderr.trim().is_empty() && error_count == 0 {
+        Some(stderr.trim().chars().take(300).collect())
+    } else {
+        None
+    };
+    Ok(DiagnosticsResult {
+        available: true,
+        engine: "cargo".into(),
+        project_root: Some(project_root.to_string_lossy().into_owned()),
+        warm: false,
+        duration_ms: started.elapsed().as_millis() as u64,
+        error_count,
+        warning_count,
+        truncated,
+        diagnostics: items,
+        note,
+    })
+}
+
+fn parse_cargo_diagnostics(
+    stdout: &str,
+    project_root: &Path,
+    requested_files: &[PathBuf],
+    include_warnings: bool,
+) -> (Vec<DiagnosticItem>, usize, usize, bool) {
+    let mut all_items: Vec<DiagnosticItem> = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if val.get("reason").and_then(Value::as_str) != Some("compiler-message") {
+            continue;
+        }
+        let Some(msg) = val.get("message") else {
+            continue;
+        };
+        let level = msg.get("level").and_then(Value::as_str).unwrap_or("error");
+        let is_warning = level.eq_ignore_ascii_case("warning")
+            || level.eq_ignore_ascii_case("note")
+            || level.eq_ignore_ascii_case("help");
+        if is_warning && !include_warnings {
+            continue;
+        }
+        let text = msg
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("compiler diagnostic")
+            .to_owned();
+        let spans = msg.get("spans").and_then(Value::as_array);
+        let primary = spans.and_then(|arr| {
+            arr.iter()
+                .find(|s| s.get("is_primary").and_then(Value::as_bool) == Some(true))
+                .or_else(|| arr.first())
+        });
+        let (file, line_no, col_no) = if let Some(span) = primary {
+            let rel = span
+                .get("file_name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let full = project_root.join(rel).to_string_lossy().into_owned();
+            let ln = span.get("line_start").and_then(Value::as_u64).unwrap_or(1);
+            let col = span.get("column_start").and_then(Value::as_u64).unwrap_or(1);
+            (full, ln, col)
+        } else {
+            (project_root.to_string_lossy().into_owned(), 1, 1)
+        };
+        all_items.push(DiagnosticItem {
+            file,
+            line: line_no,
+            column: col_no,
+            severity: if is_warning { "warning".into() } else { "error".into() },
+            code: None,
+            message: text,
+        });
+    }
+
+    // Prefer items matching requested files if any match; otherwise return crate-wide items.
+    let filtered: Vec<DiagnosticItem> = if !requested_files.is_empty() {
+        let matched: Vec<DiagnosticItem> = all_items
+            .iter()
+            .filter(|item| {
+                requested_files.iter().any(|req| {
+                    let req_s = req.to_string_lossy();
+                    item.file == req_s || item.file.ends_with(req_s.as_ref())
+                })
+            })
+            .cloned()
+            .collect();
+        if matched.is_empty() {
+            all_items
+        } else {
+            matched
+        }
+    } else {
+        all_items
+    };
+
+    let mut error_count = 0;
+    let mut warning_count = 0;
+    for item in &filtered {
+        if item.severity == "warning" {
+            warning_count += 1;
+        } else {
+            error_count += 1;
+        }
+    }
+    let truncated = filtered.len() > MAX_DIAGNOSTICS;
+    let items = filtered.into_iter().take(MAX_DIAGNOSTICS).collect();
+    (items, error_count, warning_count, truncated)
+}
+
+fn check_php_diagnostics(
+    resolved_cwd: &Path,
+    php_files: &[PathBuf],
+    _include_warnings: bool,
+    timeout: Duration,
+    started: Instant,
+    cancel: &Cancellation,
+) -> io::Result<DiagnosticsResult> {
+    let deadline = started + timeout.clamp(Duration::from_millis(500), Duration::from_secs(30));
+    let mut items: Vec<DiagnosticItem> = Vec::new();
+    let mut error_count = 0_usize;
+    let mut truncated = false;
+
+    for file in php_files {
+        cancel.check()?;
+        let mut cmd = Command::new("php");
+        cmd.arg("-l").arg(file);
+        let (code, stdout, stderr) = match run_command_bounded(cmd, deadline, cancel) {
+            Ok(res) => res,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                return Ok(unavailable_result(
+                    "php",
+                    started,
+                    "php binary not found in PATH.",
+                ));
+            }
+            Err(err) => return Err(err),
+        };
+        if code != 0 {
+            let combined = if stderr.trim().is_empty() { stdout } else { stderr };
+            for item in parse_php_lint_output(&combined, &file.to_string_lossy()) {
+                error_count += 1;
+                if items.len() < MAX_DIAGNOSTICS {
+                    items.push(item);
+                } else {
+                    truncated = true;
+                }
+            }
+        }
+    }
+
+    let project_root = php_files
+        .first()
+        .and_then(|p| find_ancestor_with(p, "composer.json"))
+        .or_else(|| find_ancestor_with(resolved_cwd, "composer.json"));
+
+    let mut engine = "php-lint".to_owned();
+    if items.is_empty()
+        && let Some(ref root) = project_root
+    {
+        let phpstan = root.join("vendor/bin/phpstan");
+        if phpstan.is_file() {
+            let mut cmd = Command::new(&phpstan);
+            cmd.arg("analyse")
+                .arg("--error-format=json")
+                .arg("--no-progress")
+                .current_dir(root);
+            for file in php_files {
+                cmd.arg(file);
+            }
+            if let Ok((_, stdout, _)) = run_command_bounded(cmd, deadline, cancel)
+                && let Some(parsed) = parse_phpstan_json(&stdout)
+            {
+                engine = "phpstan".to_owned();
+                for item in parsed {
+                    error_count += 1;
+                    if items.len() < MAX_DIAGNOSTICS {
+                        items.push(item);
+                    } else {
+                        truncated = true;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(DiagnosticsResult {
+        available: true,
+        engine,
+        project_root: project_root.map(|p| p.to_string_lossy().into_owned()),
+        warm: false,
+        duration_ms: started.elapsed().as_millis() as u64,
+        error_count,
+        warning_count: 0,
+        truncated,
+        diagnostics: items,
+        note: None,
+    })
+}
+
+fn parse_php_lint_output(output: &str, default_file: &str) -> Vec<DiagnosticItem> {
+    let mut items = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("Errors parsing") {
+            continue;
+        }
+        if trimmed.contains("error:") || trimmed.contains("Parse error:") || trimmed.contains("Fatal error:") {
+            let line_no = trimmed
+                .rsplit("on line ")
+                .next()
+                .and_then(|s| s.trim_end_matches('.').parse::<u64>().ok())
+                .unwrap_or(1);
+            items.push(DiagnosticItem {
+                file: default_file.to_owned(),
+                line: line_no,
+                column: 1,
+                severity: "error".into(),
+                code: None,
+                message: trimmed.to_owned(),
+            });
+        }
+    }
+    if items.is_empty() && !output.trim().is_empty() {
+        items.push(DiagnosticItem {
+            file: default_file.to_owned(),
+            line: 1,
+            column: 1,
+            severity: "error".into(),
+            code: None,
+            message: output.trim().lines().next().unwrap_or("PHP syntax error").to_owned(),
+        });
+    }
+    items
+}
+
+fn parse_phpstan_json(stdout: &str) -> Option<Vec<DiagnosticItem>> {
+    let start = stdout.find('{')?;
+    let val: Value = serde_json::from_str(&stdout[start..]).ok()?;
+    let files = val.get("files")?.as_object()?;
+    let mut items = Vec::new();
+    for (file, info) in files {
+        if let Some(messages) = info.get("messages").and_then(Value::as_array) {
+            for msg in messages {
+                let message = msg
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("PHPStan error")
+                    .to_owned();
+                let line = msg.get("line").and_then(Value::as_u64).unwrap_or(1);
+                items.push(DiagnosticItem {
+                    file: file.clone(),
+                    line,
+                    column: 1,
+                    severity: "error".into(),
+                    code: None,
+                    message,
+                });
+            }
+        }
+    }
+    Some(items)
+}
+
+fn check_python_diagnostics(
+    resolved_cwd: &Path,
+    py_files: &[PathBuf],
+    include_warnings: bool,
+    timeout: Duration,
+    started: Instant,
+    cancel: &Cancellation,
+) -> io::Result<DiagnosticsResult> {
+    let deadline = started + timeout.clamp(Duration::from_millis(500), Duration::from_secs(30));
+    let mut ruff = Command::new("ruff");
+    ruff.arg("check")
+        .arg("--output-format=json")
+        .current_dir(resolved_cwd);
+    for file in py_files {
+        ruff.arg(file);
+    }
+    match run_command_bounded(ruff, deadline, cancel) {
+        Ok((_, stdout, _)) => {
+            let (items, error_count, warning_count, truncated) =
+                parse_ruff_json(&stdout, include_warnings);
+            return Ok(DiagnosticsResult {
+                available: true,
+                engine: "ruff".into(),
+                project_root: Some(resolved_cwd.to_string_lossy().into_owned()),
+                warm: false,
+                duration_ms: started.elapsed().as_millis() as u64,
+                error_count,
+                warning_count,
+                truncated,
+                diagnostics: items,
+                note: None,
+            });
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            // Fallback to python3 -m py_compile.
+        }
+        Err(err) => return Err(err),
+    }
+
+    let mut py = Command::new("python3");
+    py.arg("-m").arg("py_compile").current_dir(resolved_cwd);
+    for file in py_files {
+        py.arg(file);
+    }
+    let (code, _, stderr) = match run_command_bounded(py, deadline, cancel) {
+        Ok(res) => res,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(unavailable_result(
+                "python3",
+                started,
+                "Neither ruff nor python3 found in PATH.",
+            ));
+        }
+        Err(err) => return Err(err),
+    };
+    let mut items = Vec::new();
+    if code != 0 && !stderr.trim().is_empty() {
+        let default_file = py_files
+            .first()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        items.push(DiagnosticItem {
+            file: default_file,
+            line: 1,
+            column: 1,
+            severity: "error".into(),
+            code: None,
+            message: stderr.trim().chars().take(500).collect(),
+        });
+    }
+    Ok(DiagnosticsResult {
+        available: true,
+        engine: "py_compile".into(),
+        project_root: Some(resolved_cwd.to_string_lossy().into_owned()),
+        warm: false,
+        duration_ms: started.elapsed().as_millis() as u64,
+        error_count: items.len(),
+        warning_count: 0,
+        truncated: false,
+        diagnostics: items,
+        note: None,
+    })
+}
+
+fn parse_ruff_json(stdout: &str, include_warnings: bool) -> (Vec<DiagnosticItem>, usize, usize, bool) {
+    let Ok(arr) = serde_json::from_str::<Vec<Value>>(stdout) else {
+        return (Vec::new(), 0, 0, false);
+    };
+    let mut items = Vec::new();
+    let mut error_count = 0;
+    let mut warning_count = 0;
+    let mut truncated = false;
+    for entry in arr {
+        let code_str = entry.get("code").and_then(Value::as_str).unwrap_or("");
+        let is_error = code_str.starts_with('E') || code_str.starts_with('F') || code_str.is_empty();
+        if !is_error && !include_warnings {
+            continue;
+        }
+        if is_error {
+            error_count += 1;
+        } else {
+            warning_count += 1;
+        }
+        if items.len() >= MAX_DIAGNOSTICS {
+            truncated = true;
+            continue;
+        }
+        let file = entry
+            .get("filename")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let line = entry
+            .pointer("/location/row")
+            .and_then(Value::as_u64)
+            .unwrap_or(1);
+        let column = entry
+            .pointer("/location/column")
+            .and_then(Value::as_u64)
+            .unwrap_or(1);
+        let msg = entry
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Ruff diagnostic");
+        let message = if code_str.is_empty() {
+            msg.to_owned()
+        } else {
+            format!("[{code_str}] {msg}")
+        };
+        items.push(DiagnosticItem {
+            file,
+            line,
+            column,
+            severity: if is_error { "error".into() } else { "warning".into() },
+            code: None,
+            message,
+        });
+    }
+    (items, error_count, warning_count, truncated)
 }
 
 pub fn find_ts_project_root(start: &Path) -> Option<PathBuf> {
@@ -571,5 +1158,31 @@ mod tests {
             available_bytes: 4 * 1024 * 1024 * 1024,
         };
         assert!(can_spawn_under_ram(Some(healthy)));
+    }
+
+    #[test]
+    fn parses_cargo_ruff_and_php_diagnostics() {
+        let cargo_out = r#"{"reason":"compiler-message","message":{"level":"error","message":"cannot find value `x`","spans":[{"file_name":"src/main.rs","line_start":12,"column_start":5,"is_primary":true}]}}
+{"reason":"compiler-message","message":{"level":"warning","message":"unused variable","spans":[{"file_name":"src/main.rs","line_start":3,"column_start":9,"is_primary":true}]}}"#;
+        let (items, errs, warns, _) = parse_cargo_diagnostics(
+            cargo_out,
+            Path::new("/repo"),
+            &[PathBuf::from("/repo/src/main.rs")],
+            false,
+        );
+        assert_eq!(errs, 1);
+        assert_eq!(warns, 0);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].line, 12);
+
+        let ruff_out = r#"[{"code":"F401","filename":"app.py","location":{"row":2,"column":8},"message":"`os` imported but unused"}]"#;
+        let (py_items, py_errs, _, _) = parse_ruff_json(ruff_out, false);
+        assert_eq!(py_errs, 1);
+        assert_eq!(py_items[0].message, "[F401] `os` imported but unused");
+
+        let php_out = "PHP Parse error:  syntax error, unexpected token \"}\" in /app/index.php on line 42\n";
+        let php_items = parse_php_lint_output(php_out, "/app/index.php");
+        assert_eq!(php_items.len(), 1);
+        assert_eq!(php_items[0].line, 42);
     }
 }

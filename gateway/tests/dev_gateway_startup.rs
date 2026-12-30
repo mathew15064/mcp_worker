@@ -500,7 +500,7 @@ async fn actual_dev_executable_serves_existing_ui_and_protected_backend() {
     let started=runtime["startedAt"].as_str().expect("runtime startup time");
     assert!(chrono::DateTime::parse_from_rfc3339(started).is_ok());
     assert_eq!(runtime["nodeEnv"],"development");
-    assert_eq!(runtime["toolCount"],20);
+    assert_eq!(runtime["toolCount"],25);
     assert_eq!(runtime.as_object().expect("runtime metadata").len(),6);
     assert_eq!(ui(&client,&origin,&admin,"/admin/settings/runtime").await["runtime"],*runtime);
 
@@ -577,16 +577,16 @@ async fn actual_dev_executable_serves_existing_ui_and_protected_backend() {
 
     let access = owner_token(&client,&origin,&owner,&owner_csrf).await;
     let catalog = rpc(&client,&origin,&access,"tools/list",json!({})).await;
-    assert_eq!(catalog["tools"].as_array().expect("tool list").len(),20);
+    assert_eq!(catalog["tools"].as_array().expect("tool list").len(),25);
     let result = rpc(&client,&origin,&access,"tools/call",json!({"name":"runtime_info","arguments":{}})).await;
-    assert_eq!(result["structuredContent"]["tool_count"],20);
+    assert_eq!(result["structuredContent"]["tool_count"],25);
     println!("PASS: actual executable admin/user session, browser role checks, PKCE and protected 16-tool catalog");
     let result=rpc(&client,&origin,&access,"tools/call",json!({"name":"code_mode","arguments":{
         "worker":"00000000-0000-0000-0000-000000000000",
         "code":"const r=tools.runtime_info(); const t=tools.terminal_list(); return {backend:r.backend, tools:r.tool_count, terminals:t.terminals.length};"
     }})).await;
     assert_eq!(result["structuredContent"]["value"]["backend"],"rust");
-    assert_eq!(result["structuredContent"]["value"]["tools"],20);
+    assert_eq!(result["structuredContent"]["value"]["tools"],25);
     assert_eq!(result["structuredContent"]["tool_calls"],2);
     println!("PASS: actual executable Code Mode discovery and structured output");
     let parallel=rpc(&client,&origin,&access,"tools/call",json!({"name":"code_mode","arguments":{

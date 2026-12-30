@@ -740,6 +740,290 @@ fn suggest_checks(profile: &CachedProfile,changed_paths: &[String]) -> Vec<Sugge
     checks
 }
 
+pub(crate) fn glob_command(pattern: Option<&str>, max_depth: Option<u64>, hidden: bool) -> String {
+    let mut parts = vec!["rg".to_owned(), "--files".to_owned(), "--color=never".to_owned()];
+    if hidden {
+        parts.push("--hidden".to_owned());
+        parts.push("--glob".to_owned());
+        parts.push("'!.git'".to_owned());
+    }
+    if let Some(depth) = max_depth {
+        parts.push("--max-depth".to_owned());
+        parts.push(depth.to_string());
+    }
+    if let Some(pat) = pattern.map(str::trim).filter(|p| !p.is_empty()) {
+        parts.push("--glob".to_owned());
+        parts.push(crate::services::mcp_tool_service::shell_quote(pat));
+    }
+    parts.join(" ")
+}
+
+pub(crate) fn glob_result(
+    result: WorkspaceResult,
+    cwd: &str,
+    pattern: Option<&str>,
+    max_results: usize,
+) -> Result<Value, ToolFailure> {
+    if result.exit_code == 127
+        || (result.exit_code != 0 && result.stderr.to_ascii_lowercase().contains("rg: not found"))
+        || (result.exit_code != 0 && result.stderr.to_ascii_lowercase().contains("ripgrep not found"))
+    {
+        return Err(ToolFailure("RIPGREP_NOT_AVAILABLE"));
+    }
+    if result.exit_code > 1 {
+        return Err(ToolFailure("CODE_SEARCH_FAILED"));
+    }
+    let mut files: Vec<String> = result
+        .stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    files.sort();
+    let total = files.len();
+    let truncated = total > max_results || result.stdout_truncated;
+    files.truncate(max_results);
+    Ok(json!({
+        "cwd": cwd,
+        "pattern": pattern,
+        "total": total,
+        "returned": files.len(),
+        "truncated": truncated,
+        "files": files,
+    }))
+}
+
+pub(crate) fn outline_result(
+    path: &str,
+    real_path: &str,
+    sha256: &str,
+    text: &str,
+    max_symbols: usize,
+) -> Value {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let language = match ext.as_str() {
+        "ts" | "tsx" | "mts" | "cts" => "typescript",
+        "js" | "jsx" | "mjs" | "cjs" => "javascript",
+        "rs" => "rust",
+        "php" => "php",
+        "py" => "python",
+        "go" => "go",
+        _ => "generic",
+    };
+
+    let mut symbols: Vec<Value> = Vec::new();
+    let mut total_lines = 0_usize;
+    let mut truncated = false;
+
+    for (idx, raw_line) in text.lines().enumerate() {
+        total_lines = idx + 1;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("//")
+            || trimmed.starts_with('#')
+            || trimmed.starts_with('*')
+            || trimmed.starts_with("/*")
+        {
+            continue;
+        }
+        let parsed = match language {
+            "typescript" | "javascript" => parse_ts_js_symbol(trimmed),
+            "rust" => parse_rust_symbol(trimmed),
+            "php" => parse_php_symbol(trimmed),
+            "python" => parse_python_symbol(raw_line, trimmed),
+            "go" => parse_go_symbol(trimmed),
+            _ => parse_generic_symbol(trimmed),
+        };
+        if let Some((kind, name)) = parsed {
+            if symbols.len() >= max_symbols {
+                truncated = true;
+                continue;
+            }
+            let signature: String = trimmed.chars().take(160).collect();
+            symbols.push(json!({
+                "kind": kind,
+                "name": name,
+                "line": idx + 1,
+                "signature": signature,
+            }));
+        }
+    }
+
+    json!({
+        "path": path,
+        "real_path": real_path,
+        "sha256": sha256,
+        "language": language,
+        "total_lines": total_lines,
+        "symbol_count": symbols.len(),
+        "truncated": truncated,
+        "symbols": symbols,
+    })
+}
+
+fn first_ident(s: &str) -> Option<String> {
+    let s = s.trim_start();
+    let end = s
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+        .unwrap_or(s.len());
+    if end == 0 {
+        None
+    } else {
+        Some(s[..end].to_owned())
+    }
+}
+
+fn parse_ts_js_symbol(trimmed: &str) -> Option<(&'static str, String)> {
+    let s = trimmed
+        .strip_prefix("export default ")
+        .or_else(|| trimmed.strip_prefix("export "))
+        .unwrap_or(trimmed);
+    let s = s.strip_prefix("declare ").unwrap_or(s);
+    let s = s.strip_prefix("abstract ").unwrap_or(s);
+    let s = s.strip_prefix("async ").unwrap_or(s);
+    if let Some(rest) = s.strip_prefix("function ") {
+        return first_ident(rest.trim_start_matches('*')).map(|n| ("function", n));
+    }
+    if let Some(rest) = s.strip_prefix("class ") {
+        return first_ident(rest).map(|n| ("class", n));
+    }
+    if let Some(rest) = s.strip_prefix("interface ") {
+        return first_ident(rest).map(|n| ("interface", n));
+    }
+    if let Some(rest) = s.strip_prefix("type ") {
+        return first_ident(rest).map(|n| ("type", n));
+    }
+    if let Some(rest) = s.strip_prefix("enum ") {
+        return first_ident(rest).map(|n| ("enum", n));
+    }
+    if let Some(rest) = s.strip_prefix("const ")
+        && (trimmed.starts_with("export ") || rest.contains("=>"))
+    {
+        return first_ident(rest).map(|n| ("const", n));
+    }
+    // Class methods: public/private/protected [static] [async] name(
+    for vis in ["public ", "private ", "protected "] {
+        if let Some(mut rest) = trimmed.strip_prefix(vis) {
+            rest = rest.strip_prefix("static ").unwrap_or(rest);
+            rest = rest.strip_prefix("async ").unwrap_or(rest);
+            if rest.contains('(') && !rest.starts_with("constructor") {
+                return first_ident(rest).map(|n| ("method", n));
+            }
+        }
+    }
+    None
+}
+
+fn parse_rust_symbol(trimmed: &str) -> Option<(&'static str, String)> {
+    let mut s = trimmed;
+    if let Some(rest) = s.strip_prefix("pub(")
+        && let Some(idx) = rest.find(") ")
+    {
+        s = &rest[idx + 2..];
+    } else if let Some(rest) = s.strip_prefix("pub ") {
+        s = rest;
+    }
+    s = s.strip_prefix("async ").unwrap_or(s);
+    s = s.strip_prefix("unsafe ").unwrap_or(s);
+    s = s.strip_prefix("const ").unwrap_or(s);
+    if let Some(rest) = s.strip_prefix("fn ") {
+        return first_ident(rest).map(|n| ("fn", n));
+    }
+    if let Some(rest) = s.strip_prefix("struct ") {
+        return first_ident(rest).map(|n| ("struct", n));
+    }
+    if let Some(rest) = s.strip_prefix("enum ") {
+        return first_ident(rest).map(|n| ("enum", n));
+    }
+    if let Some(rest) = s.strip_prefix("trait ") {
+        return first_ident(rest).map(|n| ("trait", n));
+    }
+    if let Some(rest) = s.strip_prefix("mod ") {
+        return first_ident(rest).map(|n| ("mod", n));
+    }
+    if let Some(rest) = s.strip_prefix("type ") {
+        return first_ident(rest).map(|n| ("type", n));
+    }
+    if let Some(rest) = s.strip_prefix("impl")
+        && rest.starts_with(|c: char| c.is_whitespace() || c == '<')
+    {
+        let label = rest.trim_end_matches('{').trim();
+        let short: String = label.chars().take(60).collect();
+        if !short.is_empty() {
+            return Some(("impl", short));
+        }
+    }
+    None
+}
+
+fn parse_php_symbol(trimmed: &str) -> Option<(&'static str, String)> {
+    let mut s = trimmed;
+    for kw in ["final ", "abstract ", "readonly ", "public ", "protected ", "private ", "static "] {
+        if let Some(rest) = s.strip_prefix(kw) {
+            s = rest;
+        }
+    }
+    if let Some(rest) = s.strip_prefix("class ") {
+        return first_ident(rest).map(|n| ("class", n));
+    }
+    if let Some(rest) = s.strip_prefix("interface ") {
+        return first_ident(rest).map(|n| ("interface", n));
+    }
+    if let Some(rest) = s.strip_prefix("trait ") {
+        return first_ident(rest).map(|n| ("trait", n));
+    }
+    if let Some(rest) = s.strip_prefix("enum ") {
+        return first_ident(rest).map(|n| ("enum", n));
+    }
+    if let Some(rest) = s.strip_prefix("function ") {
+        return first_ident(rest.trim_start_matches('&')).map(|n| ("function", n));
+    }
+    None
+}
+
+fn parse_python_symbol(raw_line: &str, trimmed: &str) -> Option<(&'static str, String)> {
+    let indent = raw_line.len() - raw_line.trim_start().len();
+    let s = trimmed.strip_prefix("async ").unwrap_or(trimmed);
+    if let Some(rest) = s.strip_prefix("class ") {
+        return first_ident(rest).map(|n| ("class", n));
+    }
+    if let Some(rest) = s.strip_prefix("def ") {
+        let kind = if indent == 0 { "function" } else { "method" };
+        return first_ident(rest).map(|n| (kind, n));
+    }
+    None
+}
+
+fn parse_go_symbol(trimmed: &str) -> Option<(&'static str, String)> {
+    if let Some(rest) = trimmed.strip_prefix("func ") {
+        let after_recv = if let Some(r) = rest.strip_prefix('(') {
+            r.find(") ").map(|i| &r[i + 2..]).unwrap_or(rest)
+        } else {
+            rest
+        };
+        let kind = if rest.starts_with('(') { "method" } else { "func" };
+        return first_ident(after_recv).map(|n| (kind, n));
+    }
+    if let Some(rest) = trimmed.strip_prefix("type ") {
+        return first_ident(rest).map(|n| ("type", n));
+    }
+    None
+}
+
+fn parse_generic_symbol(trimmed: &str) -> Option<(&'static str, String)> {
+    for (kw, kind) in [("function ", "function"), ("class ", "class"), ("def ", "function"), ("fn ", "fn")] {
+        if let Some(rest) = trimmed.strip_prefix(kw) {
+            return first_ident(rest).map(|n| (kind, n));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -821,6 +1105,31 @@ mod tests {
         let checks = out["suggested_checks"].as_array().unwrap();
         assert!(checks.iter().any(|c| c["command"].as_str().unwrap().contains("eslint")));
         assert!(checks.iter().any(|c| c["command"] == "pnpm typecheck"));
+    }
+
+    #[test]
+    fn glob_and_code_outline_extract_files_and_symbols() {
+        let glob_ws = WorkspaceResult {
+            exit_code: 0,
+            stdout: "src/b.rs\nsrc/a.rs\n".into(),
+            stderr: String::new(),
+            duration_ms: 4,
+            stdout_truncated: false,
+            stderr_truncated: false,
+        };
+        let glob_out = glob_result(glob_ws, "/repo", Some("*.rs"), 10).expect("glob");
+        assert_eq!(glob_out["total"], 2);
+        assert_eq!(glob_out["files"], json!(["src/a.rs", "src/b.rs"]));
+
+        let ts_src = "export interface User { id: string; }\nexport class UserService {\n  public async getUser(id: string) {}\n}\nexport const helper = () => 1;\n";
+        let ts_out = outline_result("user.ts", "/repo/user.ts", "abc", ts_src, 50);
+        assert_eq!(ts_out["language"], "typescript");
+        assert_eq!(ts_out["symbol_count"], 4);
+
+        let rs_src = "pub struct App;\nimpl App {\n    pub async fn run(&self) {}\n}\n";
+        let rs_out = outline_result("app.rs", "/repo/app.rs", "def", rs_src, 50);
+        assert_eq!(rs_out["language"], "rust");
+        assert_eq!(rs_out["symbol_count"], 3);
     }
 
     #[test]

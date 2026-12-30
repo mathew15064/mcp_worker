@@ -10,7 +10,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 
 use crate::{
-    checkpoint::{BatchEdit, BatchPatchResult, CheckpointStore, UndoResult},
+    checkpoint::{BatchEdit, BatchPatchResult, CheckpointStore, PatchHistoryResult, UndoResult},
     containment::DelegatedScopes,
     diagnostics::{DiagnosticsManager, DiagnosticsResult},
     execution::{ExecutionResult, ManagedProcess, StartRequest},
@@ -712,13 +712,18 @@ impl Workloads {
         edits: &[BatchEdit],
         max_bytes: usize,
         include_diagnostics: bool,
+        dry_run: bool,
         snapshot: Option<MemorySnapshot>,
         cancellation: &Cancellation,
     ) -> io::Result<(BatchPatchResult, Option<DiagnosticsResult>)> {
-        let result = self
-            .checkpoints
-            .apply_batch_patch(&self.roots, edits, max_bytes, cancellation)?;
-        let diag = if include_diagnostics {
+        let result = self.checkpoints.apply_batch_patch_with_options(
+            &self.roots,
+            edits,
+            max_bytes,
+            dry_run,
+            cancellation,
+        )?;
+        let diag = if include_diagnostics && !dry_run {
             let paths: Vec<std::path::PathBuf> = result
                 .edits
                 .iter()
@@ -755,6 +760,10 @@ impl Workloads {
     ) -> io::Result<UndoResult> {
         self.checkpoints
             .undo_checkpoint(&self.roots, checkpoint_id, force, cancellation)
+    }
+
+    pub fn list_checkpoints(&self, limit: usize) -> io::Result<PatchHistoryResult> {
+        self.checkpoints.list_checkpoints(limit)
     }
 
     pub fn check_diagnostics(

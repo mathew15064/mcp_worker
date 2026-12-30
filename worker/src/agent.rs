@@ -630,6 +630,7 @@ impl SyntheticSupervisor {
                 edits,
                 max_bytes,
                 include_diagnostics,
+                dry_run,
             } => {
                 let converted: Vec<crate::checkpoint::BatchEdit> = edits
                     .into_iter()
@@ -642,7 +643,14 @@ impl SyntheticSupervisor {
                     })
                     .collect();
                 self.workloads
-                    .batch_patch(&converted, max_bytes, include_diagnostics, snapshot, &job_cancel)
+                    .batch_patch(
+                        &converted,
+                        max_bytes,
+                        include_diagnostics,
+                        dry_run,
+                        snapshot,
+                        &job_cancel,
+                    )
                     .and_then(|(res, diag)| {
                         let mut val = serde_json::to_value(res).map_err(io::Error::other)?;
                         if let Some(diag) = diag {
@@ -657,6 +665,10 @@ impl SyntheticSupervisor {
             } => self
                 .workloads
                 .undo_checkpoint(&checkpoint_id, force, &job_cancel)
+                .and_then(|res| serde_json::to_value(res).map_err(io::Error::other)),
+            Action::History { limit } => self
+                .workloads
+                .list_checkpoints(limit)
                 .and_then(|res| serde_json::to_value(res).map_err(io::Error::other)),
             Action::Diagnostics {
                 cwd,
@@ -674,10 +686,14 @@ impl SyntheticSupervisor {
                     &job_cancel,
                 )
                 .and_then(|res| serde_json::to_value(res).map_err(io::Error::other)),
-            Action::Collect { path, max_bytes } => self
+            Action::Collect {
+                path,
+                max_bytes,
+                include_base64,
+            } => self
                 .workloads
                 .roots()
-                .collect(&path, max_bytes, &job_cancel)
+                .collect_with_options(&path, max_bytes, include_base64, &job_cancel)
                 .and_then(|artifact| serde_json::to_value(artifact).map_err(io::Error::other)),
             Action::Terminal {
                 operation,
