@@ -331,7 +331,7 @@ impl McpTools {
 
         let mut results: Vec<serde_json::Value> = Vec::with_capacity(args.files.len());
         let mut ok_count = 0usize;
-        for chunk in args.files.chunks(crate::worker_controller::OUTBOUND_QUEUE_SLOTS) {
+        for chunk in args.files.chunks(2) {
             let futs = chunk.iter().map(|item| {
                 let mut read_args = target_map.clone();
                 read_args.insert("path".to_owned(), serde_json::Value::String(item.path.clone()));

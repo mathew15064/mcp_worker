@@ -19,6 +19,7 @@ const HEAP_BYTES:usize=16*1024*1024;
 const STACK_BYTES:usize=512*1024;
 const MAX_RUNNERS:usize=4;
 const MAX_PARALLEL_CALLS:usize=8;
+const PARALLEL_WAVE_SLOTS:usize=2;
 const PARALLEL_READ_TOOLS:[&str;16]=["runtime_info","terminal_list","file_read","file_read_multi","code_search","file_glob","code_outline","repo_snapshot","git_diff","artifact_collect","process_status","process_logs","diagnostics","code_intel","repo_profile","patch_history"];
 static RUNNERS:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(MAX_RUNNERS);
 
@@ -166,7 +167,7 @@ where F:FnMut(String,Map<String,Value>)->Fut,
     let mut calls=batch.into_iter();
     let mut values=Vec::with_capacity(calls.len());
     loop {
-        let wave=calls.by_ref().take(crate::worker_controller::OUTBOUND_QUEUE_SLOTS)
+        let wave=calls.by_ref().take(PARALLEL_WAVE_SLOTS)
             .map(|call|dispatch(call.name,call.arguments)).collect::<Vec<_>>();
         if wave.is_empty() {break;}
         // Await every started read even when one fails. Do not dispatch
@@ -331,7 +332,7 @@ mod parallel_tests {
     use std::{cell::Cell,rc::Rc};
 
     fn batch()->Vec<ParallelCall> {
-        let count = crate::worker_controller::OUTBOUND_QUEUE_SLOTS * 2;
+        let count = PARALLEL_WAVE_SLOTS * 2;
         (0..count).map(|i|ParallelCall {name:"file_read".into(),arguments:Map::from_iter([("index".into(),json!(i))])}).collect()
     }
 
@@ -349,11 +350,11 @@ mod parallel_tests {
                 Ok(json!(i))
             }
         };
-        let count = crate::worker_controller::OUTBOUND_QUEUE_SLOTS * 2;
+        let count = PARALLEL_WAVE_SLOTS * 2;
         let expected: Vec<Value> = (0..count).map(|i| json!(i)).collect();
         let result=dispatch_parallel_reads(batch(),&mut dispatch).await.unwrap();
         assert_eq!(result,expected);
-        assert_eq!(peak.get(),crate::worker_controller::OUTBOUND_QUEUE_SLOTS);
+        assert_eq!(peak.get(),PARALLEL_WAVE_SLOTS);
         assert_eq!(active.get(),0);
     }
 
@@ -373,7 +374,7 @@ mod parallel_tests {
         };
         let result=dispatch_parallel_reads(batch(),&mut dispatch).await;
         assert_eq!(result.unwrap_err().code(),"WORKER_BACKPRESSURE");
-        assert_eq!(started.get(),crate::worker_controller::OUTBOUND_QUEUE_SLOTS);
-        assert_eq!(finished.get(),crate::worker_controller::OUTBOUND_QUEUE_SLOTS);
+        assert_eq!(started.get(),PARALLEL_WAVE_SLOTS);
+        assert_eq!(finished.get(),PARALLEL_WAVE_SLOTS);
     }
 }

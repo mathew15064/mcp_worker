@@ -883,7 +883,7 @@ impl SyntheticSupervisor {
                 result: Some(result),
                 error: None,
             },
-            Err(error) => failure(&id, error_code(&error)),
+            Err(error) => failure_from_error(&id, &error),
         };
         let bytes = match encode_worker(&message) {
             Ok(bytes) => bytes,
@@ -934,6 +934,27 @@ fn failure(id: &str, code: &str) -> WorkerMessage {
             message: code.to_owned(),
         }),
     }
+}
+
+fn failure_from_error(id: &str, error: &io::Error) -> WorkerMessage {
+    let raw = error.to_string();
+    if let Some(detail) = raw.strip_prefix("PATCH_CONTEXT_MISMATCH: ") {
+        let clean: String = detail
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(320)
+            .collect();
+        return WorkerMessage::Result {
+            job_id: id.to_owned(),
+            ok: false,
+            result: None,
+            error: Some(WorkerError {
+                code: "PATCH_CONTEXT_MISMATCH".to_owned(),
+                message: clean,
+            }),
+        };
+    }
+    failure(id, error_code(error))
 }
 
 fn error_code(error: &io::Error) -> &'static str {
