@@ -1067,7 +1067,7 @@ mod tests {
                 duration_ms:0,stdout_truncated:false,stderr_truncated:false};
             let response = search_result(result,"/fixture","needle",50,0);
             if let Some(code) = expected {
-                assert!(matches!(response,Err(ToolFailure(actual)) if actual==code));
+                assert_eq!(response.unwrap_err().code(),code);
             } else {
                 let response = response.expect("empty result");
                 assert_eq!(response["matches"],json!([]));
@@ -1154,7 +1154,7 @@ mod tests {
         let inconsistent = format!("M\0file.txt\0{DIFF_STATS_MARKER}1\t1\tother.txt\0{DIFF_TEXT_MARKER}");
         let result = WorkspaceResult {exit_code:0,stdout:inconsistent,stderr:String::new(),duration_ms:0,
             stdout_truncated:false,stderr_truncated:false};
-        assert!(matches!(diff_result(result,"/fixture","HEAD",1024),Err(ToolFailure("GIT_METADATA_CHANGED"))));
+        assert_eq!(diff_result(result,"/fixture","HEAD",1024).unwrap_err().code(),"GIT_METADATA_CHANGED");
     }
 
     #[test]

@@ -135,7 +135,7 @@ async fn run_pair_socket(
 
 const REVALIDATE_INTERVAL: Duration = Duration::from_secs(20);
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
-pub(crate) const OUTBOUND_QUEUE_SLOTS: usize = 2;
+pub(crate) const OUTBOUND_QUEUE_SLOTS: usize = 4;
 const CONTROL_QUEUE_SLOTS: usize = 1;
 const CONNECTION_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const CONNECTION_PROBE_NONCE_BYTES: usize = 12;
@@ -1369,7 +1369,10 @@ impl WorkerEndpoint {
         let mutation_write = matches!(request.kind,McpJobKind::FileMutation {..});
         let result = match tokio::time::timeout(Duration::from_millis(request.timeout_ms+3000),job).await {
             Ok(Ok(JobOutcome::Success(value))) => mcp_tools::job_result(&request.kind,&target,value),
-            Ok(Ok(JobOutcome::Failure(error))) => Err(ToolFailure::worker_reported(error.as_ref().and_then(|error| error.code.as_deref()))),
+            Ok(Ok(JobOutcome::Failure(error))) => Err(ToolFailure::worker_reported(
+                error.as_ref().and_then(|error| error.code.as_deref()),
+                error.as_ref().and_then(|error| error.message.as_deref()),
+            )),
             Ok(Ok(JobOutcome::NotDispatched)) => Err(ToolFailure("WORKER_AUTHORITY_CHANGED")),
             Ok(Ok(JobOutcome::TimedOut))|Err(_) => Err(ToolFailure("WORKER_JOB_TIMEOUT")),
             Ok(Err(_)) => Err(ToolFailure("WORKER_DISCONNECTED")),
@@ -2613,7 +2616,7 @@ mod tests {
                 _ = replacement.outbound.recv() => panic!("replacement received stale mutation"),
             }
         }).await.expect("stage rejected");
-        assert_eq!(result.expect_err("old generation denied").0,"WORKER_AUTHORITY_CHANGED");
+        assert_eq!(result.expect_err("old generation denied").code(),"WORKER_AUTHORITY_CHANGED");
         assert!(replacement.outbound.try_recv().is_err(),"no dispatched mutation");
         drop(binding);
         // Invalid local approval must not leave a durable fence, even when
@@ -2813,8 +2816,10 @@ mod tests {
         assert_eq!(context.outbound_budget.available_permits(),FIXTURE_BUDGET);
 
         let request = || JobRequest {operation:"workspace.exec",payload:serde_json::Map::new(),timeout_ms:30000};
-        let first = context.enqueue_authorized_job(worker_id,&scope,request()).await.expect("first queued");
-        let second = context.enqueue_authorized_job(worker_id,&scope,request()).await.expect("second queued");
+        let mut queued_jobs = Vec::with_capacity(OUTBOUND_QUEUE_SLOTS);
+        for _ in 0..OUTBOUND_QUEUE_SLOTS {
+            queued_jobs.push(context.enqueue_authorized_job(worker_id,&scope,request()).await.expect("queued slot"));
+        }
         assert!(matches!(context.enqueue_authorized_job(worker_id,&scope,request()).await,Err(EnqueueError::Backpressure)));
 
         assert!(matches!(context.enqueue_authorized_update_check(worker_id,&scope).await,
@@ -2845,21 +2850,22 @@ mod tests {
         }
         assert!(control_job.outcome.await.is_err());
 
-        let queued = queue.try_recv().expect("first frame");
-        assert!(matches!(&queued.target,FrameTarget::Job(id) if id==&first.job_id));
-        assert!(context.outbound_budget.available_permits()<FIXTURE_BUDGET);
-        drop(queued);
-        let queued = queue.try_recv().expect("second frame");
-        assert!(matches!(&queued.target,FrameTarget::Job(id) if id==&second.job_id));
-        drop(queued);
+        for job in &queued_jobs {
+            let queued = queue.try_recv().expect("queued frame");
+            assert!(matches!(&queued.target,FrameTarget::Job(id) if id==&job.job_id));
+            assert!(context.outbound_budget.available_permits()<FIXTURE_BUDGET);
+            drop(queued);
+        }
         assert_eq!(context.outbound_budget.available_permits(),FIXTURE_BUDGET);
 
         let mut state = context.state.lock().await;
-        assert!(state.broker.cancel_unsent_job(&handle,&first.job_id));
-        assert!(state.broker.cancel_unsent_job(&handle,&second.job_id));
+        for job in &queued_jobs {
+            assert!(state.broker.cancel_unsent_job(&handle,&job.job_id));
+        }
         drop(state);
-        assert!(first.outcome.await.is_err());
-        assert!(second.outcome.await.is_err());
+        for job in queued_jobs {
+            assert!(job.outcome.await.is_err());
+        }
 
         // Queue a valid job, then narrow the advertised capability before
         // dequeue authorization. The transport has not touched a socket.
@@ -2931,7 +2937,7 @@ mod tests {
         assert!(matches!(authorize_queued_frame(&context,&handle,&queued).await,Ok(false)));
         drop(queued);
         let denied = tokio::time::timeout(Duration::from_secs(1),task).await.expect("immediate denial").expect("handler");
-        assert!(matches!(denied,Err(ToolFailure("UNAUTHORIZED"))));
+        assert_eq!(denied.unwrap_err().code(),"UNAUTHORIZED");
         let state = context.state.lock().await;
         assert!(state.broker.next_job_deadline(&handle).is_none());
         assert_eq!(context.outbound_budget.available_permits(),FIXTURE_BUDGET);

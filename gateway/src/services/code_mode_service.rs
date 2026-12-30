@@ -331,11 +331,12 @@ mod parallel_tests {
     use std::{cell::Cell,rc::Rc};
 
     fn batch()->Vec<ParallelCall> {
-        (0..4).map(|i|ParallelCall {name:"file_read".into(),arguments:Map::from_iter([("index".into(),json!(i))])}).collect()
+        let count = crate::worker_controller::OUTBOUND_QUEUE_SLOTS * 2;
+        (0..count).map(|i|ParallelCall {name:"file_read".into(),arguments:Map::from_iter([("index".into(),json!(i))])}).collect()
     }
 
     #[tokio::test]
-    async fn four_reads_use_two_slots_and_preserve_input_order() {
+    async fn parallel_reads_use_outbound_slots_and_preserve_input_order() {
         let active=Rc::new(Cell::new(0usize));
         let peak=Rc::new(Cell::new(0usize));
         let mut dispatch=|_:String,args:Map<String,Value>| {
@@ -348,8 +349,10 @@ mod parallel_tests {
                 Ok(json!(i))
             }
         };
+        let count = crate::worker_controller::OUTBOUND_QUEUE_SLOTS * 2;
+        let expected: Vec<Value> = (0..count).map(|i| json!(i)).collect();
         let result=dispatch_parallel_reads(batch(),&mut dispatch).await.unwrap();
-        assert_eq!(result,vec![json!(0),json!(1),json!(2),json!(3)]);
+        assert_eq!(result,expected);
         assert_eq!(peak.get(),crate::worker_controller::OUTBOUND_QUEUE_SLOTS);
         assert_eq!(active.get(),0);
     }
@@ -370,7 +373,7 @@ mod parallel_tests {
         };
         let result=dispatch_parallel_reads(batch(),&mut dispatch).await;
         assert_eq!(result.unwrap_err().code(),"WORKER_BACKPRESSURE");
-        assert_eq!(started.get(),2);
-        assert_eq!(finished.get(),2);
+        assert_eq!(started.get(),crate::worker_controller::OUTBOUND_QUEUE_SLOTS);
+        assert_eq!(finished.get(),crate::worker_controller::OUTBOUND_QUEUE_SLOTS);
     }
 }

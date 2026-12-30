@@ -14,25 +14,51 @@ pub(crate) struct McpToolAuth {
 }
 
 #[derive(Debug)]
-pub(crate) struct ToolFailure(pub &'static str);
+pub(crate) struct ToolFailure {
+    raw: std::borrow::Cow<'static, str>,
+}
+
+#[allow(non_snake_case)]
+pub(crate) fn ToolFailure(raw: &'static str) -> ToolFailure {
+    ToolFailure { raw: std::borrow::Cow::Borrowed(raw) }
+}
 
 impl ToolFailure {
 
     /// Preserve the public code and audit contract; only locally authored
-    /// static diagnostics may follow the code after ": ".
-    pub(crate) fn code(&self) -> &'static str {
+    /// static diagnostics or bounded safe hints may follow the code after ": ".
+    pub(crate) fn code(&self) -> &str {
 
-        self.0.split_once(": ").map_or(self.0,|(code,_)| code)
+        self.raw.split_once(": ").map_or(self.raw.as_ref(),|(code,_)| code)
     }
 
-    pub(crate) fn diagnostic(&self) -> Option<&'static str> {
+    pub(crate) fn diagnostic(&self) -> Option<&str> {
 
-        self.0.split_once(": ").map(|(_,message)| message)
+        self.raw.split_once(": ").map(|(_,message)| message)
     }
 
-    /// Classify known Go/Rust protocol codes without forwarding any Worker
-    /// message or unknown code. A reported cause is not proof of no effects.
-    pub(crate) fn worker_reported(code: Option<&str>) -> Self {
+    /// Classify known Go/Rust protocol codes without forwarding arbitrary Worker
+    /// messages or unknown codes. For PATCH_CONTEXT_MISMATCH, forward a bounded,
+    /// single-line closest-line hint so callers can fix exact-text edits without
+    /// an extra blind file_read.
+    pub(crate) fn worker_reported(code: Option<&str>, message: Option<&str>) -> Self {
+
+        if code == Some("PATCH_CONTEXT_MISMATCH") {
+            let hint = message
+                .map(|m| {
+                    m.chars()
+                        .map(|c| if c.is_control() { ' ' } else { c })
+                        .collect::<String>()
+                })
+                .map(|m| m.trim().chars().take(320).collect::<String>())
+                .filter(|m| !m.is_empty());
+            return match hint {
+                Some(detail) => Self {
+                    raw: std::borrow::Cow::Owned(format!("PATCH_CONTEXT_MISMATCH: {detail}")),
+                },
+                None => ToolFailure("PATCH_CONTEXT_MISMATCH"),
+            };
+        }
 
         let diagnostic = match code {
             Some("INVALID_PAYLOAD") => "WORKER_EXECUTION_FAILED: Worker reported INVALID_PAYLOAD: invalid operation payload.",
@@ -49,13 +75,15 @@ impl ToolFailure {
             Some("WORKER_SHUTTING_DOWN") => "WORKER_EXECUTION_FAILED: Worker reported WORKER_SHUTTING_DOWN: shutdown in progress.",
             Some("WORKER_JOB_TIMEOUT"|"WORKER_COMMAND_TIMEOUT") => "WORKER_EXECUTION_FAILED: Worker reported an operation timeout.",
             Some("FILE_TOO_LARGE") => "WORKER_EXECUTION_FAILED: Worker reported FILE_TOO_LARGE: file size limit exceeded.",
+            Some("FILE_CHANGED") => "FILE_CHANGED",
+            Some("CHECKPOINT_NOT_FOUND") => "WORKER_EXECUTION_FAILED: Worker reported CHECKPOINT_NOT_FOUND: checkpoint not found.",
             Some("PROCESS_NOT_FOUND") => "WORKER_EXECUTION_FAILED: Worker reported PROCESS_NOT_FOUND: managed process not found.",
             Some("TMUX_NOT_AVAILABLE") => "WORKER_EXECUTION_FAILED: Worker reported TMUX_NOT_AVAILABLE: tmux unavailable.",
             Some("WORKER_JOB_FAILED") => "WORKER_EXECUTION_FAILED: Worker reported WORKER_JOB_FAILED: execution failed without a specific cause.",
             _ => "WORKER_EXECUTION_FAILED",
         };
 
-        Self(diagnostic)
+        ToolFailure(diagnostic)
     }
 }
 
