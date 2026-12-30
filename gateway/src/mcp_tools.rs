@@ -128,14 +128,14 @@ impl ServerHandler for McpTools {
                         let mime = obj.get("mime_type").and_then(|v| v.as_str()).map(str::to_owned)?;
                         Some(ContentBlock::image(b64, mime))
                     });
-                let mut response = CallToolResult::structured(value.clone());
                 let text = serde_json::to_string_pretty(&value).map_err(|_| ErrorData::internal_error("Serialization failed",None))?;
-                let mut blocks = vec![ContentBlock::text(text)];
                 if let Some(img) = image_block {
-                    blocks.push(img);
+                    CallToolResult::success(vec![ContentBlock::text(text), img])
+                } else {
+                    let mut response = CallToolResult::structured(value.clone());
+                    response.content = vec![ContentBlock::text(text)];
+                    response
                 }
-                response.content = blocks;
-                response
             }
             Err(error) => tool_error(error),
         };

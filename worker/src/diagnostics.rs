@@ -59,7 +59,7 @@ struct TsServerSession {
 
 impl TsServerSession {
     fn spawn(project_root: &Path, tsserver_js: &Path) -> io::Result<Self> {
-        let mut child = Command::new("node")
+        let mut child = Command::new(resolve_bin("node"))
             .arg("--max-old-space-size=512")
             .arg(tsserver_js)
             .arg("--disableAutomaticTypingAcquisition")
@@ -536,6 +536,33 @@ fn is_ext(path: &Path, exts: &[&str]) -> bool {
         .is_some_and(|ext| exts.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)))
 }
 
+fn resolve_bin(name: &str) -> PathBuf {
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return cand;
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        for rel in [".cargo/bin", ".local/bin", ".nvm/current/bin"] {
+            let cand = home.join(rel).join(name);
+            if cand.is_file() {
+                return cand;
+            }
+        }
+    }
+    for dir in ["/root/.cargo/bin", "/usr/local/bin", "/usr/bin"] {
+        let cand = PathBuf::from(dir).join(name);
+        if cand.is_file() {
+            return cand;
+        }
+    }
+    PathBuf::from(name)
+}
+
 fn unavailable_result(engine: &str, started: Instant, note: &str) -> DiagnosticsResult {
     DiagnosticsResult {
         available: false,
@@ -637,7 +664,18 @@ fn check_rust_diagnostics(
         ));
     };
     let deadline = started + timeout.clamp(Duration::from_millis(500), Duration::from_secs(30));
-    let mut cmd = Command::new("cargo");
+    let cargo_bin = resolve_bin("cargo");
+    let mut cmd = Command::new(&cargo_bin);
+    if let Some(parent) = cargo_bin.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let current_path = std::env::var_os("PATH").unwrap_or_default();
+        let mut paths: Vec<PathBuf> = std::env::split_paths(&current_path).collect();
+        if !paths.iter().any(|p| p == parent) {
+            paths.insert(0, parent.to_path_buf());
+            if let Ok(joined) = std::env::join_paths(paths) {
+                cmd.env("PATH", joined);
+            }
+        }
+    }
     cmd.arg("check")
         .arg("--message-format=json")
         .arg("--quiet")
@@ -785,7 +823,7 @@ fn check_php_diagnostics(
 
     for file in php_files {
         cancel.check()?;
-        let mut cmd = Command::new("php");
+        let mut cmd = Command::new(resolve_bin("php"));
         cmd.arg("-l").arg(file);
         let (code, stdout, stderr) = match run_command_bounded(cmd, deadline, cancel) {
             Ok(res) => res,
@@ -933,7 +971,7 @@ fn check_python_diagnostics(
     cancel: &Cancellation,
 ) -> io::Result<DiagnosticsResult> {
     let deadline = started + timeout.clamp(Duration::from_millis(500), Duration::from_secs(30));
-    let mut ruff = Command::new("ruff");
+    let mut ruff = Command::new(resolve_bin("ruff"));
     ruff.arg("check")
         .arg("--output-format=json")
         .current_dir(resolved_cwd);
@@ -963,7 +1001,7 @@ fn check_python_diagnostics(
         Err(err) => return Err(err),
     }
 
-    let mut py = Command::new("python3");
+    let mut py = Command::new(resolve_bin("python3"));
     py.arg("-m").arg("py_compile").current_dir(resolved_cwd);
     for file in py_files {
         py.arg(file);
