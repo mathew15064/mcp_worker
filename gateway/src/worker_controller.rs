@@ -762,6 +762,11 @@ impl WorkerEndpoint {
         state.broker.runtime_report(handle, Instant::now()).cloned()
     }
 
+    pub(crate) async fn live_runtime_reports(&self) -> HashMap<String, crate::services::worker_protocol::RuntimeReport> {
+        let state = self.state.lock().await;
+        state.broker.live_runtime_reports(Instant::now())
+    }
+
     /// Serve one locally approved transaction on a dedicated loopback TLS
     /// listener. The regular worker/MCP routers never expose this endpoint.
     /// Only the local controller chooses the approval and listener; the wire

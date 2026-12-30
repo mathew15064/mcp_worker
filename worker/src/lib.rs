@@ -5,6 +5,10 @@ pub mod lifecycle;
 pub mod protocol;
 
 #[cfg(target_os = "linux")]
+pub mod checkpoint;
+#[cfg(target_os = "linux")]
+pub mod diagnostics;
+#[cfg(target_os = "linux")]
 pub mod execution;
 #[cfg(target_os = "linux")]
 pub mod files;

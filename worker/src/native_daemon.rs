@@ -34,7 +34,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 const ALERT_DRAIN_GRACE: Duration = Duration::from_millis(crate::resource::MEMORY_SAMPLE_MS);
 // Match the Go default: private tmux has no native provisioning entrypoint
 // yet. Do not advertise operations that cannot reach an owned session.
-const CAPABILITIES: [&str; 12] = [
+const CAPABILITIES: [&str; 15] = [
     "shell.inspect",
     "shell.send",
     "shell.read",
@@ -43,6 +43,9 @@ const CAPABILITIES: [&str; 12] = [
     "workspace.exec",
     "artifact.collect",
     "file.write",
+    "file.batch_patch",
+    "file.undo",
+    "diagnostics.check",
     "process.start",
     "process.status",
     "process.logs",
@@ -563,6 +566,7 @@ fn run_daemon(
             workloads,
             &mut cause,
             ConnectionIdentity {
+                home,
                 role,
                 runtime_image: runtime_image.as_ref(),
                 pair_pin: &mut pair_pin,
@@ -628,6 +632,7 @@ fn run_daemon(
 }
 
 struct ConnectionIdentity<'a> {
+    home: &'a Path,
     role: Role,
     runtime_image: Option<&'a RuntimeImage>,
     pair_pin: &'a mut Option<String>,
@@ -643,7 +648,7 @@ async fn run_connection(
     cause: &mut Disconnect,
     identity: ConnectionIdentity<'_>,
 ) -> io::Result<()> {
-    let ConnectionIdentity { role, runtime_image, pair_pin, signed_transaction } = identity;
+    let ConnectionIdentity { home, role, runtime_image, pair_pin, signed_transaction } = identity;
     let start = Instant::now();
     let timestamp_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -740,6 +745,7 @@ async fn run_connection(
                 executable_sha256: runtime_image.map(|image|image.sha256.clone()),
                 pair_maintenance:maintenance.clone(),
                 host_id: crate::protocol::host_id(),
+                workspaces: crate::protocol::load_workspaces(home),
                 capabilities: if fenced {Vec::new()} else {capabilities.clone()},
             };
             send(

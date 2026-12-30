@@ -10,7 +10,9 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 
 use crate::{
+    checkpoint::{BatchEdit, BatchPatchResult, CheckpointStore, UndoResult},
     containment::DelegatedScopes,
+    diagnostics::{DiagnosticsManager, DiagnosticsResult},
     execution::{ExecutionResult, ManagedProcess, StartRequest},
     files::Roots,
     lifecycle::{Connection, DISABLE_CLEANUP_TIMEOUT_MS, Disconnect, Phase},
@@ -65,6 +67,21 @@ pub struct ProcessStarted {
 }
 
 #[derive(Debug, Serialize)]
+pub struct DetachedWorkspaceResult {
+    pub detached: bool,
+    pub status: &'static str,
+    pub job_id: String,
+    pub process_id: String,
+    pub pid: u32,
+    pub started_at: String,
+    pub elapsed_ms: u64,
+    pub stdout_head: String,
+    pub stdout_tail: String,
+    pub output_tail: String,
+    pub output_tail_truncated: bool,
+}
+
+#[derive(Debug, Serialize)]
 pub struct ProcessStatus {
     pub process_id: String,
     pub pid: u32,
@@ -106,10 +123,18 @@ pub struct Workloads {
     sequence: u64,
     cleanup_deadline: Option<Instant>,
     cleanup_reason: Option<CleanupReason>,
+    checkpoints: CheckpointStore,
+    diagnostics: DiagnosticsManager,
 }
 
 impl Workloads {
     pub fn new(roots: Roots, logs: LogDirectory) -> Self {
+        let cp_dir = logs
+            .path()
+            .parent()
+            .filter(|_parent| logs.path().file_name().is_some_and(|n| n == "logs"))
+            .unwrap_or_else(|| logs.path())
+            .join("checkpoints");
         Self {
             roots,
             logs,
@@ -122,6 +147,8 @@ impl Workloads {
             sequence: 0,
             cleanup_deadline: None,
             cleanup_reason: None,
+            checkpoints: CheckpointStore::new(cp_dir),
+            diagnostics: DiagnosticsManager::new(),
         }
     }
 
@@ -200,6 +227,18 @@ impl Workloads {
         startup: &Cancellation,
         snapshot: Option<MemorySnapshot>,
     ) -> io::Result<ProcessStarted> {
+        self.start_with_options(kind, request, cancellation, startup, snapshot, false)
+    }
+
+    pub(crate) fn start_with_options(
+        &mut self,
+        kind: WorkloadKind,
+        request: &StartRequest<'_>,
+        cancellation: Cancellation,
+        startup: &Cancellation,
+        snapshot: Option<MemorySnapshot>,
+        promotable: bool,
+    ) -> io::Result<ProcessStarted> {
         startup.check()?;
         self.check_scope_authority()?;
         if self.state == RegistryState::Stopped
@@ -236,14 +275,14 @@ impl Workloads {
         {
             return Err(io::Error::other("WORKER_BUSY"));
         }
-        if kind == WorkloadKind::Managed {
+        if kind == WorkloadKind::Managed || promotable {
             self.reserve_managed_record()?;
         }
         let mut random = [0_u8; 8];
         SystemRandom::new()
             .fill(&mut random)
             .map_err(|_| io::Error::other("random unavailable"))?;
-        let prefix = if kind == WorkloadKind::Managed {
+        let prefix = if kind == WorkloadKind::Managed || promotable {
             "brproc-"
         } else {
             "brjob-"
@@ -268,7 +307,7 @@ impl Workloads {
             cwd: &cwd,
             ..*request
         };
-        let log = if kind == WorkloadKind::Managed {
+        let log = if kind == WorkloadKind::Managed || promotable {
             Some(self.logs.create(&id)?)
         } else {
             None
@@ -375,6 +414,7 @@ impl Workloads {
                 None => Ok(()),
             };
         }
+        self.diagnostics.reap(snapshot);
         if self.state == RegistryState::Ready
             && self
                 .memory
@@ -610,6 +650,7 @@ impl Workloads {
             return Ok(None);
         }
         let mut record = self.records.remove(id).ok_or_else(not_found)?;
+        let _ = record.process.remove_log();
         if let Some(reason) = record.failure {
             return Err(io::Error::other(reason));
         }
@@ -618,6 +659,123 @@ impl Workloads {
             .take_result()
             .map(Some)
             .ok_or_else(|| io::Error::other("missing workspace result"))
+    }
+
+    /// Promote a still-running promotable workspace job into a managed background process.
+    pub fn promote_workspace_to_managed(
+        &mut self,
+        id: &str,
+        generation_cancel: Cancellation,
+    ) -> io::Result<DetachedWorkspaceResult> {
+        let record = self
+            .records
+            .get_mut(id)
+            .filter(|record| record.kind == WorkloadKind::Workspace)
+            .ok_or_else(not_found)?;
+        let log = record
+            .process
+            .log()
+            .ok_or_else(|| io::Error::other("missing process log"))?;
+        let (output_tail, output_tail_truncated) = log.tail(80)?;
+        let head_page = log.page(id, 0, 4096)?;
+        let stdout_head: String = head_page
+            .text
+            .lines()
+            .take(25)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let stdout_tail: String = {
+            let mut lines: Vec<&str> = output_tail.lines().rev().take(40).collect();
+            lines.reverse();
+            lines.join("\n")
+        };
+        let elapsed_ms = record.process.elapsed().as_millis() as u64;
+        record.kind = WorkloadKind::Managed;
+        record.cancellation = generation_cancel;
+        Ok(DetachedWorkspaceResult {
+            detached: true,
+            status: "RUNNING",
+            job_id: id.to_owned(),
+            process_id: id.to_owned(),
+            pid: record.pid,
+            started_at: record.started_at.clone(),
+            elapsed_ms,
+            stdout_head,
+            stdout_tail,
+            output_tail,
+            output_tail_truncated,
+        })
+    }
+
+    pub fn batch_patch(
+        &mut self,
+        edits: &[BatchEdit],
+        max_bytes: usize,
+        include_diagnostics: bool,
+        snapshot: Option<MemorySnapshot>,
+        cancellation: &Cancellation,
+    ) -> io::Result<(BatchPatchResult, Option<DiagnosticsResult>)> {
+        let result = self
+            .checkpoints
+            .apply_batch_patch(&self.roots, edits, max_bytes, cancellation)?;
+        let diag = if include_diagnostics {
+            let paths: Vec<std::path::PathBuf> = result
+                .edits
+                .iter()
+                .map(|e| std::path::PathBuf::from(&e.path))
+                .collect();
+            let cwd = paths
+                .first()
+                .and_then(|p| p.parent())
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .to_path_buf();
+            self.diagnostics
+                .check(
+                    &self.roots,
+                    &cwd,
+                    &paths,
+                    false,
+                    Duration::from_secs(3),
+                    snapshot,
+                    true,
+                    cancellation,
+                )
+                .ok()
+        } else {
+            None
+        };
+        Ok((result, diag))
+    }
+
+    pub fn undo_checkpoint(
+        &self,
+        checkpoint_id: &str,
+        force: bool,
+        cancellation: &Cancellation,
+    ) -> io::Result<UndoResult> {
+        self.checkpoints
+            .undo_checkpoint(&self.roots, checkpoint_id, force, cancellation)
+    }
+
+    pub fn check_diagnostics(
+        &mut self,
+        cwd: &std::path::Path,
+        paths: &[std::path::PathBuf],
+        include_warnings: bool,
+        timeout: Duration,
+        snapshot: Option<MemorySnapshot>,
+        cancellation: &Cancellation,
+    ) -> io::Result<DiagnosticsResult> {
+        self.diagnostics.check(
+            &self.roots,
+            cwd,
+            paths,
+            include_warnings,
+            timeout,
+            snapshot,
+            false,
+            cancellation,
+        )
     }
 
     pub fn status(&self, id: &str, lines: usize) -> io::Result<ProcessStatus> {
@@ -938,6 +1096,7 @@ impl Workloads {
 
 impl Drop for Workloads {
     fn drop(&mut self) {
+        self.diagnostics.shutdown_all();
         // Best effort on owner destruction; the normal lifecycle must call
         // begin_cleanup and tick, and retain a quarantined owner on failure.
         let default_deadline = Instant::now() + Duration::from_millis(DISABLE_CLEANUP_TIMEOUT_MS);

@@ -30,6 +30,7 @@ struct Queued {
 struct Running {
     local_id: String,
     deadline_ms: u64,
+    detach_at_ms: Option<u64>,
     cancellation: Cancellation,
 }
 struct PendingStop {
@@ -199,7 +200,7 @@ impl SyntheticSupervisor {
         // Cancel expired jobs before the owner polls; a timeout holds its
         // permit until the handle is actually reaped and the result consumed.
         for running in self.running.values() {
-            if now_ms >= running.deadline_ms {
+            if now_ms >= running.deadline_ms && !running.detach_at_ms.is_some_and(|at| now_ms >= at) {
                 running.cancellation.cancel();
             }
         }
@@ -221,8 +222,18 @@ impl SyntheticSupervisor {
             let Some(running) = self.running.get(&id) else {
                 continue;
             };
-            let outcome = self.workloads.take_workspace_result(&running.local_id);
+            let detach_due = running.detach_at_ms.is_some_and(|at| now_ms >= at);
+            let local_id = running.local_id.clone();
+            let outcome = self.workloads.take_workspace_result(&local_id);
             match outcome {
+                Ok(None) if detach_due => {
+                    self.running.remove(&id);
+                    let promoted = self
+                        .workloads
+                        .promote_workspace_to_managed(&local_id, self.generation_cancel.clone())
+                        .and_then(|res| serde_json::to_value(res).map_err(io::Error::other));
+                    self.reply(id, promoted)?;
+                }
                 Ok(None) => {}
                 Ok(Some(result)) => {
                     self.running.remove(&id);
@@ -505,7 +516,9 @@ impl SyntheticSupervisor {
                 cwd,
                 timeout_ms,
                 max_output_bytes,
+                async_after_ms,
             } => {
+                let promotable = !managed && async_after_ms.is_some();
                 let cancellation = if managed {
                     self.generation_cancel.clone()
                 } else {
@@ -528,19 +541,24 @@ impl SyntheticSupervisor {
                 } else {
                     WorkloadKind::Workspace
                 };
-                match self.workloads.start_with_deadline(
+                match self.workloads.start_with_options(
                     kind,
                     &request,
                     cancellation.clone(),
                     if managed { &job_cancel } else { &cancellation },
                     snapshot,
+                    promotable,
                 ) {
                     Ok(started) if !managed => {
+                        let effective_deadline = now_ms.saturating_add(timeout_ms.min(remaining));
+                        let detach_at_ms = async_after_ms
+                            .map(|ms| now_ms.saturating_add(ms).min(effective_deadline.saturating_sub(50)));
                         self.running.insert(
                             id,
                             Running {
                                 local_id: started.process_id,
-                                deadline_ms: now_ms.saturating_add(timeout_ms.min(remaining)),
+                                deadline_ms: effective_deadline,
+                                detach_at_ms,
                                 cancellation,
                             },
                         );
@@ -608,6 +626,54 @@ impl SyntheticSupervisor {
                 .roots()
                 .write(&path, content.as_bytes(), create_dirs, &job_cancel)
                 .map(|_| serde_json::json!({"path":path})),
+            Action::BatchPatch {
+                edits,
+                max_bytes,
+                include_diagnostics,
+            } => {
+                let converted: Vec<crate::checkpoint::BatchEdit> = edits
+                    .into_iter()
+                    .map(|e| crate::checkpoint::BatchEdit {
+                        path: e.path,
+                        old_text: e.old_text,
+                        new_text: e.new_text,
+                        expected_sha256: e.expected_sha256,
+                        expected_count: e.expected_count,
+                    })
+                    .collect();
+                self.workloads
+                    .batch_patch(&converted, max_bytes, include_diagnostics, snapshot, &job_cancel)
+                    .and_then(|(res, diag)| {
+                        let mut val = serde_json::to_value(res).map_err(io::Error::other)?;
+                        if let Some(diag) = diag {
+                            val["diagnostics"] = serde_json::to_value(diag).map_err(io::Error::other)?;
+                        }
+                        Ok(val)
+                    })
+            }
+            Action::Undo {
+                checkpoint_id,
+                force,
+            } => self
+                .workloads
+                .undo_checkpoint(&checkpoint_id, force, &job_cancel)
+                .and_then(|res| serde_json::to_value(res).map_err(io::Error::other)),
+            Action::Diagnostics {
+                cwd,
+                paths,
+                include_warnings,
+                timeout_ms,
+            } => self
+                .workloads
+                .check_diagnostics(
+                    &cwd,
+                    &paths,
+                    include_warnings,
+                    Duration::from_millis(timeout_ms),
+                    snapshot,
+                    &job_cancel,
+                )
+                .and_then(|res| serde_json::to_value(res).map_err(io::Error::other)),
             Action::Collect { path, max_bytes } => self
                 .workloads
                 .roots()
@@ -876,6 +942,13 @@ fn error_code(error: &io::Error) -> &'static str {
         "WORKER_DISABLED" => "WORKER_DISABLED",
         "CAPTURE_TOO_LARGE" => "CAPTURE_TOO_LARGE",
         "WORKER_CLEANUP_FAILED" => "WORKER_CLEANUP_FAILED",
+        "FILE_CHANGED" => "FILE_CHANGED",
+        "PATCH_CONTEXT_MISMATCH" => "PATCH_CONTEXT_MISMATCH",
+        "INVALID_PATCH" => "INVALID_PATCH",
+        "BINARY_FILE_UNSUPPORTED" => "BINARY_FILE_UNSUPPORTED",
+        "CHECKPOINT_NOT_FOUND" => "CHECKPOINT_NOT_FOUND",
+        "UNDO_CONFLICT" => "UNDO_CONFLICT",
+        "DIAGNOSTICS_UNAVAILABLE" => "DIAGNOSTICS_UNAVAILABLE",
 
         _ => "WORKER_EXECUTION_FAILED",
     }
@@ -980,5 +1053,80 @@ mod tests {
             assert_eq!(supervisor.outstanding(), 0);
         }
         std::fs::remove_dir(directory).expect("fixture cleanup");
+    }
+
+    #[test]
+    fn workspace_exec_with_async_after_ms_promotes_to_managed_process() {
+        let directory = std::env::temp_dir()
+            .canonicalize()
+            .expect("temp")
+            .join(format!("brw-async-promote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .expect("fixture");
+        {
+            let roots = Roots::open(std::slice::from_ref(&directory), &directory).expect("roots");
+            let logs = LogDirectory::open(&directory).expect("logs");
+            let id = "11111111-2222-4333-8444-555555555555";
+            let mut connection = Connection::new(id.into()).expect("model");
+            let generation = connection.begin_attempt().expect("synthetic generation");
+            assert!(connection.upgraded(generation));
+            assert!(connection.connected(generation, id));
+            assert!(connection.heartbeat_ack(generation, "2026-12-08T12:00:00.123Z"));
+            let mut supervisor = SyntheticSupervisor::new(
+                Workloads::new(roots, logs),
+                Policy::new(
+                    [
+                        Operation::WorkspaceExec,
+                        Operation::ProcessStatus,
+                        Operation::ProcessLogs,
+                    ],
+                    true,
+                    10000,
+                ),
+                connection,
+            );
+            supervisor
+                .submit(
+                    generation,
+                    0,
+                    br#"{"type":"job","job_id":"long-cmd","operation":"workspace.exec","payload":{"command":"echo start && sleep 0.3 && echo done","async_after_ms":1000},"timeout_ms":10000}"#,
+                )
+                .expect("submit");
+            supervisor.tick(0, None).expect("dispatch");
+            // Advance virtual clock past async_after_ms while process is still sleeping
+            std::thread::sleep(Duration::from_millis(80));
+            supervisor.tick(1050, None).expect("promote");
+            let reply_bytes = supervisor
+                .take_reply(generation)
+                .expect("reply")
+                .expect("detached reply");
+            let decoded: Value = serde_json::from_slice(&reply_bytes).expect("JSON");
+            assert_eq!(decoded["ok"], true);
+            let res = &decoded["result"];
+            assert_eq!(res["detached"], true);
+            let process_id = res["process_id"].as_str().expect("process_id");
+            assert!(process_id.starts_with("brproc-"));
+            // Wait for background process to exit and verify status/logs work via managed process API
+            std::thread::sleep(Duration::from_millis(400));
+            let status_msg = format!(
+                r#"{{"type":"job","job_id":"check-status","operation":"process.status","payload":{{"process_id":"{process_id}","lines":20}},"timeout_ms":5000}}"#
+            );
+            supervisor
+                .submit(generation, 1500, status_msg.as_bytes())
+                .expect("submit status");
+            supervisor.tick(1500, None).expect("dispatch status");
+            let status_bytes = supervisor
+                .take_reply(generation)
+                .expect("status reply")
+                .expect("status json");
+            let status_decoded: Value = serde_json::from_slice(&status_bytes).expect("JSON");
+            assert_eq!(status_decoded["ok"], true);
+            assert_eq!(status_decoded["result"]["state"], "EXITED");
+            assert_eq!(status_decoded["result"]["exit_code"], 0);
+        }
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

@@ -8,12 +8,20 @@ const ALLOWED_PLATFORMS: [&str; 8] = [
     "linux/amd64", "linux/arm64", "linux/386", "linux/arm",
     "darwin/amd64", "darwin/arm64", "windows/amd64", "windows/arm64",
 ];
-const ALLOWED_CAPABILITIES: [&str; 16] = [
+const ALLOWED_CAPABILITIES: [&str; 19] = [
     "tmux.inspect", "tmux.send", "tmux.read", "tmux.interrupt",
     "shell.inspect", "shell.send", "shell.read", "shell.interrupt", "shell.attach",
-    "workspace.exec", "artifact.collect", "file.write", "process.start",
-    "process.status", "process.logs", "process.stop",
+    "workspace.exec", "artifact.collect", "file.write", "file.batch_patch", "file.undo",
+    "diagnostics.check", "process.start", "process.status", "process.logs", "process.stop",
 ];
+
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
+pub struct WorkspaceHint {
+    pub name: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+}
 
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -98,6 +106,9 @@ pub struct HeartbeatRuntime {
     /// machine-id + hostname). Optional: older Workers omit it.
     #[serde(default)]
     host_id: Value,
+    /// Optional workspace/project directory hints reported by newer Workers.
+    #[serde(default)]
+    workspaces: Value,
 }
 
 #[derive(Clone,Serialize,Deserialize,Debug,PartialEq,Eq)]
@@ -144,6 +155,8 @@ pub struct RuntimeReport {
     /// Grouping hint only: never authorization or proof of authenticity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspaces: Option<Vec<WorkspaceHint>>,
 }
 
 #[derive(Debug)]
@@ -218,10 +231,20 @@ pub fn runtime_report(runtime: &HeartbeatRuntime, now: DateTime<Utc>) -> Option<
     let host_id = runtime.host_id.as_str()
         .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(str::to_owned);
+    let workspaces = serde_json::from_value::<Vec<WorkspaceHint>>(runtime.workspaces.clone())
+        .ok()
+        .map(|items| {
+            items.into_iter()
+                .filter(|w| !w.name.trim().is_empty() && w.name.len() <= 100
+                    && !w.path.trim().is_empty() && w.path.len() <= 1000 && !w.path.contains('\0'))
+                .take(16)
+                .collect::<Vec<_>>()
+        })
+        .filter(|items| !items.is_empty());
     let report = RuntimeReport {
         pair_maintenance,
         version, commit, platform, uptime_seconds, update_check_supported,
-        process_id, executable_sha256, connection_id: None, host_id,
+        process_id, executable_sha256, connection_id: None, host_id, workspaces,
         reported_at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
     };
 
@@ -265,7 +288,14 @@ pub fn available_capabilities(
     };
 
     let mut capabilities = normalize_capabilities(advertised);
-    capabilities.retain(|capability| authorized.contains(capability));
+    let has_file_rw = authorized.iter().any(|c| c == "file.write")
+        && authorized.iter().any(|c| c == "artifact.collect");
+    let has_exec = authorized.iter().any(|c| c == "workspace.exec");
+    capabilities.retain(|capability| {
+        authorized.contains(capability)
+            || (has_file_rw && matches!(capability.as_str(), "file.batch_patch" | "file.undo"))
+            || (has_exec && capability == "diagnostics.check")
+    });
 
     capabilities
 }

@@ -632,6 +632,18 @@ impl WorkerConnectionBroker {
 
         connection.runtime_report.as_ref()
     }
+
+    pub fn live_runtime_reports(&self, now: Instant) -> HashMap<String, RuntimeReport> {
+        let mut out = HashMap::new();
+        for (worker_id, connection) in &self.connections {
+            if !heartbeat_expired(connection, now)
+                && let Some(report) = connection.runtime_report.as_ref()
+            {
+                out.insert(worker_id.clone(), report.clone());
+            }
+        }
+        out
+    }
 }
 
 fn heartbeat_expired(connection: &Connection, now: Instant) -> bool {

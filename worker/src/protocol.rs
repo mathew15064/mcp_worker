@@ -63,6 +63,40 @@ pub enum ServerMessage {
     Unknown,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct WorkspaceHint {
+    pub name: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+}
+
+/// Load optional workspace hints from `<home>/workspaces.json` (kept separate
+/// from `config.json` so the config fingerprint never changes).
+pub fn load_workspaces(home: &std::path::Path) -> Option<Vec<WorkspaceHint>> {
+    let bytes = std::fs::read(home.join("workspaces.json")).ok()?;
+    if bytes.len() > 32 * 1024 {
+        return None;
+    }
+    let items: Vec<WorkspaceHint> = serde_json::from_slice(&bytes).ok()?;
+    let valid: Vec<WorkspaceHint> = items
+        .into_iter()
+        .filter(|w| {
+            !w.name.trim().is_empty()
+                && w.name.len() <= 100
+                && !w.path.trim().is_empty()
+                && w.path.len() <= 1000
+                && !w.path.contains('\0')
+        })
+        .take(16)
+        .collect();
+    if valid.is_empty() {
+        None
+    } else {
+        Some(valid)
+    }
+}
+
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
 pub struct WorkerError {
     pub code: String,
@@ -90,6 +124,8 @@ pub enum WorkerMessage {
         /// Reported so the gateway can group the Workers that share a host.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspaces: Option<Vec<WorkspaceHint>>,
         capabilities: Vec<String>,
     },
     Result {

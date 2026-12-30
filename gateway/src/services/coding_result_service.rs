@@ -1,3 +1,7 @@
+use std::collections::{BTreeMap,HashMap};
+use std::sync::{Mutex,OnceLock};
+use std::time::{Duration,Instant};
+
 use regex::Regex;
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
@@ -69,7 +73,7 @@ fn parse_summary(text: &str) -> Result<Option<CheckSummary>,ToolFailure> {
     }
 
     if summary.tests.is_none() || summary.passed.is_none() || summary.failed.is_none() {
-        let counts = compile(r"(?i)(\d+)\s+(passed|failed|skipped|errors?|xfailed|xpassed)\b")?;
+        let counts = compile(r"(?i)(\d+)\s+(passed|failed|skipped|ignored|errors?|xfailed|xpassed)\b")?;
         let mut last = CheckSummary::default();
         let mut singular_error = None;
         for capture in counts.captures_iter(text) {
@@ -77,7 +81,7 @@ fn parse_summary(text: &str) -> Result<Option<CheckSummary>,ToolFailure> {
             match capture[2].to_ascii_lowercase().as_str() {
                 "passed" => last.passed = count,
                 "failed" => last.failed = count,
-                "skipped" => last.skipped = count,
+                "skipped" | "ignored" => last.skipped = count,
                 "errors" => last.errors = count,
                 "error" => singular_error = count,
                 _ => {}
@@ -156,7 +160,16 @@ struct SearchMatch {
     text: String,
 }
 
-pub(crate) fn search_result(result: WorkspaceResult,cwd: &str,query: &str,limit:usize) -> Result<Value,ToolFailure> {
+#[derive(Serialize)]
+struct SearchBlock {
+    file: String,
+    start_line: u64,
+    end_line: u64,
+    match_lines: Vec<u64>,
+    snippet: String,
+}
+
+pub(crate) fn search_result(result: WorkspaceResult,cwd: &str,query: &str,limit:usize,context_lines:usize) -> Result<Value,ToolFailure> {
 
     if !matches!(result.exit_code,0|1) {
         let stderr = result.stderr.to_ascii_lowercase();
@@ -169,32 +182,90 @@ pub(crate) fn search_result(result: WorkspaceResult,cwd: &str,query: &str,limit:
     }
 
     let mut matches = Vec::new();
+    let mut file_lines: BTreeMap<String, BTreeMap<u64, (bool, String)>> = BTreeMap::new();
+    let mut file_order: Vec<String> = Vec::new();
+
     for line in result.stdout.lines() {
         let Ok(message) = serde_json::from_str::<SearchMessage>(line) else {
             continue;
         };
-        if message.kind!="match" {
+        let is_match = message.kind=="match";
+        let is_context = context_lines>0 && message.kind=="context";
+        if !is_match && !is_context {
             continue;
         }
         let Some(data) = message.data else {
             continue;
         };
-        let column = data.submatches.as_ref().and_then(|items| items.first())
-            .and_then(|item| item.start).and_then(|start| start.checked_add(1));
+        let file_name = data.path.and_then(|path| path.text).filter(|path| !path.is_empty());
+        let line_num = data.line_number.filter(|line| *line!=0);
         let text = data.lines.and_then(|lines| lines.text).unwrap_or_default();
         let text = text.strip_suffix('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).unwrap_or(&text);
-        matches.push(SearchMatch {
-            file:data.path.and_then(|path| path.text).filter(|path| !path.is_empty()),
-            line:data.line_number.filter(|line| *line!=0),column,text:text.to_owned(),
-        });
-        if matches.len()>=limit {
-            break;
+
+        if context_lines>0 && let (Some(fname),Some(lnum)) = (file_name.as_ref(),line_num) {
+            if !file_lines.contains_key(fname) {
+                file_order.push(fname.clone());
+            }
+            let entry = file_lines.entry(fname.clone()).or_default();
+            entry.entry(lnum).and_modify(|(m,_)| *m |= is_match).or_insert((is_match,text.to_owned()));
+        }
+
+        if is_match {
+            let column = data.submatches.as_ref().and_then(|items| items.first())
+                .and_then(|item| item.start).and_then(|start| start.checked_add(1));
+            matches.push(SearchMatch {
+                file:file_name,line:line_num,column,text:text.to_owned(),
+            });
+            if matches.len()>=limit {
+                break;
+            }
         }
     }
-    let response = json!({"cwd":cwd,"query":query,"match_count":matches.len(),
-        "truncated":result.stdout_truncated || matches.len()>=limit,"matches":matches});
+    let truncated = result.stdout_truncated || matches.len()>=limit;
+    if context_lines==0 {
+        return Ok(json!({"cwd":cwd,"query":query,"match_count":matches.len(),"truncated":truncated,"matches":matches}));
+    }
 
-    Ok(response)
+    let mut blocks: Vec<SearchBlock> = Vec::new();
+    for fname in file_order {
+        let Some(lines_map) = file_lines.remove(&fname) else { continue; };
+        let mut cur_start: Option<u64> = None;
+        let mut cur_end: u64 = 0;
+        let mut cur_matches: Vec<u64> = Vec::new();
+        let mut cur_rows: Vec<String> = Vec::new();
+        for (lnum,(is_match,text)) in lines_map {
+            if let Some(start) = cur_start && lnum > cur_end + 1 {
+                if !cur_matches.is_empty() {
+                    blocks.push(SearchBlock {
+                        file:fname.clone(),start_line:start,end_line:cur_end,
+                        match_lines:std::mem::take(&mut cur_matches),
+                        snippet:std::mem::take(&mut cur_rows).join("\n"),
+                    });
+                } else {
+                    cur_rows.clear();
+                }
+                cur_start = None;
+            }
+            if cur_start.is_none() {
+                cur_start = Some(lnum);
+            }
+            cur_end = lnum;
+            if is_match {
+                cur_matches.push(lnum);
+            }
+            let marker = if is_match { ">" } else { " " };
+            cur_rows.push(format!("{lnum}{marker}| {text}"));
+        }
+        if let Some(start) = cur_start && !cur_matches.is_empty() {
+            blocks.push(SearchBlock {
+                file:fname,start_line:start,end_line:cur_end,
+                match_lines:cur_matches,snippet:cur_rows.join("\n"),
+            });
+        }
+    }
+
+    Ok(json!({"cwd":cwd,"query":query,"context_lines":context_lines,"match_count":matches.len(),
+        "truncated":truncated,"blocks":blocks,"matches":matches}))
 }
 
 
@@ -430,6 +501,245 @@ fn parse_numstat(value: &str) -> Result<Option<u64>,ToolFailure> {
     Ok(Some(count))
 }
 
+const PROFILE_HEAD_MARKER: &str = "\n__MCP_PROFILE_HEAD__\n";
+const PROFILE_FILES_MARKER: &str = "\n__MCP_PROFILE_FILES__\n";
+const PROFILE_PKG_MARKER: &str = "\n__MCP_PROFILE_PKG__\n";
+const PROFILE_VERIFY_MARKER: &str = "\n__MCP_PROFILE_VERIFY__\n";
+const PROFILE_AGENTS_MARKER: &str = "\n__MCP_PROFILE_AGENTS__\n";
+const PROFILE_CACHE_TTL: Duration = Duration::from_secs(300);
+const PROFILE_CACHE_MAX: usize = 64;
+
+#[derive(Clone,Serialize)]
+struct SuggestedCheck {
+    label: String,
+    command: String,
+    scope: String,
+    reason: String,
+}
+
+#[derive(Clone,Serialize)]
+struct CachedProfile {
+    head: Option<String>,
+    stacks: Vec<String>,
+    package_manager: Option<String>,
+    scripts: BTreeMap<String,String>,
+    verify_rules: Value,
+    agents_excerpt: Option<String>,
+}
+
+fn profile_cache() -> &'static Mutex<HashMap<(String,String),(Instant,CachedProfile)>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String,String),(Instant,CachedProfile)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn profile_command() -> String {
+    "printf '\n__MCP_PROFILE_HEAD__\n'; git rev-parse HEAD 2>/dev/null || true; \
+     printf '\n__MCP_PROFILE_FILES__\n'; ls -1a 2>/dev/null | head -n 60; \
+     printf '\n__MCP_PROFILE_PKG__\n'; [ -f package.json ] && head -c 16384 package.json || true; \
+     printf '\n__MCP_PROFILE_VERIFY__\n'; [ -f .mcp-verify.json ] && head -c 8192 .mcp-verify.json || true; \
+     printf '\n__MCP_PROFILE_AGENTS__\n'; if [ -f AGENTS.md ]; then head -c 4096 AGENTS.md; elif [ -f CLAUDE.md ]; then head -c 4096 CLAUDE.md; fi".to_owned()
+}
+
+pub(crate) fn profile_result(
+    result: WorkspaceResult,
+    worker_id: &str,
+    repo: &str,
+    changed_paths: &[String],
+    refresh: bool,
+) -> Result<Value,ToolFailure> {
+    let parsed = parse_profile_output(&result.stdout);
+    let cache_key = (worker_id.to_owned(),repo.to_owned());
+    let mut cached = false;
+    let profile = if !refresh {
+        if let Ok(mut map) = profile_cache().lock() {
+            if let Some((stored_at,prev)) = map.get(&cache_key) {
+                if stored_at.elapsed() < PROFILE_CACHE_TTL && prev.head == parsed.head {
+                    cached = true;
+                    prev.clone()
+                } else {
+                    map.insert(cache_key.clone(),(Instant::now(),parsed.clone()));
+                    parsed
+                }
+            } else {
+                if map.len() >= PROFILE_CACHE_MAX {
+                    map.clear();
+                }
+                map.insert(cache_key.clone(),(Instant::now(),parsed.clone()));
+                parsed
+            }
+        } else {
+            parsed
+        }
+    } else {
+        if let Ok(mut map) = profile_cache().lock() {
+            map.insert(cache_key,(Instant::now(),parsed.clone()));
+        }
+        parsed
+    };
+
+    let suggested_checks = suggest_checks(&profile,changed_paths);
+    Ok(json!({
+        "repo": repo,
+        "cached": cached,
+        "head": profile.head,
+        "stacks": profile.stacks,
+        "package_manager": profile.package_manager,
+        "scripts": profile.scripts,
+        "agents_excerpt": profile.agents_excerpt,
+        "changed_paths": changed_paths,
+        "suggested_checks": suggested_checks,
+    }))
+}
+
+fn parse_profile_output(stdout: &str) -> CachedProfile {
+    let section = |start: &str,end: Option<&str>| -> &str {
+        let Some((_,rest)) = stdout.split_once(start) else { return ""; };
+        match end {
+            Some(marker) => rest.split_once(marker).map_or(rest,|(body,_)| body),
+            None => rest,
+        }
+    };
+    let head = section(PROFILE_HEAD_MARKER,Some(PROFILE_FILES_MARKER)).trim();
+    let head = (!head.is_empty()).then(|| head.to_owned());
+    let files_raw = section(PROFILE_FILES_MARKER,Some(PROFILE_PKG_MARKER));
+    let files: Vec<&str> = files_raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+
+    let mut stacks = Vec::new();
+    if files.contains(&"package.json") { stacks.push("node".to_owned()); }
+    if files.contains(&"tsconfig.json") { stacks.push("typescript".to_owned()); }
+    if files.contains(&"Cargo.toml") || (files.contains(&"gateway") && files.contains(&"worker")) { stacks.push("rust".to_owned()); }
+    if files.contains(&"go.mod") { stacks.push("go".to_owned()); }
+    if files.contains(&"pyproject.toml") || files.contains(&"pytest.ini") { stacks.push("python".to_owned()); }
+    if files.contains(&"composer.json") { stacks.push("php".to_owned()); }
+
+    let package_manager = if files.contains(&"pnpm-lock.yaml") {
+        Some("pnpm".to_owned())
+    } else if files.contains(&"yarn.lock") {
+        Some("yarn".to_owned())
+    } else if files.contains(&"bun.lockb") || files.contains(&"bun.lock") {
+        Some("bun".to_owned())
+    } else if files.contains(&"package-lock.json") || files.contains(&"package.json") {
+        Some("npm".to_owned())
+    } else {
+        None
+    };
+
+    let pkg_raw = section(PROFILE_PKG_MARKER,Some(PROFILE_VERIFY_MARKER)).trim();
+    let mut scripts = BTreeMap::new();
+    if let Ok(pkg) = serde_json::from_str::<Value>(pkg_raw) && let Some(obj) = pkg.get("scripts").and_then(Value::as_object) {
+        for (k,v) in obj {
+            if let Some(cmd) = v.as_str() {
+                scripts.insert(k.clone(),cmd.to_owned());
+            }
+        }
+    }
+
+    let verify_raw = section(PROFILE_VERIFY_MARKER,Some(PROFILE_AGENTS_MARKER)).trim();
+    let verify_rules = serde_json::from_str::<Value>(verify_raw).unwrap_or(Value::Null);
+
+    let agents_raw = section(PROFILE_AGENTS_MARKER,None).trim();
+    let agents_excerpt = (!agents_raw.is_empty()).then(|| agents_raw.to_owned());
+
+    CachedProfile {head,stacks,package_manager,scripts,verify_rules,agents_excerpt}
+}
+
+fn suggest_checks(profile: &CachedProfile,changed_paths: &[String]) -> Vec<SuggestedCheck> {
+    let mut checks: Vec<SuggestedCheck> = Vec::new();
+    let pm = profile.package_manager.as_deref().unwrap_or("npm");
+    let run = |script: &str| if pm == "npm" { format!("npm run {script}") } else { format!("{pm} {script}") };
+
+    let ts_files: Vec<&str> = changed_paths.iter().map(String::as_str)
+        .filter(|p| p.ends_with(".ts") || p.ends_with(".tsx") || p.ends_with(".js") || p.ends_with(".jsx"))
+        .collect();
+    let rs_files: Vec<&str> = changed_paths.iter().map(String::as_str)
+        .filter(|p| p.ends_with(".rs")).collect();
+    let go_files: Vec<&str> = changed_paths.iter().map(String::as_str)
+        .filter(|p| p.ends_with(".go")).collect();
+    let py_files: Vec<&str> = changed_paths.iter().map(String::as_str)
+        .filter(|p| p.ends_with(".py")).collect();
+
+    if !ts_files.is_empty() || (changed_paths.is_empty() && profile.stacks.iter().any(|s| s == "node" || s == "typescript")) {
+        if !ts_files.is_empty() && (profile.scripts.contains_key("lint") || profile.stacks.iter().any(|s| s == "typescript")) {
+            let quoted: Vec<String> = ts_files.iter().take(10)
+                .map(|f| crate::services::mcp_tool_service::shell_quote(f)).collect();
+            checks.push(SuggestedCheck {
+                label: "Targeted lint".into(),
+                command: format!("npx eslint {}",quoted.join(" ")),
+                scope: "changed_files".into(),
+                reason: "Lint only modified TS/JS files first for fastest feedback".into(),
+            });
+        }
+        for key in ["typecheck","type-check","check-types"] {
+            if profile.scripts.contains_key(key) {
+                checks.push(SuggestedCheck {
+                    label: "Typecheck".into(),
+                    command: run(key),
+                    scope: "project".into(),
+                    reason: format!("Run package.json script '{key}'"),
+                });
+                break;
+            }
+        }
+        if profile.scripts.contains_key("test") {
+            checks.push(SuggestedCheck {
+                label: "Test suite".into(),
+                command: run("test"),
+                scope: "project".into(),
+                reason: "Run package.json test script".into(),
+            });
+        }
+    }
+
+    if !rs_files.is_empty() || (changed_paths.is_empty() && profile.stacks.iter().any(|s| s == "rust")) {
+        let has_gateway = rs_files.iter().any(|p| p.starts_with("gateway/"));
+        let has_worker = rs_files.iter().any(|p| p.starts_with("worker/"));
+        if has_worker {
+            checks.push(SuggestedCheck {
+                label: "Worker unit tests".into(),
+                command: "cargo test --manifest-path worker/Cargo.toml --lib".into(),
+                scope: "crate:worker".into(),
+                reason: "Modified Rust files under worker/".into(),
+            });
+        }
+        if has_gateway {
+            checks.push(SuggestedCheck {
+                label: "Gateway unit tests".into(),
+                command: "cargo test --manifest-path gateway/Cargo.toml --lib".into(),
+                scope: "crate:gateway".into(),
+                reason: "Modified Rust files under gateway/".into(),
+            });
+        }
+        if !has_worker && !has_gateway {
+            checks.push(SuggestedCheck {
+                label: "Cargo test".into(),
+                command: "cargo test --lib".into(),
+                scope: "crate".into(),
+                reason: "Run Rust unit tests".into(),
+            });
+        }
+    }
+
+    if !go_files.is_empty() || (changed_paths.is_empty() && profile.stacks.iter().any(|s| s == "go")) {
+        checks.push(SuggestedCheck {
+            label: "Go test".into(),
+            command: "go test ./...".into(),
+            scope: "module".into(),
+            reason: "Run Go unit tests".into(),
+        });
+    }
+
+    if !py_files.is_empty() || (changed_paths.is_empty() && profile.stacks.iter().any(|s| s == "python")) {
+        checks.push(SuggestedCheck {
+            label: "Pytest".into(),
+            command: "pytest -q".into(),
+            scope: "project".into(),
+            reason: "Run Python tests".into(),
+        });
+    }
+
+    checks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,7 +781,7 @@ mod tests {
         ] {
             let result = WorkspaceResult {exit_code,stdout:String::new(),stderr:stderr.to_owned(),
                 duration_ms:0,stdout_truncated:false,stderr_truncated:false};
-            let response = search_result(result,"/fixture","needle",50);
+            let response = search_result(result,"/fixture","needle",50,0);
             if let Some(code) = expected {
                 assert!(matches!(response,Err(ToolFailure(actual)) if actual==code));
             } else {
@@ -481,6 +791,45 @@ mod tests {
                 assert_eq!(response["truncated"],false);
             }
         }
+    }
+
+    #[test]
+    fn search_with_context_lines_merges_contiguous_blocks() {
+        let stdout = [
+            r#"{"type":"context","data":{"path":{"text":"a.rs"},"lines":{"text":"line 1\n"},"line_number":1}}"#,
+            r#"{"type":"match","data":{"path":{"text":"a.rs"},"lines":{"text":"needle 2\n"},"line_number":2,"submatches":[{"start":0}]}}"#,
+            r#"{"type":"context","data":{"path":{"text":"a.rs"},"lines":{"text":"line 3\n"},"line_number":3}}"#,
+            r#"{"type":"match","data":{"path":{"text":"a.rs"},"lines":{"text":"needle 4\n"},"line_number":4,"submatches":[{"start":0}]}}"#,
+        ].join("\n");
+        let result = WorkspaceResult {exit_code:0,stdout,stderr:String::new(),duration_ms:5,stdout_truncated:false,stderr_truncated:false};
+        let out = search_result(result,"/repo","needle",50,1).expect("context search");
+        assert_eq!(out["match_count"],2);
+        assert_eq!(out["blocks"].as_array().unwrap().len(),1);
+        assert_eq!(out["blocks"][0]["start_line"],1);
+        assert_eq!(out["blocks"][0]["end_line"],4);
+        assert_eq!(out["blocks"][0]["match_lines"],json!([2,4]));
+    }
+
+    #[test]
+    fn repo_profile_parses_scripts_and_suggests_targeted_checks() {
+        let stdout = format!(
+            "{PROFILE_HEAD_MARKER}abc123{PROFILE_FILES_MARKER}package.json\ntsconfig.json\npnpm-lock.yaml\n{PROFILE_PKG_MARKER}{{\"scripts\":{{\"lint\":\"eslint .\",\"typecheck\":\"tsc --noEmit\",\"test\":\"vitest run\"}}}}{PROFILE_VERIFY_MARKER}{PROFILE_AGENTS_MARKER}# Agent Rules\nAlways run typecheck."
+        );
+        let result = WorkspaceResult {exit_code:0,stdout,stderr:String::new(),duration_ms:8,stdout_truncated:false,stderr_truncated:false};
+        let out = profile_result(result,"w-1","/repo",&["src/dto/user.dto.ts".into()],true).expect("profile");
+        assert_eq!(out["package_manager"],"pnpm");
+        let checks = out["suggested_checks"].as_array().unwrap();
+        assert!(checks.iter().any(|c| c["command"].as_str().unwrap().contains("eslint")));
+        assert!(checks.iter().any(|c| c["command"] == "pnpm typecheck"));
+    }
+
+    #[test]
+    fn cargo_test_summary_parses_ignored_as_skipped() {
+        let summary = parse_summary("test result: ok. 42 passed; 0 failed; 3 ignored; 0 measured").expect("summary").expect("some");
+        assert_eq!(summary.passed,Some(42));
+        assert_eq!(summary.failed,Some(0));
+        assert_eq!(summary.skipped,Some(3));
+        assert_eq!(summary.tests,Some(45));
     }
 
     #[test]

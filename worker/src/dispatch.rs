@@ -17,6 +17,9 @@ pub enum Operation {
     ProcessLogs,
     ProcessStop,
     FileWrite,
+    FileBatchPatch,
+    FileUndo,
+    DiagnosticsCheck,
     ArtifactCollect,
     ShellInspect,
     ShellSend,
@@ -38,6 +41,9 @@ impl Operation {
             "process.logs" => Some(Self::ProcessLogs),
             "process.stop" => Some(Self::ProcessStop),
             "file.write" => Some(Self::FileWrite),
+            "file.batch_patch" => Some(Self::FileBatchPatch),
+            "file.undo" => Some(Self::FileUndo),
+            "diagnostics.check" => Some(Self::DiagnosticsCheck),
             "artifact.collect" => Some(Self::ArtifactCollect),
             "shell.inspect" => Some(Self::ShellInspect),
             "shell.send" => Some(Self::ShellSend),
@@ -192,12 +198,21 @@ impl Policy {
                     .timeout_ms
                     .unwrap_or(30_000)
                     .clamp(100, self.max_job_ms as i64) as u64;
+                let async_after_ms = if operation == Operation::WorkspaceExec {
+                    payload
+                        .async_after_ms
+                        .filter(|ms| *ms > 0)
+                        .map(|ms| (ms as u64).clamp(1_000, 60_000))
+                } else {
+                    None
+                };
                 Action::Start {
                     managed: operation == Operation::ProcessStart,
                     command: payload.command,
                     cwd: PathBuf::from(cwd),
                     timeout_ms: timeout_ms.min(execution_ms),
                     max_output_bytes,
+                    async_after_ms,
                 }
             }
             Operation::ProcessStatus => {
@@ -237,6 +252,61 @@ impl Policy {
                     path: PathBuf::from(payload.path),
                     content: payload.content,
                     create_dirs: payload.create_dirs,
+                }
+            }
+            Operation::FileBatchPatch => {
+                let payload: BatchPatchPayload = decode(payload)?;
+                if payload.edits.is_empty() || payload.edits.len() > 50 {
+                    return Err(Rejection::InvalidPayload);
+                }
+                for edit in &payload.edits {
+                    validate_path(&edit.path)?;
+                    if edit.old_text.is_empty()
+                        || edit.old_text.len() > MAX_FILE_WRITE
+                        || edit.new_text.len() > MAX_FILE_WRITE
+                        || edit.expected_count == 0
+                        || edit.expected_count > 1000
+                    {
+                        return Err(Rejection::InvalidPayload);
+                    }
+                }
+                let max_bytes = payload
+                    .max_bytes
+                    .unwrap_or(MAX_FILE_WRITE as i64)
+                    .clamp(1, MAX_FILE_WRITE as i64) as usize;
+                Action::BatchPatch {
+                    edits: payload.edits,
+                    max_bytes,
+                    include_diagnostics: payload.include_diagnostics.unwrap_or(false),
+                }
+            }
+            Operation::FileUndo => {
+                let payload: UndoPayload = decode(payload)?;
+                if payload.checkpoint_id.is_empty() || payload.checkpoint_id.len() > 64 {
+                    return Err(Rejection::InvalidPayload);
+                }
+                Action::Undo {
+                    checkpoint_id: payload.checkpoint_id,
+                    force: payload.force.unwrap_or(false),
+                }
+            }
+            Operation::DiagnosticsCheck => {
+                let payload: DiagnosticsPayload = decode(payload)?;
+                let cwd = payload.cwd.as_deref().unwrap_or(".");
+                if cwd.len() > 4096 || cwd.contains('\0') {
+                    return Err(Rejection::InvalidPayload);
+                }
+                if payload.paths.is_empty() || payload.paths.len() > 25 {
+                    return Err(Rejection::InvalidPayload);
+                }
+                for path in &payload.paths {
+                    validate_path(path)?;
+                }
+                Action::Diagnostics {
+                    cwd: PathBuf::from(if cwd.is_empty() { "." } else { cwd }),
+                    paths: payload.paths.into_iter().map(PathBuf::from).collect(),
+                    include_warnings: payload.include_warnings.unwrap_or(false),
+                    timeout_ms: payload.timeout_ms.unwrap_or(10_000).clamp(500, 30_000) as u64,
                 }
             }
             Operation::ArtifactCollect => {
@@ -383,6 +453,43 @@ struct StartPayload {
     cwd: Option<String>,
     timeout_ms: Option<i64>,
     max_output_bytes: Option<i64>,
+    #[serde(default)]
+    async_after_ms: Option<i64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchPatchPayload {
+    edits: Vec<BatchEditPayload>,
+    max_bytes: Option<i64>,
+    include_diagnostics: Option<bool>,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BatchEditPayload {
+    pub path: String,
+    pub old_text: String,
+    pub new_text: String,
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
+    #[serde(default = "default_batch_count")]
+    pub expected_count: usize,
+}
+fn default_batch_count() -> usize {
+    1
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UndoPayload {
+    checkpoint_id: String,
+    force: Option<bool>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiagnosticsPayload {
+    cwd: Option<String>,
+    paths: Vec<String>,
+    include_warnings: Option<bool>,
+    timeout_ms: Option<i64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -416,6 +523,21 @@ pub(crate) enum Action {
         content: String,
         create_dirs: bool,
     },
+    BatchPatch {
+        edits: Vec<BatchEditPayload>,
+        max_bytes: usize,
+        include_diagnostics: bool,
+    },
+    Undo {
+        checkpoint_id: String,
+        force: bool,
+    },
+    Diagnostics {
+        cwd: PathBuf,
+        paths: Vec<PathBuf>,
+        include_warnings: bool,
+        timeout_ms: u64,
+    },
     Collect {
         path: PathBuf,
         max_bytes: usize,
@@ -433,6 +555,7 @@ pub(crate) enum Action {
         cwd: PathBuf,
         timeout_ms: u64,
         max_output_bytes: usize,
+        async_after_ms: Option<u64>,
     },
     Status {
         process_id: String,
@@ -550,6 +673,7 @@ mod portable_tests {
                 cwd,
                 timeout_ms,
                 max_output_bytes,
+                ..
             } => {
                 assert!(!managed);
                 assert_eq!(command, "fixture");

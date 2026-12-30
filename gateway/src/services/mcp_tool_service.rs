@@ -66,6 +66,14 @@ struct TerminalSummary {
     name: String,
     enabled: bool,
     status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspaces: Option<Vec<crate::services::worker_protocol::WorkspaceHint>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    platform: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +84,8 @@ struct WorkspaceArguments {
     cwd: Option<String>,
     #[serde(default="default_timeout")]
     timeout_ms: u64,
+    #[serde(default)]
+    async_after_ms: Option<u64>,
 }
 
 pub(crate) struct McpJobRequest {
@@ -88,12 +98,16 @@ pub(crate) struct McpJobRequest {
 pub(crate) enum McpJobKind {
     Workspace { cwd: Option<String> },
     CheckRun { cwd:Option<String>,tail_lines:usize },
-    CodeSearch { cwd:String,query:String,limit:usize },
+    CodeSearch { cwd:String,query:String,limit:usize,context_lines:usize },
     RepoSnapshot { repo:String,base:Option<String> },
+    RepoProfile { repo:String,changed_paths:Vec<String>,refresh:bool },
     GitDiff { repo:String,base:String,max_diff_bytes:usize },
     Artifact { max_bytes:u64 },
     FileRead { path:String,max_bytes:u64,start_line:Option<u64>,end_line:Option<u64> },
     FileMutation { path:String,patch:bool },
+    BatchPatch { _edit_count:usize },
+    PatchUndo { _checkpoint_id:String },
+    Diagnostics { _cwd:Option<String> },
     ProcessStart { cwd:Option<String> },
     ProcessStatus { process_id:String },
     ProcessStop { process_id:String },
@@ -105,9 +119,12 @@ impl McpJobKind {
     pub(crate) fn operation(&self) -> &'static str {
 
         (match self {
-            Self::Workspace {..}|Self::CheckRun {..}|Self::CodeSearch {..}|Self::RepoSnapshot {..}|Self::GitDiff {..} => "workspace.exec",
+            Self::Workspace {..}|Self::CheckRun {..}|Self::CodeSearch {..}|Self::RepoSnapshot {..}|Self::RepoProfile {..}|Self::GitDiff {..} => "workspace.exec",
             Self::Artifact {..}|Self::FileRead {..} => "artifact.collect",
             Self::FileMutation {..} => "file.write",
+            Self::BatchPatch {..} => "file.batch_patch",
+            Self::PatchUndo {..} => "file.undo",
+            Self::Diagnostics {..} => "diagnostics.check",
             Self::ProcessStart {..} => "process.start",
             Self::ProcessStatus {..} => "process.status",
             Self::ProcessStop {..} => "process.stop",
@@ -122,11 +139,15 @@ impl McpJobKind {
             Self::CheckRun {..} => "MCP_CHECK_RUN",
             Self::CodeSearch {..} => "MCP_CODE_SEARCH",
             Self::RepoSnapshot {..} => "MCP_REPO_SNAPSHOT",
+            Self::RepoProfile {..} => "MCP_REPO_PROFILE",
             Self::GitDiff {..} => "MCP_GIT_DIFF",
             Self::Artifact {..} => "MCP_ARTIFACT_COLLECT",
             Self::FileRead {..} => "MCP_FILE_READ",
             Self::FileMutation {patch:false,..} => "MCP_FILE_WRITE",
             Self::FileMutation {patch:true,..} => "MCP_FILE_PATCH",
+            Self::BatchPatch {..} => "MCP_BATCH_PATCH",
+            Self::PatchUndo {..} => "MCP_PATCH_UNDO",
+            Self::Diagnostics {..} => "MCP_DIAGNOSTICS",
             Self::ProcessStart {..} => "MCP_PROCESS_START",
             Self::ProcessStatus {..} => "MCP_PROCESS_STATUS",
             Self::ProcessStop {..} => "MCP_PROCESS_STOP",
@@ -181,13 +202,28 @@ pub(crate) fn fleet_scope(principal: &AuthenticatedPrincipal) -> Result<WorkerSc
     Ok(scope)
 }
 
-pub(crate) async fn list_terminals(connection: &mut SqliteConnection,auth: &McpToolAuth) -> Result<Value,ToolFailure> {
+pub(crate) async fn list_terminals(
+    connection: &mut SqliteConnection,
+    auth: &McpToolAuth,
+    reports: &std::collections::HashMap<String,crate::services::worker_protocol::RuntimeReport>,
+) -> Result<Value,ToolFailure> {
 
     let principal = verify_terminal(connection,auth).await?;
     let scope = fleet_scope(&principal)?;
     let workers = worker_repository::list_workers(connection,&scope).await.map_err(|_| ToolFailure("DATABASE_UNAVAILABLE"))?;
-    let terminals: Vec<TerminalSummary> = workers.into_iter().map(|worker| TerminalSummary {
-        worker_id:worker.id.clone(),id:worker.id,name:worker.name,enabled:worker.enabled,status:worker.status,
+    let terminals: Vec<TerminalSummary> = workers.into_iter().map(|worker| {
+        let report = reports.get(&worker.id);
+        let workspaces = report.and_then(|r| r.workspaces.clone());
+        let default_cwd = workspaces.as_ref().and_then(|list| {
+            list.iter().find(|w| w.default).or_else(|| list.first()).map(|w| w.path.clone())
+        });
+        TerminalSummary {
+            worker_id:worker.id.clone(),id:worker.id,name:worker.name,enabled:worker.enabled,status:worker.status,
+            default_cwd,
+            workspaces,
+            platform:report.and_then(|r| r.platform.clone()),
+            version:report.and_then(|r| r.version.clone()),
+        }
     }).collect();
     let result = json!({"terminals":terminals});
 
@@ -197,7 +233,7 @@ pub(crate) async fn list_terminals(connection: &mut SqliteConnection,auth: &McpT
 pub(crate) fn validate_workspace(arguments: Map<String,Value>) -> Result<McpJobRequest,ToolFailure> {
 
     validate_run_as_argument(arguments.get("run_as"))?;
-    for field in ["worker","profile","cwd","timeout_ms"] {
+    for field in ["worker","profile","cwd","timeout_ms","async_after_ms"] {
         if arguments.get(field).is_some_and(Value::is_null) {
             return Err(ToolFailure("INVALID_ARGUMENTS"));
         }
@@ -211,6 +247,9 @@ pub(crate) fn validate_workspace(arguments: Map<String,Value>) -> Result<McpJobR
     if !(100..=300000).contains(&args.timeout_ms) {
         return Err(ToolFailure("INVALID_ARGUMENTS"));
     }
+    if args.async_after_ms.is_some_and(|ms| ms != 0 && !(1000..=60000).contains(&ms)) {
+        return Err(ToolFailure("INVALID_ARGUMENTS"));
+    }
 
     let cwd = match args.cwd {
         Some(cwd) => {
@@ -221,7 +260,10 @@ pub(crate) fn validate_workspace(arguments: Map<String,Value>) -> Result<McpJobR
         }
         None => None,
     };
-    let payload = json!({"command":args.command,"cwd":cwd,"run_as":null,"timeout_ms":args.timeout_ms,"max_output_bytes":1024*1024});
+    let mut payload = json!({"command":args.command,"cwd":cwd,"run_as":null,"timeout_ms":args.timeout_ms,"max_output_bytes":1024*1024});
+    if let Some(ms) = args.async_after_ms.filter(|ms| *ms > 0) {
+        payload["async_after_ms"] = json!(ms);
+    }
     let payload = payload.as_object().ok_or(ToolFailure("INVALID_ARGUMENTS"))?.clone();
     let request = McpJobRequest {target,kind:McpJobKind::Workspace {cwd},payload,timeout_ms:args.timeout_ms};
 
@@ -255,6 +297,69 @@ struct CheckArguments {
     timeout_ms: u64,
     #[serde(default="default_lines")]
     tail_lines: u64,
+    #[serde(default)]
+    async_after_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct RepoProfileArguments {
+    #[serde(flatten)]
+    target: TargetArguments,
+    repo: String,
+    #[serde(default)]
+    changed_paths: Vec<String>,
+    #[serde(default)]
+    refresh: bool,
+}
+
+#[derive(Deserialize)]
+struct BatchEditInput {
+    path: String,
+    old_text: String,
+    new_text: String,
+    expected_sha256: Option<String>,
+    #[serde(default="default_patch_count")]
+    expected_count: usize,
+}
+
+#[derive(Deserialize)]
+struct BatchPatchArguments {
+    #[serde(flatten)]
+    target: TargetArguments,
+    edits: Vec<BatchEditInput>,
+    #[serde(default="default_batch_max_bytes")]
+    max_bytes: u64,
+    #[serde(default)]
+    include_diagnostics: bool,
+}
+
+fn default_batch_max_bytes() -> u64 {
+    MAX_FILE_MUTATION_BYTES
+}
+
+#[derive(Deserialize)]
+struct PatchUndoArguments {
+    #[serde(flatten)]
+    target: TargetArguments,
+    checkpoint_id: String,
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(Deserialize)]
+struct DiagnosticsArguments {
+    #[serde(flatten)]
+    target: TargetArguments,
+    cwd: Option<String>,
+    paths: Vec<String>,
+    #[serde(default)]
+    include_warnings: bool,
+    #[serde(default="default_diagnostics_timeout")]
+    timeout_ms: u64,
+}
+
+fn default_diagnostics_timeout() -> u64 {
+    10000
 }
 
 #[derive(Deserialize)]
@@ -302,6 +407,8 @@ struct SearchArguments {
     hidden: bool,
     #[serde(default="default_matches")]
     max_results: u64,
+    #[serde(default)]
+    context_lines: u64,
 }
 
 fn default_check_timeout() -> u64 {
@@ -438,9 +545,15 @@ pub(crate) fn validate_direct_job(name: &str,arguments: Map<String,Value>) -> Re
             if !(100..=300000).contains(&args.timeout_ms) || !(10..=1000).contains(&args.tail_lines) {
                 return Err(ToolFailure("INVALID_ARGUMENTS"));
             }
+            if args.async_after_ms.is_some_and(|ms| ms != 0 && !(1000..=60000).contains(&ms)) {
+                return Err(ToolFailure("INVALID_ARGUMENTS"));
+            }
             let cwd = validated_cwd(args.cwd)?;
-            let payload = json!({"command":args.command,"cwd":cwd,"run_as":args.run_as,
+            let mut payload = json!({"command":args.command,"cwd":cwd,"run_as":args.run_as,
                 "timeout_ms":args.timeout_ms,"max_output_bytes":2*1024*1024});
+            if let Some(ms) = args.async_after_ms.filter(|ms| *ms > 0) {
+                payload["async_after_ms"] = json!(ms);
+            }
             (target,McpJobKind::CheckRun {cwd,tail_lines:args.tail_lines as usize},payload,args.timeout_ms)
         }
         "git_diff" => {
@@ -481,12 +594,16 @@ pub(crate) fn validate_direct_job(name: &str,arguments: Map<String,Value>) -> Re
                 || glob.chars().any(|character| character<'\u{20}' || character=='\u{7f}')) {
                 return Err(ToolFailure("INVALID_SEARCH_GLOB"));
             }
-            if !(1..=500).contains(&args.max_results) {
+            if !(1..=500).contains(&args.max_results) || args.context_lines > 10 {
                 return Err(ToolFailure("INVALID_ARGUMENTS"));
             }
 
             let mut flags = vec!["--json".to_owned(),"--line-number".to_owned(),"--no-heading".to_owned(),
                 "--max-count".to_owned(),args.max_results.to_string()];
+            if args.context_lines > 0 {
+                flags.push("-C".to_owned());
+                flags.push(args.context_lines.to_string());
+            }
             if !args.regex { flags.push("--fixed-strings".to_owned()); }
             if !args.case_sensitive { flags.push("--ignore-case".to_owned()); }
             if args.hidden { flags.push("--hidden".to_owned()); }
@@ -498,7 +615,7 @@ pub(crate) fn validate_direct_job(name: &str,arguments: Map<String,Value>) -> Re
             let flags = flags.iter().map(|flag| shell_quote(flag)).collect::<Vec<_>>().join(" ");
             let command = format!("rg {flags} -- {} .",shell_quote(&args.query));
             let payload = json!({"command":command,"cwd":cwd,"run_as":args.run_as,"timeout_ms":30000,"max_output_bytes":2*1024*1024});
-            (target,McpJobKind::CodeSearch {cwd,query:args.query,limit:args.max_results as usize},payload,30000)
+            (target,McpJobKind::CodeSearch {cwd,query:args.query,limit:args.max_results as usize,context_lines:args.context_lines as usize},payload,30000)
         }
         "artifact_collect" => {
             let args: ArtifactArguments = serde_json::from_value(value).map_err(|_| ToolFailure("INVALID_ARGUMENTS"))?;
@@ -581,6 +698,85 @@ pub(crate) fn validate_direct_job(name: &str,arguments: Map<String,Value>) -> Re
             }
             let payload = json!({"process_id":args.process_id,"cursor":args.cursor,"max_bytes":args.max_bytes});
             (target,McpJobKind::ProcessLogs {process_id:args.process_id,max_bytes:args.max_bytes},payload,10000)
+        }
+        "batch_patch" => {
+            let args: BatchPatchArguments = serde_json::from_value(value).map_err(|_| ToolFailure("INVALID_PATCH"))?;
+            let target = args.target.validate()?;
+            if args.edits.is_empty() || args.edits.len() > 50 || !(1..=MAX_FILE_MUTATION_BYTES).contains(&args.max_bytes) {
+                return Err(ToolFailure("INVALID_PATCH"));
+            }
+            let mut normalized_edits = Vec::with_capacity(args.edits.len());
+            for edit in args.edits {
+                if edit.path.trim().is_empty() || edit.path.encode_utf16().count() > 2000
+                    || edit.path.chars().any(|c| c < '\u{20}' || c == '\u{7f}')
+                    || edit.old_text.is_empty()
+                    || edit.old_text.encode_utf16().count() > MAX_PATCH_TEXT_UNITS
+                    || edit.new_text.encode_utf16().count() > MAX_PATCH_TEXT_UNITS
+                    || !(1..=1000).contains(&edit.expected_count)
+                {
+                    return Err(ToolFailure("INVALID_PATCH"));
+                }
+                if edit.expected_sha256.as_deref().is_some_and(|h| h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit())) {
+                    return Err(ToolFailure("INVALID_SHA256"));
+                }
+                let norm_path = normalize_cwd(edit.path.trim()).ok_or(ToolFailure("INVALID_ARTIFACT_PATH"))?;
+                normalized_edits.push(json!({
+                    "path": norm_path,
+                    "old_text": edit.old_text,
+                    "new_text": edit.new_text,
+                    "expected_sha256": edit.expected_sha256,
+                    "expected_count": edit.expected_count,
+                }));
+            }
+            let edit_count = normalized_edits.len();
+            let payload = json!({
+                "edits": normalized_edits,
+                "max_bytes": args.max_bytes,
+                "include_diagnostics": args.include_diagnostics,
+            });
+            (target,McpJobKind::BatchPatch {_edit_count:edit_count},payload,MUTATION_TIMEOUT_MS)
+        }
+        "patch_undo" => {
+            let args: PatchUndoArguments = serde_json::from_value(value).map_err(|_| ToolFailure("INVALID_ARGUMENTS"))?;
+            let target = args.target.validate()?;
+            let valid_cp = args.checkpoint_id.strip_prefix("brchk-")
+                .is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+            if !valid_cp {
+                return Err(ToolFailure("INVALID_ARGUMENTS"));
+            }
+            let payload = json!({"checkpoint_id":args.checkpoint_id,"force":args.force});
+            (target,McpJobKind::PatchUndo {_checkpoint_id:args.checkpoint_id},payload,MUTATION_TIMEOUT_MS)
+        }
+        "diagnostics" => {
+            let args: DiagnosticsArguments = serde_json::from_value(value).map_err(|_| ToolFailure("INVALID_ARGUMENTS"))?;
+            let target = args.target.validate()?;
+            let cwd = validated_cwd(args.cwd)?;
+            if args.paths.is_empty() || args.paths.len() > 25
+                || args.paths.iter().any(|p| p.trim().is_empty() || p.encode_utf16().count() > 2000 || p.chars().any(|c| c < '\u{20}' || c == '\u{7f}'))
+                || !(500..=30000).contains(&args.timeout_ms)
+            {
+                return Err(ToolFailure("INVALID_ARGUMENTS"));
+            }
+            let payload = json!({
+                "cwd": cwd,
+                "paths": args.paths,
+                "include_warnings": args.include_warnings,
+                "timeout_ms": args.timeout_ms,
+            });
+            (target,McpJobKind::Diagnostics {_cwd:cwd},payload,args.timeout_ms + 5000)
+        }
+        "repo_profile" => {
+            let args: RepoProfileArguments = serde_json::from_value(value).map_err(|_| ToolFailure("INVALID_ARGUMENTS"))?;
+            let target = args.target.validate()?;
+            let repo = validated_cwd(Some(args.repo))?.ok_or(ToolFailure("INVALID_CWD"))?;
+            if args.changed_paths.len() > 100
+                || args.changed_paths.iter().any(|p| p.trim().is_empty() || p.encode_utf16().count() > 2000 || p.chars().any(|c| c < '\u{20}' || c == '\u{7f}'))
+            {
+                return Err(ToolFailure("INVALID_PATH_FILTER"));
+            }
+            let command = crate::services::coding_result_service::profile_command();
+            let payload = json!({"command":command,"cwd":repo,"run_as":null,"timeout_ms":15000,"max_output_bytes":256*1024});
+            (target,McpJobKind::RepoProfile {repo,changed_paths:args.changed_paths,refresh:args.refresh},payload,15000)
         }
         _ => return Err(ToolFailure("INVALID_ARGUMENTS")),
     };
@@ -949,6 +1145,14 @@ pub(crate) async fn resolve_target(
 
 pub(crate) fn workspace_result(target: &ResolvedTarget,cwd: Option<String>,result: Value) -> Result<Value,ToolFailure> {
 
+    if result.get("detached").and_then(Value::as_bool) == Some(true) {
+        let mut response = result;
+        response["success"] = json!(true);
+        response["profile"] = json!(target.name);
+        response["cwd"] = json!(cwd);
+        response["hint"] = json!("Command exceeded async_after_ms and moved to background. Use process_status, process_logs, or process_stop with process_id.");
+        return Ok(response);
+    }
     let result: WorkspaceResult = serde_json::from_value(result).map_err(|_| ToolFailure("WORKER_INVALID_RESULT"))?;
     let response = json!({
         "success":true,"profile":target.name,"exit_code":result.exit_code,
@@ -1016,8 +1220,15 @@ pub(crate) fn job_result(kind: &McpJobKind,target: &ResolvedTarget,result: Value
     let mut response = match kind {
         McpJobKind::Workspace {cwd} => return workspace_result(target,cwd.clone(),result),
         McpJobKind::CheckRun {cwd,tail_lines} => {
-            let result = serde_json::from_value(result).map_err(|_| ToolFailure("WORKER_INVALID_RESULT"))?;
-            crate::services::coding_result_service::check_result(result,cwd,*tail_lines)?
+            if result.get("detached").and_then(Value::as_bool) == Some(true) {
+                let mut response = result;
+                response["cwd"] = json!(cwd);
+                response["hint"] = json!("Check exceeded async_after_ms and moved to background. Use process_status, process_logs, or process_stop with process_id.");
+                response
+            } else {
+                let result = serde_json::from_value(result).map_err(|_| ToolFailure("WORKER_INVALID_RESULT"))?;
+                crate::services::coding_result_service::check_result(result,cwd,*tail_lines)?
+            }
         }
         McpJobKind::GitDiff {repo,base,max_diff_bytes} => {
             let result = serde_json::from_value(result).map_err(|_| ToolFailure("WORKER_INVALID_RESULT"))?;
@@ -1027,9 +1238,16 @@ pub(crate) fn job_result(kind: &McpJobKind,target: &ResolvedTarget,result: Value
             let result = serde_json::from_value(result).map_err(|_| ToolFailure("WORKER_INVALID_RESULT"))?;
             crate::services::coding_result_service::snapshot_result(result,repo,base)?
         }
-        McpJobKind::CodeSearch {cwd,query,limit} => {
+        McpJobKind::RepoProfile {repo,changed_paths,refresh} => {
             let result = serde_json::from_value(result).map_err(|_| ToolFailure("WORKER_INVALID_RESULT"))?;
-            crate::services::coding_result_service::search_result(result,cwd,query,*limit)?
+            crate::services::coding_result_service::profile_result(result,&target.worker_id,repo,changed_paths,*refresh)?
+        }
+        McpJobKind::CodeSearch {cwd,query,limit,context_lines} => {
+            let result = serde_json::from_value(result).map_err(|_| ToolFailure("WORKER_INVALID_RESULT"))?;
+            crate::services::coding_result_service::search_result(result,cwd,query,*limit,*context_lines)?
+        }
+        McpJobKind::BatchPatch {..} | McpJobKind::PatchUndo {..} | McpJobKind::Diagnostics {..} => {
+            result
         }
         McpJobKind::Artifact {max_bytes} => {
             let artifact = validate_artifact(result,*max_bytes)?;
@@ -1139,17 +1357,25 @@ pub(crate) async fn audit_job(
     let detail = match result {
         Ok(value) => match kind {
             McpJobKind::Workspace {..} => {
-                let exit = value["exit_code"].as_i64().unwrap_or(-1);
-                if exit==0 { "EXEC_OK".to_owned() } else { format!("EXEC_EXIT_{exit}") }
+                if value["detached"]==true {
+                    format!("DETACHED_{}",value["process_id"].as_str().unwrap_or("UNKNOWN"))
+                } else {
+                    let exit = value["exit_code"].as_i64().unwrap_or(-1);
+                    if exit==0 { "EXEC_OK".to_owned() } else { format!("EXEC_EXIT_{exit}") }
+                }
             }
             McpJobKind::CheckRun {..} => value["status"].as_str().unwrap_or("UNKNOWN").to_owned(),
             McpJobKind::CodeSearch {..} => format!("MATCHES_{}",value["match_count"].as_u64().unwrap_or(0)),
             McpJobKind::RepoSnapshot {..} => if value["dirty"]==true {"DIRTY".to_owned()} else {"CLEAN".to_owned()},
+            McpJobKind::RepoProfile {..} => if value["cached"]==true {"CACHED".to_owned()} else {"FRESH".to_owned()},
             McpJobKind::GitDiff {..} => format!("FILES_{}",value["file_count"].as_u64().unwrap_or(0)),
             McpJobKind::Artifact {..} => "ARTIFACT_COLLECTED".to_owned(),
             McpJobKind::FileRead {..} => "FILE_READ".to_owned(),
             McpJobKind::FileMutation {patch:false,..} => "FILE_WRITTEN".to_owned(),
             McpJobKind::FileMutation {patch:true,..} => format!("PATCHED_{}",value["replacements"].as_u64().unwrap_or(0)),
+            McpJobKind::BatchPatch {..} => format!("BATCH_PATCHED_{}",value["files"].as_array().map_or(0,Vec::len)),
+            McpJobKind::PatchUndo {..} => format!("UNDONE_{}",value["restored"].as_array().map_or(0,Vec::len)),
+            McpJobKind::Diagnostics {..} => format!("DIAGS_{}",value["diagnostics"].as_array().map_or(0,Vec::len)),
             McpJobKind::ProcessStart {..} => value["process_id"].as_str().unwrap_or("UNKNOWN").to_owned(),
             McpJobKind::ProcessStatus {..} => value["state"].as_str().unwrap_or("UNKNOWN").to_owned(),
             McpJobKind::ProcessStop {..} => if value["forced"]==true { "FORCED".to_owned() } else { "GRACEFUL".to_owned() },

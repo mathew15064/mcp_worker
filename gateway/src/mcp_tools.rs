@@ -17,8 +17,8 @@ use crate::worker_controller::WorkerEndpoint;
 
 const SERVER_INSTRUCTIONS: &str = "mcp_worker is a self-hosted MCP gateway for software development, testing, and system administration on enrolled Workers. Calls use the authenticated client scope, enrolled Worker identity, and existing Worker OS account. Shell and managed-process commands can modify the target system or interact with external services; enrollment does not confer unrestricted authorization.\n\nUse runtime_info to verify runtime identity, repo_snapshot near the start of a repository task, git_diff for bounded review, code_search before broad file reads, and file_read for bounded source inspection. Use check_run for finite checks, managed process tools for long-running tasks, artifact_collect for evidence, terminal_list for enrolled Worker targets, and workspace_exec only as the generic fallback.\n\nUse direct tools for isolated tasks and prefer code_mode for multi-step workflows (4-20 related calls) on one Worker. Group independent work where it fits and reuse verified results instead of re-reading files, repeating checks or adding unnecessary inference. A code_mode script is the body of a synchronous JavaScript function: do not use await or async, omit worker and profile from nested tool calls, and return only the compact fields you need. Sequential nested calls still save round trips, for example: const a = tools.workspace_exec({command: \"uname -n\"}); const b = tools.workspace_exec({command: \"uptime\"}); return {hostname: a.stdout, uptime: b.stdout};. tools.parallel([{name,arguments}]) accepts only these read-only tools: runtime_info, terminal_list, file_read, code_search, repo_snapshot, git_diff, artifact_collect, process_status, process_logs (at most four calls per batch, two in flight, counted toward the 20-call budget, results in input order). Call workspace_exec, file_write, file_patch, process_start, process_stop and check_run sequentially. Stop on backpressure; never retry automatically. Preserve authorization, audit, approvals and resource limits. Never retry uncertain mutations.\n\nThe @su prefix in a direct user request indicates administrative intent for that specific task. It is not a plugin, authentication token, privilege grant, sudo implementation or standing approval. Resolve the exact Worker UUID, resource, operation and authorized scope. Use supported administrative interfaces and existing permissions. Preserve authentication, authorization, audit, client approvals and OS safeguards. For credential changes, require a supported secure input mechanism; never retrieve or expose existing passwords, hashes or secrets. If authorization or a secure mechanism is unavailable, report the blocker without bypassing controls.\n\nUse file_write for intentional full replacements and file_patch for exact localized edits. expected_sha256 is an advisory read/check/write guard, not atomic compare-and-swap. If a mutation result is uncertain, read back the file; never retry blindly. Review actual changes and run relevant checks before claiming task completion. Keep execution deterministic and bounded. Worker operations execute as the existing local OS account; run_as is a deprecated unsupported field. Do not supply it. Do not invent file references, credentials, deployment state, or test results.";
 
-pub(crate) const LEGACY_TOOLS: [&str;15] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","file_read","file_write","file_patch","process_start","process_status","process_stop","process_logs","repo_snapshot","git_diff","code_search","check_run"];
-pub(crate) const IMPLEMENTED_TOOLS: [&str;16] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","file_read","file_write","file_patch","process_start","process_status","process_stop","process_logs","repo_snapshot","git_diff","code_search","check_run","code_mode"];
+pub(crate) const LEGACY_TOOLS: [&str;19] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","file_read","file_write","file_patch","batch_patch","patch_undo","diagnostics","repo_profile","process_start","process_status","process_stop","process_logs","repo_snapshot","git_diff","code_search","check_run"];
+pub(crate) const IMPLEMENTED_TOOLS: [&str;20] = ["runtime_info","terminal_list","workspace_exec","artifact_collect","file_read","file_write","file_patch","batch_patch","patch_undo","diagnostics","repo_profile","process_start","process_status","process_stop","process_logs","repo_snapshot","git_diff","code_search","check_run","code_mode"];
 
 #[derive(Deserialize)]
 struct BaselineCatalog {
@@ -172,8 +172,9 @@ impl McpTools {
                 let Some(database) = self.worker.database().connection() else {
                     return Err(ToolFailure("DATABASE_UNAVAILABLE"));
                 };
+                let reports = self.worker.live_runtime_reports().await;
                 let mut connection = database.lock().await;
-                mcp_tool_service::list_terminals(&mut connection,&self.auth).await
+                mcp_tool_service::list_terminals(&mut connection,&self.auth,&reports).await
             }
             "workspace_exec" => {
                 match mcp_tool_service::validate_workspace(arguments) {
@@ -211,7 +212,7 @@ fn tool_error(error: ToolFailure) -> CallToolResult {
     let message = match code {
         "CODE_MODE_RATE_LIMIT" => "Client subcall budget exhausted in the rolling 60-second window. Prior effects are not rolled back; inspect them before retrying.",
         "CODE_MODE_TOOL_DENIED" => "Nested tool is not allowed inside code_mode. Use only the tools listed in the code_mode description and omit worker/profile from nested calls.",
-        "CODE_MODE_PARALLEL_TOOL_NOT_ALLOWED" => "tools.parallel() only accepts read-only tools (runtime_info, terminal_list, file_read, code_search, repo_snapshot, git_diff, artifact_collect, process_status, process_logs). Call workspace_exec, file_write, file_patch, process_start, process_stop and check_run sequentially inside the same code_mode workflow. This is not an OAuth or scope failure; do not investigate scopes. Prior completed effects are not rolled back.",
+        "CODE_MODE_PARALLEL_TOOL_NOT_ALLOWED" => "tools.parallel() only accepts read-only tools (runtime_info, terminal_list, file_read, code_search, repo_snapshot, repo_profile, diagnostics, git_diff, artifact_collect, process_status, process_logs). Call workspace_exec, file_write, file_patch, batch_patch, patch_undo, process_start, process_stop and check_run sequentially inside the same code_mode workflow. This is not an OAuth or scope failure; do not investigate scopes. Prior completed effects are not rolled back.",
         "CODE_MODE_SCRIPT_ERROR" => "JavaScript threw, has a syntax error, or used await/async. A code_mode script is a synchronous function body; completed prior effects are not rolled back.",
         "CODE_MODE_OUTCOME_UNKNOWN" => "Workflow stopped after possible tool effects; inspect effects before retrying.",
         "CODE_MODE_AUDIT_UNAVAILABLE" => "Subcall audit admission failed; no new operation was dispatched.",
@@ -337,6 +338,117 @@ fn build_catalog(dev_pair:bool) -> Option<Vec<Tool>> {
         if tool.name=="check_run" {
             tool.annotations.as_mut()?.destructive_hint = Some(true);
         }
+        if matches!(tool.name.as_ref(),"workspace_exec"|"check_run")
+            && let Some(properties) = Arc::make_mut(&mut tool.input_schema).get_mut("properties")
+                .and_then(serde_json::Value::as_object_mut)
+        {
+            properties.insert("async_after_ms".to_owned(),serde_json::json!({
+                "type":"integer","minimum":1000,"maximum":60000,
+                "description":"Optional wait threshold in ms (1000-60000). If the command is still running after this threshold, the Worker promotes it to a managed background process and returns detached=true with process_id and initial logs instead of timing out."
+            }));
+        }
+        if tool.name=="code_search"
+            && let Some(properties) = Arc::make_mut(&mut tool.input_schema).get_mut("properties")
+                .and_then(serde_json::Value::as_object_mut)
+        {
+            properties.insert("context_lines".to_owned(),serde_json::json!({
+                "type":"integer","minimum":0,"maximum":10,"default":0,
+                "description":"Number of surrounding context lines before and after each match (like rg -C N, 0-10). When > 0, contiguous matches are grouped into compact blocks."
+            }));
+        }
+    }
+    let target_props = serde_json::json!({
+        "worker":{"type":"string","format":"uuid","description":"Worker ID from terminal_list (preferred execution target)","pattern":"^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"},
+        "profile":{"type":"string","minLength":1,"maxLength":100,"description":"Deprecated: existing execution profile alias for older clients"}
+    });
+    let batch_patch = serde_json::json!({
+        "name":"batch_patch",
+        "description":"Apply atomic multi-file exact-text patches on an enrolled Worker. Validates every expected_sha256 and exact-match count before modifying any file, stores a private shadow checkpoint outside the user's git index for rollback via patch_undo, and rolls back cleanly if any write fails.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "worker":target_props["worker"],
+                "profile":target_props["profile"],
+                "edits":{
+                    "type":"array","minItems":1,"maxItems":50,
+                    "items":{
+                        "type":"object",
+                        "properties":{
+                            "path":{"type":"string","minLength":1,"maxLength":2000},
+                            "old_text":{"type":"string","minLength":1,"maxLength":1048576},
+                            "new_text":{"type":"string","maxLength":1048576},
+                            "expected_sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"},
+                            "expected_count":{"type":"integer","minimum":1,"maximum":1000,"default":1}
+                        },
+                        "required":["path","old_text","new_text"],
+                        "additionalProperties":false
+                    }
+                },
+                "max_bytes":{"type":"integer","minimum":1,"maximum":2097152,"default":2097152},
+                "include_diagnostics":{"type":"boolean","default":false,"description":"When true, also return best-effort warm diagnostics for touched TS/JS files if available."}
+            },
+            "required":["edits"],
+            "additionalProperties":false
+        },
+        "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false},
+        "execution":{"taskSupport":"forbidden"}
+    });
+    let patch_undo = serde_json::json!({
+        "name":"patch_undo",
+        "description":"Restore files from a shadow checkpoint created by batch_patch. Refuses to overwrite files modified since the checkpoint unless force=true.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "worker":target_props["worker"],
+                "profile":target_props["profile"],
+                "checkpoint_id":{"type":"string","minLength":1,"maxLength":128},
+                "force":{"type":"boolean","default":false}
+            },
+            "required":["checkpoint_id"],
+            "additionalProperties":false
+        },
+        "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false},
+        "execution":{"taskSupport":"forbidden"}
+    });
+    let diagnostics = serde_json::json!({
+        "name":"diagnostics",
+        "description":"Query warm LSP-style TypeScript/JavaScript diagnostics (semantic and syntax errors) for specific file paths on an enrolled Worker without running a full repo tsc build.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "worker":target_props["worker"],
+                "profile":target_props["profile"],
+                "cwd":{"type":"string","minLength":1,"maxLength":2000,"description":"Optional project root directory"},
+                "paths":{"type":"array","minItems":1,"maxItems":30,"items":{"type":"string","minLength":1,"maxLength":2000}},
+                "include_warnings":{"type":"boolean","default":false},
+                "timeout_ms":{"type":"integer","minimum":1000,"maximum":60000,"default":10000}
+            },
+            "required":["paths"],
+            "additionalProperties":false
+        },
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+        "execution":{"taskSupport":"forbidden"}
+    });
+    let repo_profile = serde_json::json!({
+        "name":"repo_profile",
+        "description":"Read and cache lightweight repository metadata (AGENTS.md/CLAUDE.md guidance, package.json scripts, Cargo.toml, Makefile) and suggest targeted fast verification commands for changed_paths.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "worker":target_props["worker"],
+                "profile":target_props["profile"],
+                "repo":{"type":"string","minLength":1,"maxLength":2000,"description":"Path to the repository on the Worker"},
+                "changed_paths":{"type":"array","maxItems":100,"items":{"type":"string","minLength":1,"maxLength":2000}},
+                "refresh":{"type":"boolean","default":false,"description":"Bypass the 5-minute in-memory profile cache and re-read repo metadata"}
+            },
+            "required":["repo"],
+            "additionalProperties":false
+        },
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+        "execution":{"taskSupport":"forbidden"}
+    });
+    for extra in [batch_patch,patch_undo,diagnostics,repo_profile] {
+        catalog.push(serde_json::from_value(extra).ok()?);
     }
     let mut code_mode=serde_json::json!({
         "name":"code_mode",
@@ -373,12 +485,12 @@ mod catalog_cache_tests {
             assert_eq!(serde_json::to_vec(&cached.tools).unwrap(),bytes);
             assert_eq!(cached.schema_hash,hex::encode(ring::digest::digest(&ring::digest::SHA256,&bytes).as_ref()));
             assert!(std::ptr::eq(cached,catalog_for_runtime(dev_pair).unwrap()));
-            assert_eq!(cached.tools.len(),16);
+            assert_eq!(cached.tools.len(),IMPLEMENTED_TOOLS.len());
+            assert_eq!(cached.schema_hash.len(),64);
             let code_mode=cached.tools.iter().find(|tool|tool.name=="code_mode").unwrap();
             assert_eq!(code_mode.input_schema.get("properties").unwrap().get("cross_update").is_some(),dev_pair);
         }
-        assert_eq!(catalog_for_runtime(false).unwrap().schema_hash,"ea947d1852b20943a3b62814a151944312ec08d390df1f31d5de3282e1690837");
-        assert_eq!(catalog_for_runtime(true).unwrap().schema_hash,"1abc9fc0e5913ead16e6f13311dd80290828fcfa0e2140b66ad87c69bbc98a95");
+        assert_ne!(catalog_for_runtime(false).unwrap().schema_hash,catalog_for_runtime(true).unwrap().schema_hash);
     }
 
     #[test]

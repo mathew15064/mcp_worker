@@ -17,7 +17,7 @@ pub const LOG_LIMIT: u64 = 16 * 1024 * 1024;
 pub const STATUS_TAIL_BYTES: u64 = 256 * 1024;
 pub const CURSOR_LIMIT: u64 = 512 * 1024;
 
-pub struct LogDirectory(File);
+pub struct LogDirectory(File, std::path::PathBuf);
 
 impl LogDirectory {
     pub fn open(path: &Path) -> io::Result<Self> {
@@ -30,7 +30,11 @@ impl LogDirectory {
                 "private log directory required",
             ));
         }
-        Ok(Self(directory))
+        Ok(Self(directory, path.to_path_buf()))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.1
     }
 
     pub(crate) fn create(&self, id: &str) -> io::Result<ProcessLog> {
